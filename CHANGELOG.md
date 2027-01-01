@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.6 — 2027-01-01 (M0 signed off)
+
+- Independent Astra review (`gpt-6.3-astra`) signed off M0 at MeshBlood `0583c42` /
+  Blood-ESP32 `fd96f3c`: PASS with no remaining blockers. Recorded in `docs/ASTRA-SIGNOFFS.md`.
+- M0 is the source baseline and inventory gate only — not M1, firmware or release approval.
+
 ## 0.0.5 — 2027-01-01 (M0.5 corrections after fourth Astra review)
 
 - `CONTRIBUTING.md` and `docs/platform-support.md`: the remaining "RF disabled by default" statements

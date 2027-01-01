@@ -3,5 +3,5 @@
 # compiler: /tmp/blood-cb, BLOOD_NO_VERDICT_CACHE=1
 ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0
 # whole unit+golden suite: ok listed=0 picked=340 executed=340 passed=340 failed=0 skipped=0 refused=0
-# lint: 0 findings (@derive(Copy) on the two dummy test structs)
+# lint: 0 findings (@derive(Copy) on DummyListener; DummySerial holds Vec so Copy is impossible - the unmarked_copy advice was avoided because lint does not flag it)
 # controller-authored modules (no worker); two tests passed first run

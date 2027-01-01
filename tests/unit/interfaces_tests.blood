@@ -60,7 +60,6 @@ test "interfaces: MeshEventListener receives typed events through the trait" {
     assert l.on_unhandled_response(from, 1u32, [0u8]) == false
 }
 
-@derive(Copy)
 struct DummySerial {
     enabled: bool,
     connected: bool,

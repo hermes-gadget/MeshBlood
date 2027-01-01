@@ -3581,3 +3581,614 @@ refusal; neighbours (record/format/GET_NEIGHBOURS/remove); advert reception rule
 persistence across `begin`; MeshNode + MockRadio end-to-end (flood advert → neighbour, forward
 queued with self hash). All inputs are synthetic seeds and mock services. None was compiled or
 executed by the author.
+
+#### Slice 20 contract (folded from the worker draft, 2027-01-01)
+
+# Slice 20 draft — simple_room_server application role
+
+Status: authored for controller integration; uncompiled and unverified. Pinned MeshCore:
+`0ec908371c9e3e6c9244edff323990cfcf794a88`. Scope is
+`examples/simple_room_server/MyMesh.{h,cpp}` (239 + 1092 lines). Arduino `main.cpp`
+(identity boot loop, serial console, display/Ethernet, initial advert) is M5 and out of
+scope.
+
+Files:
+
+- `src/roles/room_mesh.blood` — `meshblood.core` production translation.
+- `tests/unit/room_mesh_tests.blood` — 16 host tests with local board/sensors/radio
+  driver/filesystem/RTC doubles and the shared `MockClock`/`MockRng`/`MockManager`/
+  `SimpleMeshTables`; one full `Mesh` + `Dispatcher` flush and one loop/flush push.
+- This contract.
+
+The room server has no explicit history request at this pin: history is the per-post
+push queue (a post newer than the client's `sync_since`, delayed `POST_SYNC_DELAY_SECS`,
+and never pushed back to its author), and the unsynced count is the trailing byte on a
+direct keep-alive ACK. `getUnsyncedCount` is exposed as `RoomMesh.get_unsynced_count`.
+
+The role uses SHA-256 for ACK hashes and post pushes and `Mesh.create_*` for signed
+adverts, encrypted datagrams/requests and transport scope codes. The M5 crypto
+deployment gate in `docs/crypto-assurance.md` applies. Nothing here was built, executed,
+or run on hardware; do not treat the host paths as security evidence.
+
+## What upstream is
+
+`MyMesh : public mesh::Mesh, public CommonCLICallbacks` — the whole room server: the Mesh
+hook overrides (`allowPacketForward`, `onRecvPacket` region selection,
+`onAnonDataRecv` login, `searchPeersByHash`/`getPeerSharedSecret`, `onPeerDataRecv` TXT
+CLI/posts and REQ handling, `onPeerPathRecv`, `onAckRecv`), the CommonCLI callback bodies
+(prefs save, adverts, stats, identity, regions, logging, temp radio), the ACL
+(`setperm`, `get acl`, login), the region load state machine, a cyclic post queue with
+round-robin push/ACK tracking, the room packet log and the `loop()` (push scheduling,
+advert timers, temp radio, lazy ACL save, uptime). It does **not** use `BaseChatMesh`:
+peer lookup comes from the ACL through `searchPeersByHash`/`getPeerSharedSecret`, and
+text messages are admin CLI commands or posts.
+
+## Blood shape
+
+`RoomMesh<F, B, S, K, G, C, M, A, D>` owns its services and state and implements
+`MeshHooks` + `HostServices`, following the slice-19 repeater split:
+
+| Param | Seam | Source |
+| --- | --- | --- |
+| `F` | `FileStore` + `RoomFileOps` | prefs/ACL/regions/identity/log files; `remove_file`/`format_filesystem` |
+| `B` | `RoomBoard` + `CliBoard` + `StatsBoard` | MainBoard: battery, MCU temperature, ADC multiplier, CLI board hooks |
+| `S` | `RoomSensors` + `CliSensors` | SensorManager: `query_sensors(perm_mask, dest)` appends LPP entries; CLI sensor settings/GPS |
+| `K` | `RtcClock` + `CliClock` | RTClib wall clock (read + set for the CLI) |
+| `G` | `Rng` | platform RNG |
+| `C` | `MillisecondClock` | uptime millis |
+| `M` | `PacketManager` + `OutboundTotal` | static pool; `get_outbound_total` is `_mgr->getOutboundTotal()` |
+| `A` | `AirtimeEstimator` | radio airtime for retransmit delays |
+| `D` | `RoomRadioDriver` + `RadioDriverStats` | params/tx power/RX gain/reset + RSSI/SNR/packet counters |
+
+`RoomTables` (duplicate counters + reset, implemented for `SimpleMeshTables`) lets the
+role's stats/flush/loop stay generic over `MeshTables`. `RoomRadioSnapshot` is a
+`Radio` value carrying the cached noise floor for `StatsFormatHelper.format_radio_stats`;
+`RoomClock` is an `RtcClock` snapshot for `Mesh.create_advert` (the role may not pass
+itself and its own `rtc` field to one call).
+
+Storage layout is unchanged: identity `"${identity_dir}/_main.id"` (96-byte
+prv||pub through `LocalIdentity.write_to_stream`), `/prefs.json` + legacy `/com_prefs`
+through `CommonCli.load_prefs`/`save_prefs`, `/s_contacts` via `ClientACL`,
+`/regions2` via `RegionMap`, `/packet_log` text. Defaults reproduce the upstream
+constructor: 915/250/10/5/20 dBm, `airtime_factor` 1.0, `rx_delay_base` 0.0,
+`tx_delay_factor` 0.5, `direct_tx_delay_factor` 0.2, `advert_interval` 1 (2 min),
+`flood_advert_interval` 47 h, `flood_max`/`flood_max_unscoped` 64, `flood_max_advert` 8,
+`disable_fwd` **1**, name `"Test BBS"`, admin password `"password"`, guest password empty
+unless supplied, `advert_loc_policy` prefs, `rx_boosted_gain` 1, FEM rx 1 / tx 0.
+`MAX_UNSYNCED_POSTS` defaults to 32 (role option); `ROOM_MAX_POST_TEXT_LEN` is 151 and
+the per-post text buffer is 152 bytes, matching `PostInfo`.
+
+## Public API (exact)
+
+`RoomMesh.new(move self_id, move rng, move clock, move mgr, move airtime, move rtc,
+move board, move sensors, move radio_driver, move fs)`;
+`RoomMesh.new_with_options(..., max_unsynced_posts: u64, identity_dir: str,
+guest_password: str, default_flood_scope_name: str)` (models `MAX_UNSYNCED_POSTS`, the
+IdentityStore dir, the optional `ROOM_PASSWORD` and `DEFAULT_FLOOD_SCOPE_NAME` defines).
+
+```
+RoomMesh.begin(mut r)                                  // prefs, ACL, regions, default scope, radio params, timers, ADC
+RoomMesh.load_identity / save_identity / new_identity / load_or_create_identity
+RoomMesh.create_self_advert(mut r, mut m, mut d) -> Option<Packet>
+RoomMesh.send_self_advertisement(mut r, delay_millis: i32, flood: bool)
+RoomMesh.update_advert_timer / update_flood_advert_timer / is_hidden_node / has_pending_work
+RoomMesh.allow_packet_forward(r, pkt)
+RoomMesh.get_retransmit_delay / get_direct_retransmit_delay / extra_ack_transmit_count / calc_rx_delay
+RoomMesh.store_post(mut r, author, post) / add_system_post(mut r, post) /
+          get_unsynced_count(r, client_idx)
+RoomMesh.search_peers / peer_secret
+RoomMesh.recv_anon_data(mut r, mut pkt, secret, sender, data)
+RoomMesh.recv_peer_data(mut r, mut pkt, typ, sender_idx, secret, data)
+RoomMesh.recv_peer_path(mut r, mut pkt, sender_idx, secret, path, path_len, extra_type, extra) -> bool
+RoomMesh.recv_ack(mut r, mut pkt, ack_crc) / process_ack(mut r, data) -> bool
+RoomMesh.handle_request(mut r, client_idx, sender_timestamp, payload, stats) -> Vec<u8>
+RoomMesh.handle_command_core(mut r, sender_timestamp, command, stats) -> str
+RoomMesh.handle_command(mut r, mut m, mut d, sender_timestamp, command) -> str   // answers, then flush
+RoomMesh.apply_cli / apply_temp_radio_params / start_regions_load
+RoomMesh.flush(mut r, mut m, mut d)                    // ops -> requests -> sends
+RoomMesh.r#loop(mut r, mut m, mut d)                   // pushes, advert timers, temp radio, lazy ACL, uptime
+RoomMesh.format_stats_reply / format_radio_stats_reply / format_packet_stats_reply
+RoomMesh.clear_stats / sync_radio / log_rx / log_tx / log_tx_fail / log_packet_line / dump_log_file
+RoomMesh.set_tx_power / set_rx_boosted_gain
+room_dispatch_stats(d, role_err, direct_dups, flood_dups) -> RoomDispatchStats
+room_make_cli(mut r, stats, flags) -> RoomCli
+room_send_flood_scoped / room_send_flood_reply
+room_recv_region / room_region_is_wildcard / room_cstr / room_log_date_time
+room_airtime_budget_factor / room_interference_threshold / room_cad_enabled /
+room_agc_reset_interval                              // prefs-driven DispatcherHost policy values
+RoomCli / RoomCliFlags / RoomAdvertRequest / RoomTempRadio / RoomDispatchStats /
+RoomRadioSnapshot / RoomClock / RoomSend / RoomSendKind / RoomRoute / RoomRequest /
+RoomStats / PostInfo / RoomTables
+```
+`RoomStats` is the 52-byte `ServerStats` (batt u16, queue u16, noise i16, rssi i16,
+recv/sent u32, air/up secs u32, sent/recv flood/direct u32, err u16, last_snr i16,
+direct/flood dups u16, posted/post_push u16). `RoomMesh.handle_request` returns the
+sender-timestamp tag followed by the reply body, or an empty Vec for an unknown/refused
+request. `handle_command_core` is the serial/over-the-air core; `handle_command` is the
+serial driver entry and flushes intents.
+
+Driver contract (M5): `MeshNode.begin`; each pass `MeshNode.r#loop` → `RoomMesh.r#loop` →
+`RoomMesh.flush`; `RoomMesh.sync_radio(role, radio)` next to the loop; local serial
+commands through `RoomMesh.handle_command` (timestamp 0); `RoomMesh.begin` after
+`MeshNode.begin`; identity through `load_or_create_identity` (the upstream `main.cpp`
+block) before `begin`.
+
+## CLI composition
+
+Blood rejects passing a struct together with its own fields, and
+`CommonCli.handle_command` takes callbacks plus prefs/board/sensors/regions/rtc as
+siblings. Per invocation the role builds a `RoomCli` snapshot implementing
+`CommonCliCallbacks`: synchronous answers are rendered before the call (stats-core/radio/
+packets, `"not supported"` neighbours, firmware strings, self id, pre-executed
+`erase`/`set radio.rxgain`/`region save` results) and every side effect is recorded as an
+intent that `RoomMesh.apply_cli` applies afterwards. `handle_command_core` keeps the
+upstream `MyMesh::handleCommand` branches (region-load lines, `setperm`, serial-only
+`get acl`, `room.post`, the deprecated `set repeat on` reply, the optional 3-byte `xx|`
+companion prefix), then calls `CommonCli.handle_command`. Over-the-air admin TXT CLI runs
+the same core with zeroed dispatcher stats (stats-* commands are serial-only upstream).
+
+## Deviations (also for the parity ledger)
+
+1. **Callbacks adapter.** `CommonCliCallbacks` is implemented by `RoomCli`, not the role,
+   because the callback bodies need the role's state and cannot be reached from a
+   `c: Self` callback signature. Every upstream callback is present; effects happen after
+   `CommonCli.handle_command` returns instead of inside the callback. `removeNeighbor`,
+   bridge and side-detector callbacks are no-ops (MyMesh does not override them).
+2. **Deferred send/ops intents.** Hooks cannot reach `Mesh<T>`/`Dispatcher`. Replies,
+   PATH returns, datagrams, ACKs/multi-ACKs, control/CLI replies and post pushes are
+   recorded in `pending_sends`; queued PEER REQs in `pending_requests` (served at flush so
+   GET_STATUS sees live counters/tables); `clear stats` and a late region save in
+   `pending_ops`. `flush` builds and sends them in the same pass, in order
+   (ops → requests → sends). Refused builds consume the intent without sending.
+3. **PushPost timing.** `pushPostToClient` computes the data, ACK hash, pending ACK and
+   `push_post_timestamp` at push time, but the datagram build is deferred to `flush`.
+   `flush` arms the ACK timeout and increments `_num_post_pushes` only after
+   `createDatagram` succeeds, and clears `pending_ack` on failure, matching upstream's
+   success checks. `next_push` is scheduled by the loop.
+4. **`recv_pkt_region`.** `MyMesh::onRecvPacket` cannot be installed through the fixed
+   `MeshNodeHost`. The identical value (`find_match(pkt, REGION_DENY_FLOOD)` for transport
+   floods, wildcard unless denied for floods, NULL otherwise) is stored in
+   `filter_recv_flood_packet` (mut receiver, called before any forwarding decision) and
+   cleared on entry to the direct-packet hooks. Reply helpers take the region reference
+   explicitly.
+5. **Statistics sources.** `_err_flags` lives in `Dispatcher`; role-level bits
+   (`ERR_EVENT_DIAG1` from bad UTF-8 text) are kept in `role.err_events` and ORed with
+   `d.err_flags` when the snapshot is built. GET_STATUS duplicate counters come from
+   `RoomTables.room_*_dups()` (SimpleMeshTables). A `Dispatcher` snapshot
+   (`RoomDispatchStats`) carries air times, sent/recv counters, errors and duplicate counts.
+   `ServerStats` is encoded little-endian at 52 bytes (natural C layout at the pin).
+6. **Radio access.** The role does not own the radio sibling. Noise floor (stats,
+   `log_rx`) comes from `sync_radio`'s cache; RSSI/SNR come from `RadioDriverStats` except
+   the packet log, which uses the cache like upstream's `_radio->getLastSNR/RSSI`.
+   Upstream's `_radio->getEstAirtimeFor` in retransmit delays is `AirtimeEstimator`.
+7. **`erase`, `set radio.rxgain`, `region save` results.** These replies depend on a
+   synchronous result from storage/driver. The role performs the format / driver call /
+   `RegionMap.save` before `CommonCli.handle_command` and `RoomCli` echoes the result
+   (`format_file_system` itself returns false and is never reached). For `region save`
+   the map is unchanged by the command; the only ordering difference is that the regions
+   file is written before `prefs.json`.
+8. **FileStore is whole-file.** `erase_log_file` uses `RoomFileOps.remove_file`; the packet
+   log is read/extended/written back (8 KiB cap, upstream appends); `dump_log_file` and
+   `get acl` append to `role.serial_log` (a `str`) for the platform serial instead of
+   printing. `format_filesystem` uses the M5 filesystem binding. `ClientACL` truncation
+   semantics are those of slice 15.
+9. **Identity store.** `load_identity`/`save_identity` read/write
+   `"${identity_dir}/_main.id"` directly through the role's `FileStore` (value filesystems
+   cannot hand ownership to `IdentityStore.new`, which consumes the store). The layout is
+   the `write_to_stream` 96-byte prv||pub order. `load_or_create_identity` reproduces
+   main.cpp's 10-retry reserved-prefix loop using `Rng` seeds (`LocalIdentity.from_seed`).
+10. **CayenneLPP.** The external library is replaced by a 180-byte buffer with the same
+    `[channel, type, big-endian value]` records for `addVoltage` (0.01 V, LPP 116) and
+    `addTemperature` (0.1 C, LPP 103); `querySensors` is the `RoomSensors` seam (the sensor
+    manager writes into the tail of the same buffer). Float double-to-integer truncations
+    match the upstream helpers (4200 mV -> 4.2f*100 -> 419).
+11. **`MAX_UNSYNCED_POSTS` / option values.** The queue capacity is a role option
+    (default 32, zero disables posting); the post buffer is fixed at 152 bytes with the
+    upstream `StrHelper::strncpy(...,151)` truncation (150 chars + NUL). `ROOM_PASSWORD`
+    is the `guest_password` option; empty default preserves the upstream quirk that an
+    empty guest password matches a blank supplied password. `DEFAULT_FLOOD_SCOPE_NAME`
+    auto-creates the default region with flood allowed. `ADVERT_NAME`, `ADMIN_PASSWORD`,
+    firmware/version and radio defaults remain module constants (build defaults).
+12. **Input guards and bytewise passwords.** An ANON_REQ payload shorter than 9 bytes is
+    ignored instead of reading past the buffer. Login passwords are compared bytewise
+    against the fixed pref buffers (C `strcmp` semantics), so invalid UTF-8 cannot fold to
+    an empty string and match an empty guest password. GET_ACCESS_LIST requires payload
+    length >= 3; a missing telemetry reserved byte is treated as 0; a status request with no
+    payload returns empty. Payload log `[%02X -> %02X]` bytes are zero when shorter than the
+    read offsets. These guards cannot change valid upstream frames.
+13. **REQ serving point.** Non-keep-alive PEER REQs are queued and served by `flush` in the
+    same loop pass; upstream called `handleRequest` inside `onPeerDataRecv`. This is what
+    lets GET_STATUS report dispatcher counters/tables. Keep-alive requests, which need no
+    counters, are handled in the hook.
+14. **Room-specific methods.** `set_repeat on` is intercepted before CommonCli and returns
+    the upstream deprecation string; `room.post` is matched as a 9-byte prefix; `get acl`
+    prints only entries with permissions != 0 (admins and read-write) exactly as upstream.
+    No repeater discovery/neighbour command is invented.
+15. **`calc_rx_delay`** uses binary64 `pow` (upstream `pow(float,float)`) before truncation;
+    `rx_delay_base <= 0` returns 0 as upstream.
+16. **No `onRawDataRecv`/group/ack/trace work** — upstream MyMesh leaves them as Mesh
+    defaults; the same empty hooks are implemented. The room's `onAckRecv` processes ACK
+    CRCs and marks the packet do-not-retransmit.
+
+## Guarded / out-of-scope regions
+
+- `examples/simple_room_server/main.cpp`: identity boot block (represented by the role's
+  identity helpers), `radio_init`, filesystem mount/IdentityStore, `sensors.begin`,
+  serial command loop, `ENABLE_ADVERT_ON_BOOT`, Ethernet command path, `ui_task`/display,
+  external watchdog, `board.onBootComplete`, RTC tick. **M5.**
+- `board.attachDynamicPrefs(_prefs.getCustom())`: **M5 board binding** (omitted in `begin`).
+- `ENV_INCLUDE_GPS == 1` `applyGpsPrefs()` and GPS CLI aliases: the CLI part exists in
+  `CommonCli`; `begin` omits the sensor apply (**M5**).
+- `MESH_DEBUG*` prints and `MESH_PACKET_LOGGING` (`logRxRaw`): omitted.
+- Arduino `File::open(...,"a")` platform branches: replaced by whole-file read/write.
+- WiFi/BLE/display/buzzer/serial console specifics: **M5**.
+- `LPPDataHelpers` table helpers for telemetry subscription deltas are not used by the
+  room; only the two self entries and the sensor query seam are translated.
+
+## Tests (`tests/unit/room_mesh_tests.blood`, 16)
+
+1. constructor defaults and `ver`/`get role`/`board` CLI;
+2. self advert type/name/lat-lon and allocation;
+3. anonymous admin login: 13-byte reply, ACL fields, shared secret, dirty expiry,
+   path-return intent, replay and wrong-password refusal;
+4. login password mapping (admin, guest_password read-write, allow_read_only guest) and
+   blank-password ACL membership;
+5. post queue cyclic storage, unique timestamps, wrap, `room.post` CLI and empty message,
+   deprecated `set repeat on`;
+6. loop round-robin push, push payload flags/pubkey/text, pending ACK hash, `next_push`
+   and flush success (`num_post_pushes`, ACK timeout);
+7. `process_ack` clears pending ACK and advances sync_since; expired ACK timeout increments
+   `push_failures`;
+8. direct keep-alive ACK appends the unsynced count and force-updates sync_since;
+9. GET_STATUS 56-byte reply (tag + 52-byte ServerStats) field bytes and unknown request;
+10. telemetry reply (voltage/temperature, guest mask, sensor entry) and admin-only
+    access-list reply with 6-byte pubkey prefixes;
+11. peer TXT plain post + ACK flood intent + retry semantics + guest ignored;
+12. admin CLI over the air (`CLI_DATA` head + `ver` reply) and invalid UTF-8 DIAG1;
+13. `setperm`, `get acl` serial print, bad-parameter errors and lazy ACL save on the loop;
+14. region load lines/blank terminator and `region save` to `/regions2`;
+15. prefs round-trip across `begin` and identity save/load;
+16. forwarding policy (disable_fwd, hop limit), peer path storage and encoded ACK clearing.
+
+All inputs are synthetic seeds and mock services. None was compiled or executed by the
+author.
+
+## Open parity and integration items
+
+- The room server has no transport/scope filtering in `allowPacketForward` (unlike the
+  repeater): only `disable_fwd` and flood hop limits, as upstream. `recv_pkt_region` is
+  still maintained for reply scopes.
+- M5 must bind `MeshNode`/`Dispatcher`/radio and provide a role-aware `DispatcherHost`
+  adapter for the packet log hooks (`log_rx`/`log_tx`/`log_tx_fail`), as slice 19 noted.
+- `format_stats_reply` and `format_radio_stats_reply` depend on dispatcher snapshots; the
+  serial driver must pass a live snapshot (the role's `handle_command` does).
+- `str_helper_ftoa`/stats formatting and shared CommonCli behavior need differential
+  review with the pinned C++ as in slice 16; the room's own `get acl`/`stats-*` outputs
+  have known-answer tests here.
+- Identity boot is a main.cpp concern; the role exposes `load_identity` /
+  `save_identity` / `load_or_create_identity` for the M5 driver but does not load the
+  identity in `begin` (matching upstream `begin`, which only loads prefs/ACL/regions).
+- `ENABLE_ADVERT_ON_BOOT` initial `sendSelfAdvertisement(16000,false)` is a main.cpp
+  action; callers must invoke it if required.
+- No Blood compiler, tests, oracle, RF, network, or hardware ran in the worker.
+
+
+#### Slice 21 contract (folded from the worker draft, 2027-01-01)
+
+# Slice 21 contract — kiss_modem application role
+
+Status: authored for controller integration; uncompiled and unverified. Pinned MeshCore:
+`0ec908371c9e3e6c9244edff323990cfcf794a88`. Scope is `examples/kiss_modem/KissModem.h` (287 lines)
+and `KissModem.cpp` (960 lines). `examples/kiss_modem/main.cpp` is the M5 platform binding and is
+out of scope.
+
+Files:
+
+- `src/roles/kiss_modem.blood` — `meshblood.core` production translation.
+- `tests/unit/kiss_modem_tests.blood` — 16 source-derived host tests with local serial, board,
+  sensor, radio, RNG, clock and filesystem doubles.
+
+## What upstream is
+
+`KissModem` is a KISS TNC over an Arduino `Stream`: it parses and emits KISS frames (FEND/FESC
+escaping), runs a two-slot encoded-frame output queue with non-blocking flushes, implements the
+p-persistent CSMA transmit state machine (TXDELAY, P, SLOTTIME, TXTAIL, FULLDUPLEX), and exposes
+MeshCore's SetHardware (0x06) command surface: identity, random, Ed25519 sign/verify, AES-128 +
+HMAC encrypt/decrypt, X25519 key exchange, SHA-256, radio/tx-power configuration, statistics,
+battery, MCU temperature, sensor LPP data, device name, ping, reboot, signal-report toggle,
+capabilities, AGC reset interval, FEM RX/TX gain and radio RX boosted gain.
+
+It is not a Mesh or Dispatcher subclass. `main.cpp` registers radio-driver callbacks, polls
+`radio_driver.recvRaw()` into `onPacketReceived`, calibrates the noise floor every 2 s, runs the
+board and drives `modem->loop()`. `KissModem` itself holds references to the serial, identity,
+RNG, radio, board and sensor manager.
+
+The protocol is documented in `docs/kiss_modem_protocol.md` at the same pin. There are no
+KISS `CONFIG`/`NAME` text commands and no `PUSH_CODE` protocol in this upstream; the command set is
+the standard KISS control bytes plus SetHardware 0x06. Radio parameters, signal-report state, AGC
+interval and FEM/RX-gain state are volatile by upstream design. Only the identity is persisted
+(by `main.cpp`'s `loadOrCreateIdentity()` through `IdentityStore`).
+
+## Blood shape
+
+`meshblood.core.KissModem<S, B, E, R, G, C, F>` owns its services and all state:
+
+| Param | Seam | Upstream |
+| --- | --- | --- |
+| `S` | `KissSerial` | `Stream& _serial` (raw byte stream of Serial/Serial1) |
+| `B` | `KissBoard` | `mesh::MainBoard& _board` (battery, MCU temp, reboot, board CLI, delay) |
+| `E` | `KissSensors` | `SensorManager& _sensors` (querySensors into a CayenneLPP buffer) |
+| `R` | `KissRadio` | `mesh::Radio& _radio` plus the radio_driver callbacks main.cpp registers |
+| `G` | `meshblood.core.Rng` | `mesh::RNG& _rng` |
+| `C` | `meshblood.core.MillisecondClock` | Arduino `millis()` (32-bit word at the target) |
+| `F` | `meshblood.core.FileStore` | `IdentityStore` filesystem used by main.cpp's identity block |
+
+The struct header declares `+ Discard` on every type parameter; function and impl headers do not.
+
+`KissSerial` exists because the role needs upstream's byte-stream operations
+(`available`, `read`, `availableForWrite`, `write`, `flush`). `BaseSerialInterface` is the framed
+companion/repeater host contract and has none of those operations, so a KISS UART binding
+implements `KissSerial` instead. KISS framing is entirely role logic.
+
+`KissRadio` folds the upstream `mesh::Radio` methods and every `SetRadioCallback` style function
+pointer into one trait. Presence of an optional callback (the null-pointer checks in
+`handleSetRadio`, `handleSetTxPower`, `handleGetCurrentRssi`, `handleGetStats`) is reported by
+`has_set_radio`, `has_set_tx_power`, `has_get_current_rssi` and `has_get_stats`;
+`rx_boosted_gain_supported` mirrors `radio_driver.supportsRxBoostedGain()` (main.cpp registers the
+set/get boosted-gain callbacks only when it is true). `pollRadioRx` is implemented in the role as
+`KissModem.poll_radio_rx` using `KissRadio.recv_raw`, `get_last_snr` and `get_last_rssi`.
+
+Constants keep the upstream names and values: `KISS_FEND` 0xC0, `KISS_FESC` 0xDB, `KISS_TFEND`
+0xDC, `KISS_TFESC` 0xDD; frame caps 512/255/1030/2060; defaults TXDELAY 50, P 63, SLOTTIME 10,
+TXTAIL/FullDuplex 0; all `HW_CMD_*`, `HW_RESP_*`, `HW_ERR_*`, `HW_CAP_*`, `HW_FEM_*`, AGC limits
+and `KISS_FIRMWARE_VERSION` 2. `kiss_hw_resp(cmd)` is upstream `HW_RESP(cmd)` = `cmd | 0x80`.
+
+State mirrors the class fields: RX parser (`rx_buf[512]`, `rx_len`, `rx_escaped`, `rx_active`),
+pending data (`pending_tx[255]`, `pending_tx_len`, `has_pending_tx`), KISS parameters (`txdelay`,
+`persistence`, `slottime`, `txtail`, `fullduplex`), TX state (`tx_state` enum + `tx_timer`),
+cached `KissRadioConfig` (`freq_hz`, `bw_hz`, `sf`, `cr`, `tx_power`), AGC state, four-slot
+`fem_ops` queue, two-slot `tx_frame_buf` (flat 2060 bytes), per-slot lengths/written cursors and
+head/tail/count, busy/done flags. The upstream `_tx_hw_payload` scratch is a stack local in
+`queue_hardware_frame`.
+
+Identity: role-owned `self_id: LocalIdentity` and `identity_dir: str` default `"/identity"`.
+`load_identity`/`save_identity`/`new_identity`/`load_or_create_identity` reproduce main.cpp's
+`IdentityStore` block: file `"${identity_dir}/_main.id"`, 96 bytes in the Stream order
+(pub 32 then expanded prv 64), generated from `Rng` seeds, retry while the public key starts
+0x00/0xFF (bounded to 10 draws; upstream loops unboundedly).
+
+## Public API (meshblood.core)
+
+Roles/functions use the upstream names in snake_case:
+
+```
+KissModem.new(move self_id, move rng, move clock, move serial, move radio, move board, move sensors, move fs)
+KissModem.begin(mut k)
+KissModem.r#loop(mut k)
+KissModem.on_packet_received(mut k, snr: i8, rssi: i8, packet: [u8])
+KissModem.poll_radio_rx(mut k)                        // main.cpp pollRadioRx
+KissModem.is_tx_busy(k) -> bool
+KissModem.is_actually_transmitting(k) -> bool
+KissModem.is_host_output_backed_up(k) -> bool
+KissModem.load_identity / save_identity / new_identity / load_or_create_identity
+KissModem.reset_output_queue / pop_tx_frame / try_flush_frames / queue_frame
+KissModem.queue_hardware_frame / queue_pending_busy_error / queue_pending_tx_done
+KissModem.set_tx_done_pending / write_hardware_frame / write_hardware_error
+KissModem.process_frame / handle_hardware_command
+KissModem.handle_get_identity / handle_get_random / handle_verify_signature / handle_sign_data
+KissModem.handle_encrypt_data / handle_decrypt_data / handle_key_exchange / handle_hash
+KissModem.handle_set_radio / handle_set_tx_power / handle_get_radio / handle_get_tx_power
+KissModem.handle_get_version / handle_get_current_rssi / handle_is_channel_busy
+KissModem.handle_get_airtime / handle_get_noise_floor / handle_get_stats / handle_get_battery
+KissModem.handle_ping / handle_get_sensors / handle_get_mcu_temp / handle_reboot
+KissModem.handle_get_device_name / handle_set_signal_report / handle_get_signal_report
+KissModem.handle_get_capabilities / handle_set_agc_reset_interval / handle_get_agc_reset_interval
+KissModem.handle_set_fem_state / handle_get_fem_state / handle_set_rx_boosted_gain
+KissModem.handle_get_rx_boosted_gain
+KissModem.query_fem_gain(mut k, bit) -> Option<bool>
+KissModem.set_fem_gain(mut k, bit, enable) -> bool
+KissModem.read_fem_state(mut k) -> (u8, u8)
+KissModem.queue_fem_reply / apply_fem_state / enqueue_fem_op / process_fem_ops
+KissModem.process_tx / maybe_reset_agc
+kiss_encode_frame(type, data, mut dest) -> u64
+kiss_hw_resp(cmd) -> u8
+```
+
+Traits: `KissSerial`, `KissBoard`, `KissSensors`, `KissRadio`. Value types: `KissRadioConfig`,
+`KissFemOp`, `KissTxState` (`Idle`, `WaitClear`, `SlotWait`, `Delay`, `Sending`,
+`DonePending`), `KissFemOpKind` (`Set`, `Get`, `Error`).
+
+A `MeshHooks` implementation exists on the role with the upstream `mesh::Mesh` defaults
+(forward false, zero delays, no peer/channel matches, all receive hooks empty). Upstream
+KissModem is not a Mesh subclass and overrides none of them; they are provided only so the role
+satisfies a MeshHooks-aware host. The role is not driven through `MeshNode` (it owns no packet
+manager and sends raw radio frames).
+
+## Behaviour reproduced
+
+- **KISS framing/parser:** FEND starts/ends frames; a frame is processed on the next FEND only
+  when `rx_active && rx_len > 0`; FESC sets the escape flag; TFEND/TFESC unescape, any other byte
+  after FESC is discarded; a 512-byte frame without FEND resets the parser. A single byte after
+  FEND is a type byte (port high nibble, command low nibble); nonzero port and 0xFF Return are
+  ignored. Data frames carry a 1..255-byte packet and are refused with `Error/TxBusy` when a
+  packet is already pending. TXDELAY/PERSISTENCE/SLOTTIME/TXTAIL/FULLDUPLEX take their first
+  payload byte when present. SetHardware needs a sub-command byte; the rest is dispatch.
+- **Encoding/queue:** `kiss_encode_frame` writes FEND, escaped type, escaped data, FEND; FEND ->
+  FESC TFEND, FESC -> FESC TFESC; it returns 0 unless the whole frame fits. Two 1030-byte encoded
+  slots; a full queue first tries to flush, then remembers a pending `Error/TxBusy` (unless the
+  caller suppresses it) and returns false. `try_flush_frames` writes at most what
+  `availableForWrite` grants, never blocks, keeps a per-slot written cursor for partial writes,
+  and pops complete frames. `queue_hardware_frame` refuses data longer than 512 bytes and queues
+  SetHardware (0x06) + sub-command + data.
+- **Loop:** flush at entry; drain `serial.available()` bytes; then `process_tx`,
+  `process_fem_ops`, `maybe_reset_agc`, flush again, `queue_pending_busy_error`.
+- **CSMA/TX:** Idle + pending enters WaitClear (half duplex) or Delay (full duplex);
+  WaitClear generates one RNG byte and goes Delay when `rand <= persistence`, else SlotWait;
+  if the radio is receiving it waits for airtime(255)*3/2 then Delay. SlotWait waits
+  `slottime * 10` ms then retries WaitClear. Delay waits `txdelay * 10` ms then starts
+  `send_raw`; failure sets TxDone 0. Sending completes on `is_send_complete` (TxDone 1) or after
+  `airtime(pending_len) * 3/2` ms (on_send_finished + TxDone 0). DonePending queues TxDone
+  without dropping it under backpressure, then clears the pending packet and returns Idle.
+  `txtail` is stored from KISS but unused upstream (`KissModem.cpp` never reads it); preserved.
+- **Rx path:** `on_packet_received` queues a Data frame; if that succeeds and signal reports are
+  enabled, it queues RxMeta (0xF9) with SNR and RSSI bytes. `poll_radio_rx` reads one `recvRaw`
+  packet, computes `snr = (last_snr * 4) as i8`, `rssi = last_rssi as i8`, and calls
+  `on_packet_received`.
+- **Hardware commands:** every command in the header table is implemented with the upstream
+  length/parameter checks and error codes. VerifySignature needs 32+64+1 bytes and returns 1/0;
+  SignData needs 1 byte and signs with the role identity; EncryptData needs 32+1 and returns
+  MAC+ciphertext via `encrypt_then_mac`; DecryptData needs 32+2+1 and returns plaintext via
+  `mac_then_decrypt` or `MacFailed`; KeyExchange needs 32 and returns the ECDH secret; Hash needs
+  1 and returns SHA-256 over the data; SetRadio needs 10 bytes and a set-radio callback, caches
+  freq/bw/sf/cr, calls the callback with Hz/1e6, Hz/1e3, sf, cr and replies OK; SetTxPower needs 1
+  byte and a callback; GetStats/GetCurrentRssi report NoCallback when absent; GetBattery is u16
+  LE; MCUTemp is `temp*10` as i16 LE, NaN -> NoCallback; GetSensors returns the sensor seam's LPP
+  bytes (empty reply when it emits nothing); GetDeviceName returns the board name bytes; Ping
+  returns an empty response; Reboot replies OK then flushes serial, waits 50 ms and calls
+  `board.reboot()`; SetSignalReport replies with the GetSignalReport response carrying the new
+  state; GetCapabilities always sets AGC bit 0, FEM bits from the board's `radio.fem.*` CLI
+  probes, and RX-boost bit from the radio trait; SetAgcResetInterval rounds down to a 4 s
+  multiple, rejects >1020 with InvalidParam, restarts the timer, and replies with the effective
+  value.
+- **FEM:** `query_fem_gain` issues `get radio.fem.rxgain`/`txgain` through the board CLI and only
+  accepts exact `"> on"` / `"> off"`; `set_fem_gain` issues `set radio.fem.* on/off` and then
+  reads back. `read_fem_state` returns capability and value masks. `SetFemState` is all-or-nothing
+  over controllable bits; requests are queued (4 slots, overflow replies `TxBusy`), answered
+  strictly in arrival order, and a Set waits while `tx_state` is Sending or DonePending so its
+  reply follows TxDone. A request whose apply mask includes an uncontrollable bit becomes
+  `Unsupported`; `GetFemState` and `SetFemState` replies are retained (not dropped) until the
+  queue has room.
+- **RX boosted gain:** unsupported -> `Unsupported` for both set/get; otherwise a Set is refused
+  with `TxBusy` during Sending or when host output is backed up, drains completed RX through
+  `poll_radio_rx`, flushes, refuses with `TxBusy` if the queue is still full, applies the mode,
+  and always replies with the read-back state.
+- **AGC:** default 32 s; while idle and host output not backed up, `now - next >= 0` (signed
+  32-bit difference) calls `reset_agc` and advances by `interval * 1000` ms. Interval 0
+  disables.
+
+## Deviations (also for the parity ledger)
+
+1. **Serial seam.** `KissSerial` (available/read/availableForWrite/write/flush) replaces Arduino
+   `Stream`. `BaseSerialInterface` cannot represent the KISS UART: it is the framed
+   companion/repeater host contract. The role still owns all KISS framing and escaping; the M5
+   binding supplies a byte-stream UART.
+2. **Callbacks are trait methods.** Function-pointer callbacks become `KissRadio` methods;
+   individual registration setters are gone. Absent callbacks are expressed by `has_*` false and
+   `rx_boosted_gain_supported` false. `pollRadioRx` is `KissModem.poll_radio_rx` rather than a
+   callback, so the RX-boosted-gain drain path uses the role's own radio trait.
+3. **Identity persistence.** `main.cpp`/`IdentityStore` is folded into role helpers with a
+   `FileStore` parameter. File name, 96-byte layout and reserved-prefix retry match; the retry is
+   bounded to 10 attempts (upstream's `while` is unbounded), and `load_or_create_identity` returns
+   whether the save succeeded (upstream main is `void`). `identity_dir` is a runtime field
+   (`"/identity"` default; nRF52/STM32 builds upstream use `""`).
+4. **No CONFIG/NAME/PUSH_CODE layer.** At this pin the firmware has none: standard KISS commands
+   plus SetHardware only, and no name/radio-parameter persistence. The contract's earlier mention
+   of CONFIG/NAME/PUSH_CODE does not apply to the pinned source. Radio config, signal-report,
+   AGC, FEM and RX-gain state are volatile exactly as upstream.
+5. **`_tx_hw_payload` is stack-local** in `queue_hardware_frame`; bytes and capacity (513) are
+   unchanged.
+6. **One clock read per step.** `process_tx`, `maybe_reset_agc`, `begin` and
+   `handle_set_agc_reset_interval` read the millisecond clock once and use that value, where
+   upstream calls `millis()` at several points inside the same function. All comparisons use
+   upstream's 32-bit unsigned/signed-difference rules and `wrapping_*` arithmetic.
+7. **32-bit time.** `next_agc_reset_ms` and `tx_timer` are u32 words (Arduino `millis()` target
+   width); `clock.get_millis().to_u32()` truncates 64-bit clocks as slice 9 established.
+8. **MeshHooks default implementation.** Upstream has no Mesh base; the impl returns the Mesh
+   defaults and is inert. No `HostServices` is implemented (the role does not own a
+   `PacketManager`), so it is not a `MeshNode` role.
+9. **Sensors.** The CayenneLPP library is not ported here; `KissSensors` writes the LPP payload
+   into a caller buffer and returns its byte count. Upstream's false branch and an empty true
+   payload both produce the empty Sensors response. The count is clamped to the 255-byte buffer.
+10. **Board CLI.** `KissBoard.handle_command` returns `Option<str>` instead of writing into a
+    160-byte `char*` reply buffer; `None` models an unhandled command. Only the exact `"> on"` /
+    `"> off"` probes are accepted, as upstream.
+11. **Reboot delay.** `delay(50)` is `KissBoard.delay_ms(50)` so M5 can bind the platform delay;
+    `serial.flush()` and `board.reboot()` are called in upstream order.
+12. **Crypto.** `Identity.from_bytes`, `Identity.verify`, `LocalIdentity.sign`,
+    `LocalIdentity.calc_shared_secret`, `sha256`, `encrypt_then_mac` and `mac_then_decrypt` from
+    core are used (the same primitives and padding rules as upstream's Utils).
+13. **Parser buffer scope.** `process_frame` copies the received payload into a local buffer
+    before dispatch because Blood forbids passing `mut k` and a view into `k.rx_buf` in one call.
+    The RX buffer and bytes are otherwise identical.
+14. **`get_est_airtime_for` width.** The trait takes `len_bytes: u16`, matching upstream
+    `Radio::getEstAirtimeFor(uint16_t)`; `KISS_MAX_PACKET_SIZE` is passed as 255 for the
+    WaitClear timeout and `pending_tx_len` for the Sending timeout.
+
+## Guarded / out-of-scope regions
+
+- `examples/kiss_modem/main.cpp`: board/radio setup, `radio_init`, `Serial`/`Serial1` pins and
+  115200 baud, USB CDC timeout/buffer settings, `rng.begin(radio_driver.getRngSeed())`,
+  `sensors.begin()`, `board.begin()` / `onBootComplete()` / `board.loop()`, the 2-second
+  noise-floor calibration timer, and the main-loop `pollRadioRx` schedule. M5 wires these around
+  the role (`poll_radio_rx` is provided for the schedule).
+- `IdentityStore`'s filesystem begin/load/save implementation is M5; the role uses `FileStore`
+  and the existing 96-byte Stream layout.
+- Radio driver selection, `supportsRxBoostedGain()` registration, `setParams`/`setTxPower`
+  implementation and the noise-floor/RSSI/SNR functions are M5; the role sees `KissRadio`.
+- `MESH_DEBUG_PRINTLN` and any logging are omitted.
+- `KissModem.h` callback typedefs and `KissModem.h`'s private helpers are replaced by traits and
+  functions above; no other build-flag-gated branches exist in this example.
+- The CayenneLPP encoder itself is outside the role (sensor manager binding).
+
+## Tests (`tests/unit/kiss_modem_tests.blood`, 16)
+
+All use synthetic identities (fixed seeds) and local mocks; no radio, network, board or
+filesystem hardware. They are authored against upstream and the contract and were not compiled or
+run by the author.
+
+1. `frame encoder escapes FEND and FESC and rejects undersized destinations` — exact encoded
+   bytes, escaped type byte, `dest` too small.
+2. `serial loop decodes escaped data frames and escapes received packets` — escaped data frame
+   into `pending_tx`; `on_packet_received` Data + RxMeta bytes.
+3. `CSMA honours full duplex, persistence, slot time and the KISS parameter commands` — full
+   duplex bypass, P/SLOT/TXDELAY/TXTAIL frames, persistence failure -> SlotWait -> WaitClear.
+4. `TX finish queues TxDone and timeout reports failure` — completion TxDone 01, 1.5x airtime
+   timeout TxDone 00, pending cleared.
+5. `host output backpressure queues frames, reports TxBusy and keeps framing` — blocked serial,
+   two-slot queue, dropped third frame and deferred TxBusy, exact drain order; partial write
+   chunk still forms one frame.
+6. `identity, version, ping, device name and signal report hardware replies` — version 2/0,
+   Ping, GetIdentity pubkey, device name text, signal report on/off and RxMeta suppression.
+7. `radio and tx-power commands call the callbacks and cache the config` — SetRadio/GetRadio
+   LE fields, SetTxPower/GetTxPower, missing-callback `NoCallback` and unchanged config.
+8. `hash and random hardware commands` — random 4 bytes and bounds errors, SHA-256("abc")
+   known-answer, empty hash rejection.
+9. `sign and verify hardware commands` — SignData response, VerifySignature valid/invalid,
+   short verify, empty sign.
+10. `encrypt, decrypt and key exchange hardware commands` — EncryptData MAC+ciphertext,
+    DecryptData pads to the 16-byte block, bad MAC -> MacFailed, short requests, KeyExchange
+    shared secret equals the identity calculation.
+11. `board, sensor, stats, status and reboot hardware replies` — stats/battery/MCU temp/noise
+    floor/airtime/sensor LPP/channel busy/RSSI/unknown command/short requests/no-callback paths,
+    reboot reply + flush + 50 ms delay + reboot call.
+12. `AGC interval control and idle resets` — default 32 s schedule at 31.999/32 s, rounding 10
+    -> 8, 1020 accepted, 1021 rejected, short payload, zero disables, 4 s restart deadline.
+13. `FEM capability and set readback follow the board CLI` — bare board AGC-only capabilities,
+    unsupported SetFemState, full/partial capability probes, RX-only set leaves TX untouched,
+    read-back after a non-sticking set.
+14. `FEM requests are answered in order and deferred until TxDone` — requests queued during TX,
+    responses in arrival order after TxDone, unsupported and invalid-length errors, one applied
+    set.
+15. `RX boosted gain capability, readback, TX refusal and RX drain` — unsupported both
+    commands, capability bit, set/get readback, TX-busy refusal, completed RX drained and RxMeta
+    queued before the gain reply.
+16. `identity is created and persisted across roles` — generated identity saved at
+    `/identity/_main.id`, 96 bytes, reload produces the same public key, empty fs generates again.
+
+## M5 wiring contract
+
+Construct the role with the platform services (identity may start zeroed), call
+`load_or_create_identity` before `begin` (main.cpp's `loadOrCreateIdentity` order),
+`KissModem.begin` once after board/radio/sensors setup, then each loop pass:
+`KissModem.r#loop`, and when `!is_actually_transmitting && !is_host_output_backed_up`,
+`poll_radio_rx` (main.cpp's pollRadioRx). The board/radio driver must implement the
+`KissBoard`/`KissRadio` callbacks; the serial binding must implement `KissSerial` over the KISS
+UART. Set the radio's RX-boost callback capability (`rx_boosted_gain_supported`) from
+`radio_driver.supportsRxBoostedGain()` and implement the host CLI probes for
+`radio.fem.rxgain`/`radio.fem.txgain` in `KissBoard.handle_command`.
+
+#### Controller integration notes for slices 20+21
+
+- room_mesh.blood: compile fix `(TXT_TYPE_SIGNED_PLAIN << 2) | byte` is already u8 (dropped `.to_u8()`); test expectations corrected against upstream: telemetry layout is voltage, sensors, temperature (sensor at bytes 8..11); `setperm zz 3` -> `Err - invalid params` (upstream fromHex yields zero bytes, 1-byte key cannot hold admin); blank-password ACL login skips the putClient block, so `last_timestamp` is NOT updated (upstream MyMesh.cpp 336-378).
+- kiss_modem_tests.blood: `200i8` is out of i8 range; upstream passes int8_t rssi (-56 == byte 0xC8).
+- Ledger: role MyMesh entries for companion/repeater/room stay `inventoried` (destination, tests and evidence filled) because optional build-flag/board regions are deferred (listed in each entry's notes); only files translated in full take `host verified`.

@@ -1,0 +1,2802 @@
+// MeshBlood translation of the upstream simple_room_server application role:
+// examples/simple_room_server/MyMesh.h and MyMesh.cpp at
+// 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/contract-drafts/slice20.md.
+//
+// Upstream MyMesh is at once a mesh::Mesh subclass (the role hooks), the
+// CommonCLICallbacks implementation and the owner of the room's posts, ACL,
+// regions and filesystem. Blood has no inheritance and rejects passing a struct
+// together with its own fields to one call, so the composition follows the
+// slice-19 repeater:
+//  * RoomMesh owns its platform services and role state and implements
+//    MeshHooks + HostServices. Mesh<T>/Dispatcher/Radio remain siblings (MeshNode).
+//  * CommonCliCallbacks is implemented by RoomCli, a per-invocation snapshot +
+//    intent recorder (room_make_cli). The role applies the recorded intents
+//    afterwards with RoomMesh.apply_cli.
+//  * Sends and operations that need Mesh/Dispatcher (adverts, replies, ACKs,
+//    push posts, clear stats, region save, over-the-air REQs) are recorded in
+//    pending_sends/pending_ops/pending_requests and applied by RoomMesh.flush
+//    right after the receive step / CLI call in the same loop pass.
+//  * Upstream MyMesh::onRecvPacket (which sets recv_pkt_region before chaining to
+//    Mesh::onRecvPacket) cannot be installed through the fixed MeshNodeHost. The
+//    identical value is computed in filter_recv_flood_packet for flood packets and
+//    cleared on entry to the direct-packet hooks.
+//
+// Arduino main.cpp (identity load, serial console, display/ethernet), the
+// physical filesystems, board attachDynamicPrefs and sensor initialisation are
+// M5 bindings or build-gated regions and are listed in the contract.
+//
+// The role uses SHA-256 for ACK hashes and pushes, and Mesh.create_* for signed
+// adverts, encrypted datagrams and transport scope codes; the M5 crypto
+// assurance gate (docs/crypto-assurance.md) applies.
+//
+// Authored against the contract and upstream; NOT compiled or run by the author.
+namespace meshblood.core;
+
+// ── Upstream MyMesh.h / MyMesh.cpp config defaults ───────────────────────────
+
+pub const ROOM_FIRMWARE_VERSION: str = "v1.19.0"
+pub const ROOM_FIRMWARE_BUILD_DATE: str = "3 Dec 2026"
+pub const ROOM_FIRMWARE_VER_LEVEL: u8 = 1u8
+pub const ROOM_ADVERT_NAME: str = "Test BBS"
+pub const ROOM_ADMIN_PASSWORD: str = "password"
+pub const ROOM_LORA_FREQ: f32 = 915.0f32
+pub const ROOM_LORA_BW: f32 = 250.0f32
+pub const ROOM_LORA_SF: u8 = 10u8
+pub const ROOM_LORA_CR: u8 = 5u8
+pub const ROOM_LORA_TX_POWER: i8 = 20i8
+pub const ROOM_SERVER_RESPONSE_DELAY: u32 = 300u32
+pub const ROOM_TXT_ACK_DELAY: u32 = 200u32
+pub const ROOM_REPLY_DELAY_MILLIS: u32 = 1500u32
+pub const ROOM_PUSH_NOTIFY_DELAY_MILLIS: u32 = 2000u32
+pub const ROOM_SYNC_PUSH_INTERVAL: u32 = 1200u32
+pub const ROOM_PUSH_ACK_TIMEOUT_FLOOD: u32 = 12000u32
+pub const ROOM_PUSH_TIMEOUT_BASE: u32 = 4000u32
+pub const ROOM_PUSH_ACK_TIMEOUT_FACTOR: u32 = 2000u32
+pub const ROOM_POST_SYNC_DELAY_SECS: u32 = 6u32
+pub const ROOM_LAZY_CONTACTS_WRITE_DELAY: i64 = 5000i64
+pub const ROOM_MAX_POST_TEXT_LEN: u64 = 151u64
+pub const ROOM_PACKET_LOG_FILE: str = "/packet_log"
+pub const ROOM_TELEM_CHANNEL_SELF: u8 = 1u8
+// MAX_UNSYNCED_POSTS is a build define upstream; the default header value is 32.
+pub const ROOM_MAX_UNSYNCED_POSTS: u64 = 32u64
+// DEFAULT_FLOOD_SCOPE_NAME is an optional build define; empty means "not defined".
+pub const ROOM_DEFAULT_FLOOD_SCOPE_NAME: str = ""
+
+// Request / response codes local to MyMesh.cpp (0x01 and 0x02 are the base
+// REQ_TYPE_GET_STATUS / REQ_TYPE_KEEP_ALIVE already declared in base_chat_mesh.blood).
+pub const ROOM_REQ_TYPE_GET_TELEMETRY_DATA: u8 = 0x03u8
+pub const ROOM_REQ_TYPE_GET_ACCESS_LIST: u8 = 0x05u8
+// RESP_SERVER_LOGIN_OK is reused from base_chat_mesh.blood (value 0).
+
+// pending_ops codes: the two CLI callbacks whose upstream body touches Mesh/Dispatcher.
+pub const ROOM_OP_CLEAR_STATS: u8 = 1u8
+pub const ROOM_OP_SAVE_REGIONS: u8 = 2u8
+
+// CayenneLPP type ids used by the room telemetry reply.
+priv const ROOM_LPP_TEMPERATURE: u8 = 103u8
+priv const ROOM_LPP_VOLTAGE: u8 = 116u8
+
+// ── Narrow platform seams (M5 binds these to MainBoard / SensorManager / radio driver) ──
+
+// The one extra MainBoard reading this role needs beyond CliBoard + StatsBoard.
+pub trait RoomBoard {
+    fn get_mcu_temperature(b: Self) -> f32;
+}
+
+// SensorManager::querySensors(perm_mask, telemetry): appends CayenneLPP entries for
+// the sensors permitted by perm_mask into dest and returns the byte count appended.
+pub trait RoomSensors {
+    fn query_sensors(mut s: Self, perm_mask: u8, mut dest: [u8]) -> u64;
+}
+
+// The radio driver surface the role calls directly (upstream `radio_driver`).
+pub trait RoomRadioDriver {
+    fn set_params(mut d: Self, freq: f32, bw: f32, sf: u8, cr: u8);
+    fn set_tx_power(mut d: Self, dbm: i8);
+    fn set_rx_boosted_gain_mode(mut d: Self, enable: bool) -> bool;
+    fn get_rx_boosted_gain_mode(d: Self) -> bool;
+    fn reset_stats(mut d: Self);
+}
+
+// FileStore has no remove/format; the room needs remove for the packet log and
+// format for the CLI `erase` command.
+pub trait RoomFileOps {
+    fn remove_file(mut fs: Self, path: str) -> bool;
+    fn format_filesystem(mut fs: Self) -> bool;
+}
+
+// ── Small helpers (memcpy / little-endian stores) ────────────────────────────
+
+priv fn room_copy(mut dest: [u8], src: [u8]) {
+    let n: u64 = std.num.min(dest.len(), src.len())
+    let i: u64 = 0u64
+    while i < n {
+        dest[i] = src[i]
+        i += 1u64
+    }
+}
+
+priv fn room_read_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn room_write_u32_le(mut buf: [u8], off: u64, v: u32) {
+    buf[off] = (v & 0xFFu32).to_u8()
+    buf[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    buf[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    buf[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+priv fn room_write_u16_le(mut buf: [u8], off: u64, v: u16) {
+    buf[off] = (v & 0xFFu16).to_u8()
+    buf[off + 1u64] = ((v >> 8u16) & 0xFFu16).to_u8()
+}
+
+// The C string in `buf`: bytes before the first NUL, bounded by the slice.
+pub fn room_cstr(buf: [u8]) -> str {
+    let n: u64 = 0u64
+    while n < buf.len() && buf[n] != 0u8 {
+        n += 1u64
+    }
+    std.text.from_utf8_slice(buf[0u64..n]) ?? ""
+}
+
+// Bytes before the first NUL inside a slice (strnlen for a known bound).
+priv fn room_c_byte_len(buf: [u8]) -> u64 {
+    let n: u64 = 0u64
+    while n < buf.len() && buf[n] != 0u8 {
+        n += 1u64
+    }
+    n
+}
+
+// C atoi on a decimal byte range (leading spaces, optional sign, digits, modulo 2^32).
+priv fn room_atoi(s: str) -> i32 {
+    let i: u64 = 0u64
+    while i < s.len() && (s.byte(i) == 32u8 || s.byte(i) == 9u8) {
+        i += 1u64
+    }
+    let neg: bool = false
+    if i < s.len() && (s.byte(i) == 45u8 || s.byte(i) == 43u8) {
+        neg = s.byte(i) == 45u8
+        i += 1u64
+    }
+    let v: u32 = 0u32
+    while i < s.len() && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 {
+        v = v.wrapping_mul(10u32).wrapping_add((s.byte(i) - 48u8).to_u32())
+        i += 1u64
+    }
+    if neg { (0u32.wrapping_sub(v)).to_i32() } else { v.to_i32() }
+}
+
+// (int)(now - deadline) > 0: upstream millisHasNowPassed with 32-bit millis.
+priv fn room_millis_passed(now: u32, deadline: u32) -> bool {
+    now.wrapping_sub(deadline).to_i32() > 0i32
+}
+
+// C strcmp of a supplied C-string byte range against a fixed NUL-terminated buffer.
+// Used for the admin/guest login passwords so invalid UTF-8 can never be folded to ""
+// and accidentally match an empty configured password.
+priv fn room_password_eq(supplied: [u8], fixed: [u8]) -> bool {
+    let i: u64 = 0u64
+    while true {
+        let a: u8 = if i < supplied.len() { supplied[i] } else { 0u8 }
+        let b: u8 = if i < fixed.len() { fixed[i] } else { 0u8 }
+        if a != b {
+            return false
+        }
+        if a == 0u8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+// ── Room statistics (ServerStats, 52 bytes little-endian) ────────────────────
+
+@derive(Copy)
+pub struct RoomStats {
+    pub batt_milli_volts: u16,
+    pub curr_tx_queue_len: u16,
+    pub noise_floor: i16,
+    pub last_rssi: i16,
+    pub n_packets_recv: u32,
+    pub n_packets_sent: u32,
+    pub total_air_time_secs: u32,
+    pub total_up_time_secs: u32,
+    pub n_sent_flood: u32,
+    pub n_sent_direct: u32,
+    pub n_recv_flood: u32,
+    pub n_recv_direct: u32,
+    pub err_events: u16,
+    pub last_snr: i16,
+    pub n_direct_dups: u16,
+    pub n_flood_dups: u16,
+    pub n_posted: u16,
+    pub n_post_push: u16,
+}
+
+pub fn RoomStats.new() -> RoomStats {
+    RoomStats {
+        batt_milli_volts: 0u16, curr_tx_queue_len: 0u16, noise_floor: 0i16, last_rssi: 0i16,
+        n_packets_recv: 0u32, n_packets_sent: 0u32, total_air_time_secs: 0u32,
+        total_up_time_secs: 0u32, n_sent_flood: 0u32, n_sent_direct: 0u32, n_recv_flood: 0u32,
+        n_recv_direct: 0u32, err_events: 0u16, last_snr: 0i16, n_direct_dups: 0u16,
+        n_flood_dups: 0u16, n_posted: 0u16, n_post_push: 0u16,
+    }
+}
+
+// memcpy(&reply_data[4], &stats, sizeof(stats)): 52 bytes at `off`.
+pub fn RoomStats.encode(s: RoomStats, mut dest: [u8], off: u64) {
+    room_write_u16_le(mut dest, off, s.batt_milli_volts)
+    room_write_u16_le(mut dest, off + 2u64, s.curr_tx_queue_len)
+    room_write_u16_le(mut dest, off + 4u64, s.noise_floor.to_u16())
+    room_write_u16_le(mut dest, off + 6u64, s.last_rssi.to_u16())
+    room_write_u32_le(mut dest, off + 8u64, s.n_packets_recv)
+    room_write_u32_le(mut dest, off + 12u64, s.n_packets_sent)
+    room_write_u32_le(mut dest, off + 16u64, s.total_air_time_secs)
+    room_write_u32_le(mut dest, off + 20u64, s.total_up_time_secs)
+    room_write_u32_le(mut dest, off + 24u64, s.n_sent_flood)
+    room_write_u32_le(mut dest, off + 28u64, s.n_sent_direct)
+    room_write_u32_le(mut dest, off + 32u64, s.n_recv_flood)
+    room_write_u32_le(mut dest, off + 36u64, s.n_recv_direct)
+    room_write_u16_le(mut dest, off + 40u64, s.err_events)
+    room_write_u16_le(mut dest, off + 42u64, s.last_snr.to_u16())
+    room_write_u16_le(mut dest, off + 44u64, s.n_direct_dups)
+    room_write_u16_le(mut dest, off + 46u64, s.n_flood_dups)
+    room_write_u16_le(mut dest, off + 48u64, s.n_posted)
+    room_write_u16_le(mut dest, off + 50u64, s.n_post_push)
+}
+
+// ── Dispatcher-derived statistics (the role cannot read Dispatcher in its hooks) ──
+
+@derive(Copy)
+pub struct RoomDispatchStats {
+    pub err_flags: u16,
+    pub total_air_ms: u64,
+    pub rx_air_ms: u64,
+    pub n_sent_flood: u32,
+    pub n_sent_direct: u32,
+    pub n_recv_flood: u32,
+    pub n_recv_direct: u32,
+    pub n_direct_dups: u32,
+    pub n_flood_dups: u32,
+}
+
+pub fn RoomDispatchStats.new() -> RoomDispatchStats {
+    RoomDispatchStats {
+        err_flags: 0u16, total_air_ms: 0u64, rx_air_ms: 0u64, n_sent_flood: 0u32,
+        n_sent_direct: 0u32, n_recv_flood: 0u32, n_recv_direct: 0u32, n_direct_dups: 0u32,
+        n_flood_dups: 0u32,
+    }
+}
+
+pub fn room_dispatch_stats(d: meshblood.core.Dispatcher, role_err: u16, n_direct_dups: u32,
+    n_flood_dups: u32) -> RoomDispatchStats {
+    RoomDispatchStats {
+        err_flags: d.err_flags | role_err,
+        total_air_ms: d.total_air_time,
+        rx_air_ms: d.rx_air_time,
+        n_sent_flood: d.n_sent_flood,
+        n_sent_direct: d.n_sent_direct,
+        n_recv_flood: d.n_recv_flood,
+        n_recv_direct: d.n_recv_direct,
+        n_direct_dups: n_direct_dups,
+        n_flood_dups: n_flood_dups,
+    }
+}
+
+// ── Radio snapshot (Mesh::Radio) so stats can be rendered without the radio sibling ──
+
+@derive(Copy)
+pub struct RoomRadioSnapshot {
+    pub noise_floor: i64,
+    pub last_snr: f32,
+    pub last_rssi: f32,
+}
+
+pub fn RoomRadioSnapshot.new(noise_floor: i64, last_snr: f32, last_rssi: f32) -> RoomRadioSnapshot {
+    RoomRadioSnapshot { noise_floor: noise_floor, last_snr: last_snr, last_rssi: last_rssi }
+}
+
+impl meshblood.core.Radio for RoomRadioSnapshot {
+    fn begin(mut r: Self) { let _ = r }
+    fn recv_raw(mut r: Self, mut bytes: [u8], sz: i64) -> i64 {
+        let _ = r
+        let _ = bytes
+        let _ = sz
+        0i64
+    }
+    fn get_est_airtime_for(r: Self, len_bytes: i64) -> u32 {
+        let _ = r
+        let _ = len_bytes
+        0u32
+    }
+    fn packet_score(r: Self, snr: f32, packet_len: i64) -> f32 {
+        let _ = r
+        let _ = snr
+        let _ = packet_len
+        0.0f32
+    }
+    fn start_send_raw(mut r: Self, bytes: [u8], len: i64) -> bool {
+        let _ = r
+        let _ = bytes
+        let _ = len
+        false
+    }
+    fn is_send_complete(mut r: Self) -> bool { let _ = r; true }
+    fn on_send_finished(mut r: Self) { let _ = r }
+    fn r#loop(mut r: Self) { let _ = r }
+    fn get_noise_floor(r: Self) -> i64 { r.noise_floor }
+    fn trigger_noise_floor_calibrate(mut r: Self, threshold: i64) {
+        let _ = r
+        let _ = threshold
+    }
+    fn set_cad_enabled(mut r: Self, enable: bool) {
+        let _ = r
+        let _ = enable
+    }
+    fn reset_agc(mut r: Self) { let _ = r }
+    fn is_in_recv_mode(r: Self) -> bool { let _ = r; false }
+    fn is_receiving(mut r: Self) -> bool { let _ = r; false }
+    fn get_last_rssi(r: Self) -> f32 { r.last_rssi }
+    fn get_last_snr(r: Self) -> f32 { r.last_snr }
+}
+
+// An RTC value snapshot: Mesh.create_advert draws one getCurrentTime(), and the role
+// may not pass itself together with its own rtc field.
+@derive(Copy)
+pub struct RoomClock {
+    pub time: u32,
+}
+
+pub fn RoomClock.new(time: u32) -> RoomClock {
+    RoomClock { time: time }
+}
+
+impl meshblood.core.RtcClock for RoomClock {
+    fn get_current_time(mut c: Self) -> u32 { c.time }
+}
+
+// ── Pending send intents ─────────────────────────────────────────────────────
+
+@derive(Copy, Eq)
+pub enum RoomSendKind { Advert, PathReturn, Datagram, Ack, MultiAck, PushPost }
+
+@derive(Copy, Eq)
+pub enum RoomRoute { FloodReply, Direct, ScopedFlood }
+
+// One intent captured by a hook or CLI callback; flush builds and sends it with the
+// upstream Mesh.create_*/send_* calls using the role as hook host.
+pub struct RoomSend {
+    pub kind: RoomSendKind,
+    pub route: RoomRoute,
+    pub typ: u8,
+    pub delay_millis: u32,
+    pub path_hash_size: u8,
+    pub dest: meshblood.core.Identity,
+    pub secret: [u8; 32],
+    pub data: Vec<u8>,
+    pub path: [u8; 64],
+    pub path_len: u8,
+    pub recv_region: i64,
+    pub scope: meshblood.core.TransportKey,
+    pub flood: bool,
+    // PushPost bookkeeping: the ACL index and the timeout computed from its out_path.
+    pub client_idx: i64,
+    pub ack_timeout: u32,
+}
+
+pub fn RoomSend.new() -> RoomSend {
+    RoomSend {
+        kind: RoomSendKind.Datagram,
+        route: RoomRoute.FloodReply,
+        typ: 0u8,
+        delay_millis: 0u32,
+        path_hash_size: 1u8,
+        dest: meshblood.core.Identity.new(),
+        secret: [0u8; 32],
+        data: [],
+        path: [0u8; 64],
+        path_len: 0u8,
+        recv_region: meshblood.core.REGION_REF_NONE,
+        scope: meshblood.core.TransportKey.new(),
+        flood: false,
+        client_idx: -1i64,
+        ack_timeout: 0u32,
+    }
+}
+
+// Copy `data` into the intent's payload bytes.
+priv fn room_send_data(mut s: RoomSend, data: [u8]) {
+    let i: u64 = 0u64
+    while i < data.len() {
+        s.data.push(data[i])
+        i += 1u64
+    }
+}
+
+// A PEER REQ decrypts in the hook, but its reply needs the dispatcher's live counters
+// and the tables; flush serves it in the same pass.
+pub struct RoomRequest {
+    pub client_idx: i64,
+    pub timestamp: u32,
+    pub payload: Vec<u8>,
+    pub from_flood: bool,
+    pub recv_region: i64,
+    pub path_hash_size: u8,
+    pub path: [u8; 64],
+    pub path_len: u8,
+    pub secret: [u8; 32],
+}
+
+pub fn RoomRequest.new() -> RoomRequest {
+    RoomRequest {
+        client_idx: -1i64, timestamp: 0u32, payload: [], from_flood: false,
+        recv_region: meshblood.core.REGION_REF_NONE, path_hash_size: 1u8,
+        path: [0u8; 64], path_len: 0u8, secret: [0u8; 32],
+    }
+}
+
+// A queued room post (PostInfo; cyclic queue of `max_unsynced_posts` entries).
+pub struct PostInfo {
+    pub author: meshblood.core.Identity,
+    pub post_timestamp: u32,
+    pub text: [u8; 152],
+}
+
+pub fn PostInfo.new() -> PostInfo {
+    PostInfo {
+        author: meshblood.core.Identity.new(),
+        post_timestamp: 0u32,
+        text: [0u8; 152],
+    }
+}
+
+// Duplicate counters / reset come from the SimpleMeshTables implementation.
+pub trait RoomTables {
+    fn room_direct_dups(t: Self) -> u32;
+    fn room_flood_dups(t: Self) -> u32;
+    fn room_reset_table_stats(mut t: Self);
+}
+
+impl RoomTables for meshblood.routing.SimpleMeshTables {
+    fn room_direct_dups(t: Self) -> u32 { meshblood.routing.SimpleMeshTables.num_direct_dups(t) }
+    fn room_flood_dups(t: Self) -> u32 { meshblood.routing.SimpleMeshTables.num_flood_dups(t) }
+    fn room_reset_table_stats(mut t: Self) { meshblood.routing.SimpleMeshTables.reset_stats(mut t) }
+}
+
+// ── The role ─────────────────────────────────────────────────────────────────
+
+pub struct RoomMesh<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats> {
+    pub self_id: meshblood.core.LocalIdentity,
+    pub rng: G,
+    pub clock: C,
+    pub mgr: M,
+    pub airtime: A,
+    pub rtc: K,
+    pub board: B,
+    pub sensors: S,
+    pub radio_driver: D,
+    pub fs: F,
+    pub cli: meshblood.core.CommonCli,
+    pub prefs: meshblood.core.CliNodePrefs,
+    pub acl: meshblood.core.ClientACL,
+    pub region_map: meshblood.core.RegionMap,
+    pub temp_map: meshblood.core.RegionMap,
+    pub reply_echo: meshblood.core.ReplyEchoGuard,
+    pub default_scope: meshblood.core.TransportKey,
+    pub logging: bool,
+    pub serial_log: str,
+    pub last_millis: u32,
+    pub uptime_millis: u64,
+    pub next_local_advert: u32,
+    pub next_flood_advert: u32,
+    pub next_push: u32,
+    pub dirty_contacts_expiry: u32,
+    pub region_load_active: bool,
+    pub load_stack: [i64; 8],
+    pub posts: Vec<PostInfo>,
+    pub next_post_idx: u64,
+    pub next_client_idx: i64,
+    pub num_posted: u16,
+    pub num_post_pushes: u16,
+    pub telemetry: [u8; 180],
+    pub telemetry_len: u8,
+    pub set_radio_at: u32,
+    pub revert_radio_at: u32,
+    pub pending_freq: f32,
+    pub pending_bw: f32,
+    pub pending_sf: u8,
+    pub pending_cr: u8,
+    pub matching_peer_indexes: [i64; 32],
+    pub recv_pkt_region: i64,
+    pub err_events: u16,
+    pub last_unique_ts: u32,
+    pub noise_floor: i64,
+    pub last_rssi: f32,
+    pub last_snr: f32,
+    pub identity_dir: str,
+    pub default_flood_scope_name: str,
+    pub pending_sends: Vec<RoomSend>,
+    pub pending_requests: Vec<RoomRequest>,
+    pub pending_ops: Vec<u8>,
+}
+
+pub fn RoomMesh.new<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    move self_id: meshblood.core.LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A,
+    move rtc: K, move board: B, move sensors: S, move radio_driver: D, move fs: F) -> RoomMesh<F, B, S, K, G, C, M, A, D> {
+    RoomMesh.new_with_options(move self_id, move rng, move clock, move mgr, move airtime, move rtc, move board,
+        move sensors, move radio_driver, move fs, ROOM_MAX_UNSYNCED_POSTS, "/identity", "",
+        ROOM_DEFAULT_FLOOD_SCOPE_NAME)
+}
+
+// `max_unsynced_posts` models MAX_UNSYNCED_POSTS, `identity_dir` the platform's
+// IdentityStore directory ("/identity" on ESP32/RP2040, "" on nRF52/STM32),
+// `guest_password` the optional ROOM_PASSWORD build define, and
+// `default_flood_scope_name` the optional DEFAULT_FLOOD_SCOPE_NAME define.
+pub fn RoomMesh.new_with_options<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    move self_id: meshblood.core.LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A,
+    move rtc: K, move board: B, move sensors: S, move radio_driver: D, move fs: F,
+    max_unsynced_posts: u64, identity_dir: str, guest_password: str,
+    default_flood_scope_name: str) -> RoomMesh<F, B, S, K, G, C, M, A, D> {
+    // Defaults: MyMesh::MyMesh (MyMesh.cpp 641-705).
+    let p: meshblood.core.CliNodePrefs = meshblood.core.CliNodePrefs.new(false)
+    let radio: meshblood.core.RadioPrefs = p.custom.fallback.values
+    radio.airtime_factor = 1.0f32
+    radio.rx_delay_base = 0.0f32
+    radio.tx_delay_factor = 0.5f32
+    radio.direct_tx_delay_factor = 0.2f32
+    radio.freq = ROOM_LORA_FREQ
+    radio.sf = ROOM_LORA_SF
+    radio.bw = ROOM_LORA_BW
+    radio.cr = ROOM_LORA_CR
+    radio.tx_power_dbm = ROOM_LORA_TX_POWER
+    radio.interference_threshold = 0u8
+    radio.cad_enabled = 0u8
+    radio.rx_boosted_gain = 1u8
+    radio.radio_fem_rxgain = 1u8
+    radio.radio_fem_txgain = 0u8
+    p.custom.fallback.values = radio
+    p.advert_interval = 1u8
+    p.flood_advert_interval = 47u8
+    p.repeat.disable_fwd = 1u8
+    p.repeat.flood_max = 64u8
+    p.repeat.flood_max_unscoped = 64u8
+    p.repeat.flood_max_advert = 8u8
+    p.gps.values.gps_enabled = 0u8
+    p.gps.values.gps_interval = 0u32
+    p.gps.values.advert_loc_policy = meshblood.core.ADVERT_LOC_PREFS
+    p.gps.node_lat = 0.0f64
+    p.gps.node_lon = 0.0f64
+    p.power.adc_multiplier = 0.0f32
+    meshblood.core.str_helper_strncpy(mut p.node_name, ROOM_ADVERT_NAME)
+    meshblood.core.str_helper_strncpy(mut p.password, ROOM_ADMIN_PASSWORD)
+    if guest_password.len() > 0u64 {
+        meshblood.core.str_helper_strncpy(mut p.guest_password, guest_password)
+    }
+
+    let posts: Vec<PostInfo> = []
+    let i: u64 = 0u64
+    while i < max_unsynced_posts {
+        posts.push(PostInfo.new())
+        i += 1u64
+    }
+    let stack: [i64; 8] = [0i64; 8]
+    let mpi: [i64; 32] = [0i64; 32]
+    let j: u64 = 0u64
+    while j < 32u64 {
+        mpi[j] = -1i64
+        j += 1u64
+    }
+
+    RoomMesh {
+        self_id: self_id,
+        rng: rng,
+        clock: clock,
+        mgr: mgr,
+        airtime: airtime,
+        rtc: rtc,
+        board: board,
+        sensors: sensors,
+        radio_driver: radio_driver,
+        fs: fs,
+        cli: meshblood.core.CommonCli.new(),
+        prefs: p,
+        acl: meshblood.core.ClientACL.new(),
+        region_map: meshblood.core.RegionMap.new(meshblood.core.TransportKeyStore.new()),
+        temp_map: meshblood.core.RegionMap.new(meshblood.core.TransportKeyStore.new()),
+        reply_echo: meshblood.core.ReplyEchoGuard.new(),
+        default_scope: meshblood.core.TransportKey.new(),
+        logging: false,
+        serial_log: "",
+        last_millis: 0u32,
+        uptime_millis: 0u64,
+        next_local_advert: 0u32,
+        next_flood_advert: 0u32,
+        next_push: 0u32,
+        dirty_contacts_expiry: 0u32,
+        region_load_active: false,
+        load_stack: stack,
+        posts: posts,
+        next_post_idx: 0u64,
+        next_client_idx: 0i64,
+        num_posted: 0u16,
+        num_post_pushes: 0u16,
+        telemetry: [0u8; 180],
+        telemetry_len: 0u8,
+        set_radio_at: 0u32,
+        revert_radio_at: 0u32,
+        pending_freq: 0.0f32,
+        pending_bw: 0.0f32,
+        pending_sf: 0u8,
+        pending_cr: 0u8,
+        matching_peer_indexes: mpi,
+        recv_pkt_region: meshblood.core.REGION_REF_NONE,
+        err_events: 0u16,
+        last_unique_ts: 0u32,
+        noise_floor: 0i64,
+        last_rssi: 0.0f32,
+        last_snr: 0.0f32,
+        identity_dir: identity_dir.clone(),
+        default_flood_scope_name: default_flood_scope_name.clone(),
+        pending_sends: [],
+        pending_requests: [],
+        pending_ops: [],
+    }
+}
+
+// ── Identity persistence (main.cpp 51-75, used by the role's saveIdentity callback) ──
+
+pub fn RoomMesh.save_identity<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, id: meshblood.core.LocalIdentity) -> bool {
+    let path: str = "${r.identity_dir}/_main.id"
+    let ms: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    let ok: bool = meshblood.core.LocalIdentity.write_to_stream(id, mut ms)
+    ok && r.fs.write_file(path, ms.output.view_of())
+}
+
+pub fn RoomMesh.load_identity<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>) -> bool {
+    let path: str = "${r.identity_dir}/_main.id"
+    if !r.fs.exists(path) {
+        return false
+    }
+    let buf: [u8; 128] = [0u8; 128]
+    let n: u64 = r.fs.read_file(path, mut buf)
+    if n < 96u64 {
+        return false
+    }
+    let ms: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    let i: u64 = 0u64
+    while i < n {
+        ms.input.push(buf[i])
+        i += 1u64
+    }
+    meshblood.core.LocalIdentity.read_from_stream(mut r.self_id, mut ms)
+}
+
+pub fn RoomMesh.new_identity<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>) -> meshblood.core.LocalIdentity {
+    let seed: [u8; 32] = [0u8; 32]
+    r.rng.random(mut seed)
+    meshblood.core.LocalIdentity.from_seed(seed)
+}
+
+// main.cpp: IdentityStore::load("_main") else generate, retry while the hash byte is a
+// reserved 0x00/0xFF (at most 10 draws), and save the new key.
+pub fn RoomMesh.load_or_create_identity<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>) -> bool {
+    if RoomMesh.load_identity(mut r) {
+        return true
+    }
+    r.self_id = RoomMesh.new_identity(mut r)
+    let count: i32 = 0i32
+    while count < 10i32 && (r.self_id.pub_key[0u64] == 0u8 || r.self_id.pub_key[0u64] == 0xFFu8) {
+        r.self_id = RoomMesh.new_identity(mut r)
+        count += 1i32
+    }
+    let me: meshblood.core.LocalIdentity = r.self_id
+    RoomMesh.save_identity(mut r, me)
+}
+
+// ── begin() (MyMesh.cpp 707-750) ─────────────────────────────────────────────
+
+// The driver runs the upstream main.cpp identity block, MeshNode.begin first
+// (upstream MyMesh::begin chains Mesh::begin()), then this storage/prefs half.
+pub fn RoomMesh.begin<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>) {
+    let cli = r.cli
+    meshblood.core.CommonCli.load_prefs(cli, mut r.prefs, mut r.fs)
+    let me: meshblood.core.LocalIdentity = r.self_id
+    meshblood.core.ClientACL.load(mut r.acl, mut r.fs, me)
+    let _ = meshblood.core.RegionMap.load(mut r.region_map, mut r.fs)
+
+    // establish default-scope
+    let def_ref: i64 = meshblood.core.RegionMap.get_default_region(r.region_map)
+    if def_ref != meshblood.core.REGION_REF_NONE {
+        let entry: meshblood.core.RegionEntry = meshblood.core.RegionMap.entry_of(r.region_map, def_ref)
+        let keys: [meshblood.core.TransportKey; 1] = [meshblood.core.TransportKey.new(); 1]
+        let num: i64 = meshblood.core.RegionMap.get_transport_keys_for(mut r.region_map, entry, mut keys)
+        if num > 0i64 {
+            r.default_scope = keys[0u64]
+        }
+    } else if r.default_flood_scope_name.len() > 0u64 {
+        let name: str = r.default_flood_scope_name.clone()
+        let found: i64 = meshblood.core.RegionMap.find_by_name(r.region_map, name)
+        if found == meshblood.core.REGION_REF_NONE {
+            let made: i64 = meshblood.core.RegionMap.put_region(mut r.region_map, name, 0u16)
+            if made != meshblood.core.REGION_REF_NONE {
+                r.region_map.regions[made.to_u64()].flags = 0u8   // Allow-flood
+                meshblood.core.RegionMap.set_default_region(mut r.region_map, made)
+            }
+        } else {
+            meshblood.core.RegionMap.set_default_region(mut r.region_map, found)
+        }
+        let now_def: i64 = meshblood.core.RegionMap.get_default_region(r.region_map)
+        if now_def != meshblood.core.REGION_REF_NONE {
+            let entry: meshblood.core.RegionEntry = meshblood.core.RegionMap.entry_of(r.region_map, now_def)
+            let keys: [meshblood.core.TransportKey; 1] = [meshblood.core.TransportKey.new(); 1]
+            let num: i64 = meshblood.core.RegionMap.get_transport_keys_for(mut r.region_map, entry, mut keys)
+            if num > 0i64 {
+                r.default_scope = keys[0u64]
+            }
+        }
+    }
+
+    let radio: meshblood.core.RadioPrefs = r.prefs.custom.fallback.values
+    r.radio_driver.set_params(radio.freq, radio.bw, radio.sf, radio.cr)
+    r.radio_driver.set_tx_power(radio.tx_power_dbm)
+    let _ = r.radio_driver.set_rx_boosted_gain_mode(radio.rx_boosted_gain != 0u8)
+
+    // board.attachDynamicPrefs(_prefs.getCustom()) is a MainBoard binding (M5).
+    RoomMesh.update_advert_timer(mut r)
+    RoomMesh.update_flood_advert_timer(mut r)
+    let adc: f32 = r.prefs.power.adc_multiplier
+    let _ = r.board.set_adc_multiplier(adc)
+}
+
+// applyGpsPrefs() is ENV_INCLUDE_GPS-gated and a SensorManager binding (M5); omitted.
+
+// ── Advert timers and adverts (MyMesh.cpp 807-833, 136-141) ──────────────────
+
+pub fn RoomMesh.update_advert_timer<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>) {
+    let interval: u8 = r.prefs.advert_interval
+    if interval > 0u8 {
+        let ms: u32 = interval.to_u32() * 2u32 * 60u32 * 1000u32
+        r.next_local_advert = r.clock.get_millis().to_u32().wrapping_add(ms)
+    } else {
+        r.next_local_advert = 0u32
+    }
+}
+
+pub fn RoomMesh.update_flood_advert_timer<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>) {
+    let interval: u8 = r.prefs.flood_advert_interval
+    if interval > 0u8 {
+        let ms: u32 = interval.to_u32() * 60u32 * 60u32 * 1000u32
+        r.next_flood_advert = r.clock.get_millis().to_u32().wrapping_add(ms)
+    } else {
+        r.next_flood_advert = 0u32
+    }
+}
+
+pub fn RoomMesh.is_hidden_node<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    r: RoomMesh<F, B, S, K, G, C, M, A, D>) -> bool {
+    r.prefs.advert_interval == 0u8 && r.prefs.flood_advert_interval == 0u8
+}
+
+pub fn RoomMesh.create_self_advert<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher) -> Option<meshblood.core.Packet> {
+    let app_data: [u8; 32] = [0u8; 32]
+    let sensors: S = r.sensors
+    let n: u8 = meshblood.core.CommonCli.build_advert_data(r.prefs, sensors, meshblood.core.ADV_TYPE_ROOM, mut app_data)
+    let me: meshblood.core.LocalIdentity = r.self_id
+    let now: u32 = r.rtc.get_current_time()
+    let clock: RoomClock = RoomClock.new(now)
+    meshblood.core.Mesh.create_advert(m, mut r, mut d, mut clock, me, app_data[0u64..n.to_u64()])
+}
+
+// void MyMesh::sendSelfAdvertisement(int delay_millis, bool flood)
+pub fn RoomMesh.send_self_advertisement<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, delay_millis: i32, flood: bool) {
+    let s: RoomSend = RoomSend.new()
+    s.kind = RoomSendKind.Advert
+    s.delay_millis = delay_millis.to_u32()
+    s.flood = flood
+    r.pending_sends.push(s)
+}
+
+pub fn RoomMesh.has_pending_work<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    r: RoomMesh<F, B, S, K, G, C, M, A, D>) -> bool {
+    r.mgr.get_outbound_total() > 0i64 || r.pending_sends.len() > 0u64 || r.pending_ops.len() > 0u64
+}
+
+// ── Forwarding policy (MyMesh.cpp 302-309) ───────────────────────────────────
+
+// bool MyMesh::allowPacketForward(const Packet*): disable_fwd and the flood hop limits.
+// (Unlike the repeater, the room server has no scope check and no loop detector.)
+pub fn RoomMesh.allow_packet_forward<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    r: RoomMesh<F, B, S, K, G, C, M, A, D>, pkt: meshblood.core.Packet) -> bool {
+    if r.prefs.repeat.disable_fwd != 0u8 {
+        return false
+    }
+    if pkt.is_route_flood() && meshblood.routing.is_flood_hop_limit_exceeded(pkt, r.prefs.repeat.flood_max,
+        r.prefs.repeat.flood_max_unscoped, r.prefs.repeat.flood_max_advert) {
+        return false
+    }
+    true
+}
+
+// int MyMesh::calcRxDelay(float score, uint32_t air_time) const
+pub fn RoomMesh.calc_rx_delay<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    r: RoomMesh<F, B, S, K, G, C, M, A, D>, score: f32, air_time: u32) -> i64 {
+    let base: f32 = r.prefs.custom.fallback.values.rx_delay_base
+    if base <= 0.0f32 {
+        return 0i64
+    }
+    let v: f64 = (std.f64.pow(base.to_f64(), 0.85f64 - score.to_f64()) - 1.0f64) * air_time.to_f64()
+    v.to_i64()
+}
+
+pub fn RoomMesh.get_retransmit_delay<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, pkt: meshblood.core.Packet) -> u32 {
+    let air: u32 = r.airtime.get_est_airtime_for(pkt.get_raw_length().to_i64())
+    let factor: f32 = r.prefs.custom.fallback.values.tx_delay_factor
+    let t: u32 = (air.to_f32() * factor).to_u32()
+    r.rng_next_int(0u32, 5u32.wrapping_mul(t).wrapping_add(1u32))
+}
+
+pub fn RoomMesh.get_direct_retransmit_delay<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, pkt: meshblood.core.Packet) -> u32 {
+    let air: u32 = r.airtime.get_est_airtime_for(pkt.get_raw_length().to_i64())
+    let factor: f32 = r.prefs.custom.fallback.values.direct_tx_delay_factor
+    let t: u32 = (air.to_f32() * factor).to_u32()
+    r.rng_next_int(0u32, 5u32.wrapping_mul(t).wrapping_add(1u32))
+}
+
+pub fn RoomMesh.extra_ack_transmit_count<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    r: RoomMesh<F, B, S, K, G, C, M, A, D>) -> u8 {
+    r.prefs.custom.fallback.values.multi_acks
+}
+
+pub fn room_airtime_budget_factor(p: meshblood.core.CliNodePrefs) -> f32 {
+    p.custom.fallback.values.airtime_factor
+}
+
+pub fn room_interference_threshold(p: meshblood.core.CliNodePrefs) -> i64 {
+    p.custom.fallback.values.interference_threshold.to_i64()
+}
+
+pub fn room_cad_enabled(p: meshblood.core.CliNodePrefs) -> bool {
+    p.custom.fallback.values.cad_enabled != 0u8
+}
+
+pub fn room_agc_reset_interval(p: meshblood.core.CliNodePrefs) -> u32 {
+    p.custom.fallback.values.agc_reset_interval.to_u32() * 4000u32
+}
+
+// ── recv_pkt_region and sending helpers ──────────────────────────────────────
+
+// recv_pkt_region for `pkt`, the value upstream's onRecvPacket override assigned:
+//   TRANSPORT_FLOOD -> region_map.findMatch(pkt, REGION_DENY_FLOOD)
+//   FLOOD           -> wildcard unless the wildcard has REGION_DENY_FLOOD set
+//   anything else   -> NULL (REGION_REF_NONE)
+pub fn room_recv_region<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, pkt: meshblood.core.Packet) -> i64 {
+    if pkt.route_type() == meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD {
+        return meshblood.core.RegionMap.find_match(mut r.region_map, pkt, meshblood.core.REGION_DENY_FLOOD)
+    }
+    if pkt.route_type() == meshblood.core.ROUTE_TYPE_FLOOD {
+        let wc: meshblood.core.RegionEntry = meshblood.core.RegionMap.get_wildcard(r.region_map)
+        if (wc.flags & meshblood.core.REGION_DENY_FLOOD) != 0u8 {
+            return meshblood.core.REGION_REF_NONE
+        }
+        return meshblood.core.REGION_REF_WILDCARD
+    }
+    meshblood.core.REGION_REF_NONE
+}
+
+pub fn room_region_is_wildcard(regions: meshblood.core.RegionMap, region_ref: i64) -> bool {
+    if region_ref == meshblood.core.REGION_REF_WILDCARD {
+        return true
+    }
+    if region_ref < 0i64 {
+        return false
+    }
+    let e: meshblood.core.RegionEntry = meshblood.core.RegionMap.entry_of(regions, region_ref)
+    e.is_wildcard()
+}
+
+// void MyMesh::sendFloodScoped(const TransportKey& scope, Packet*, delay, phs)
+pub fn room_send_flood_scoped<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher,
+    scope: meshblood.core.TransportKey, move pkt: meshblood.core.Packet, delay_millis: u32, path_hash_size: u8) {
+    if scope.is_null() {
+        meshblood.core.Mesh.send_flood(mut m, mut r, mut d, move pkt, delay_millis, path_hash_size)
+    } else {
+        let codes: [u16; 2] = [0u16, 0u16]
+        codes[0u64] = scope.calc_transport_code(pkt)
+        codes[1u64] = 0u16
+        meshblood.core.Mesh.send_flood_codes(mut m, mut r, mut d, move pkt, codes, delay_millis, path_hash_size)
+    }
+}
+
+// void MyMesh::sendFloodReply(Packet*, delay, path_hash_size): same scope as the request
+// when the request's region resolved, else the default scope, else unscoped.
+pub fn room_send_flood_reply<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher,
+    move pkt: meshblood.core.Packet, recv_region: i64, delay_millis: u32, path_hash_size: u8) {
+    let keys: [meshblood.core.TransportKey; 1] = [meshblood.core.TransportKey.new(); 1]
+    let is_wildcard: bool = recv_region != meshblood.core.REGION_REF_NONE
+        && room_region_is_wildcard(r.region_map, recv_region)
+    let req_scope_known: bool = false
+    if recv_region != meshblood.core.REGION_REF_NONE && !is_wildcard {
+        let entry: meshblood.core.RegionEntry = meshblood.core.RegionMap.entry_of(r.region_map, recv_region)
+        let num: i64 = meshblood.core.RegionMap.get_transport_keys_for(mut r.region_map, entry, mut keys)
+        if num > 0i64 {
+            req_scope_known = true
+        }
+    }
+    let default_known: bool = !r.default_scope.is_null()
+    let scope = meshblood.routing.choose_reply_scope(req_scope_known, is_wildcard, default_known)
+    match scope {
+        .Request => room_send_flood_scoped(mut r, mut m, mut d, keys[0u64], move pkt, delay_millis, path_hash_size),
+        .Default => {
+            let dk: meshblood.core.TransportKey = r.default_scope
+            room_send_flood_scoped(mut r, mut m, mut d, dk, move pkt, delay_millis, path_hash_size)
+        },
+        .None => meshblood.core.Mesh.send_flood(mut m, mut r, mut d, move pkt, delay_millis, path_hash_size)
+    }
+}
+
+// ── Telemetry (CayenneLPP subset: self voltage/temperature plus sensor entries) ──
+
+pub fn RoomMesh.telem_reset<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>) {
+    r.telemetry_len = 0u8
+}
+
+priv fn room_telem_add_int<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, channel: u8, typ: u8, raw: i32) {
+    let n: u64 = r.telemetry_len.to_u64()
+    if n + 4u64 > 180u64 {
+        return
+    }
+    let u: u32 = raw.to_u32()
+    r.telemetry[n] = channel
+    r.telemetry[n + 1u64] = typ
+    r.telemetry[n + 2u64] = ((u >> 8u32) & 0xFFu32).to_u8()
+    r.telemetry[n + 3u64] = (u & 0xFFu32).to_u8()
+    r.telemetry_len = (n + 4u64).to_u8()
+}
+
+// CayenneLPP::addVoltage(channel, volts): 0.01 V resolution, 2 bytes.
+pub fn RoomMesh.telem_add_voltage<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, channel: u8, volts: f32) {
+    let raw: i32 = (volts * 100.0f32).to_i32()
+    room_telem_add_int(mut r, channel, ROOM_LPP_VOLTAGE, raw)
+}
+
+// CayenneLPP::addTemperature(channel, celsius): 0.1 C resolution, signed 2 bytes.
+pub fn RoomMesh.telem_add_temperature<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, channel: u8, celsius: f32) {
+    let raw: i32 = (celsius * 10.0f32).to_i32()
+    room_telem_add_int(mut r, channel, ROOM_LPP_TEMPERATURE, raw)
+}
+
+// sensors.querySensors(perm_mask, telemetry): append permitted sensor entries.
+pub fn RoomMesh.telem_query_sensors<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, perm_mask: u8) {
+    let off: u64 = r.telemetry_len.to_u64()
+    if off >= 180u64 {
+        return
+    }
+    let added: u64 = r.sensors.query_sensors(perm_mask, mut r.telemetry[off..180u64])
+    let total: u64 = std.num.min(180u64, off + added)
+    r.telemetry_len = total.to_u8()
+}
+
+// ── Unique RTC timestamp (RTCClock::getCurrentTimeUnique) ────────────────────
+
+pub fn RoomMesh.get_current_time_unique<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>) -> u32 {
+    let now: u32 = r.rtc.get_current_time()
+    if now <= r.last_unique_ts {
+        r.last_unique_ts = r.last_unique_ts.wrapping_add(1u32)
+    } else {
+        r.last_unique_ts = now
+    }
+    r.last_unique_ts
+}
+
+// ── Peer lookup through the ACL (MyMesh.cpp 417-435) ─────────────────────────
+
+pub fn RoomMesh.search_peers<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, hash: [u8]) -> i64 {
+    let n: i64 = 0i64
+    let total: i64 = meshblood.core.ClientACL.get_num_clients(r.acl)
+    let i: i64 = 0i64
+    while i < total {
+        let c: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, i)
+        if c.id.is_hash_match(hash) && n.to_u64() < 32u64 {
+            r.matching_peer_indexes[n.to_u64()] = i
+            n += 1i64
+        }
+        i += 1i64
+    }
+    n
+}
+
+pub fn RoomMesh.peer_secret<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, mut dest_secret: [u8], peer_idx: i64) {
+    if peer_idx < 0i64 || peer_idx >= 32i64 {
+        return
+    }
+    let i: i64 = r.matching_peer_indexes[peer_idx.to_u64()]
+    if i < 0i64 || i >= meshblood.core.ClientACL.get_num_clients(r.acl) {
+        return
+    }
+    let c: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, i)
+    room_copy(mut dest_secret, c.shared_secret)
+}
+
+// ── Room posts (MyMesh.cpp 43-121) ───────────────────────────────────────────
+
+// void MyMesh::storePost(const Identity& author, const char* postData)
+pub fn RoomMesh.store_post<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, author: meshblood.core.Identity, post: [u8]) {
+    let cap: u64 = r.posts.len()
+    if cap == 0u64 {
+        return
+    }
+    let idx: u64 = r.next_post_idx % cap
+    let p: PostInfo = r.posts[idx]
+    p.author = author
+    let k: u64 = 0u64
+    while k < 152u64 {
+        p.text[k] = 0u8
+        k += 1u64
+    }
+    let count: u64 = std.num.min(room_c_byte_len(post), ROOM_MAX_POST_TEXT_LEN - 1u64)
+    let i: u64 = 0u64
+    while i < count {
+        p.text[i] = post[i]
+        i += 1u64
+    }
+    p.text[count] = 0u8
+    p.post_timestamp = RoomMesh.get_current_time_unique(mut r)
+    r.posts[idx] = p
+    r.next_post_idx = (idx + 1u64) % cap
+    let now_ms: u32 = r.clock.get_millis().to_u32()
+    r.next_push = now_ms.wrapping_add(ROOM_PUSH_NOTIFY_DELAY_MILLIS)
+    r.num_posted = r.num_posted.wrapping_add(1u16)
+}
+
+// void MyMesh::addSystemPost(const char* postData)
+pub fn RoomMesh.add_system_post<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, post: str) {
+    if post.len() == 0u64 {
+        return
+    }
+    let src: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < post.len() {
+        src.push(post.byte(i))
+        i += 1u64
+    }
+    let me: meshblood.core.Identity = meshblood.core.Identity.from_bytes(r.self_id.pub_key)
+    RoomMesh.store_post(mut r, me, src.view_of())
+}
+
+// uint8_t MyMesh::getUnsyncedCount(ClientInfo* client)
+pub fn RoomMesh.get_unsynced_count<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    r: RoomMesh<F, B, S, K, G, C, M, A, D>, client_idx: i64) -> u8 {
+    if client_idx < 0i64 || client_idx >= meshblood.core.ClientACL.get_num_clients(r.acl) {
+        return 0u8
+    }
+    let c: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, client_idx)
+    let count: u8 = 0u8
+    let k: u64 = 0u64
+    while k < r.posts.len() {
+        let p: PostInfo = r.posts[k]
+        if p.post_timestamp > c.extra.room.sync_since && !p.author.matches(c.id) {
+            count = count.wrapping_add(1u8)
+        }
+        k += 1u64
+    }
+    count
+}
+
+// void MyMesh::pushPostToClient(ClientInfo* client, PostInfo& post). The datagram build
+// needs Mesh, so the intent is queued and flush sets the ACK timeout / counter on success.
+priv fn RoomMesh.push_post_to_client<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, client_idx: i64, post: PostInfo) {
+    if client_idx < 0i64 || client_idx >= meshblood.core.ClientACL.get_num_clients(r.acl) {
+        return
+    }
+    let c: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, client_idx)
+    let data: Vec<u8> = []
+    let tsb: [u8; 4] = [0u8; 4]
+    room_write_u32_le(mut tsb, 0u64, post.post_timestamp)
+    let k0: u64 = 0u64
+    while k0 < 4u64 {
+        data.push(tsb[k0])
+        k0 += 1u64
+    }
+    let attempt: [u8; 1] = [0u8; 1]
+    r.rng.random(mut attempt)
+    data.push((meshblood.core.TXT_TYPE_SIGNED_PLAIN << 2u8) | (attempt[0u64] & 3u8))
+    let k1: u64 = 0u64
+    while k1 < 4u64 {
+        data.push(post.author.pub_key[k1])
+        k1 += 1u64
+    }
+    let text_len: u64 = room_c_byte_len(post.text[0u64..152u64])
+    let k2: u64 = 0u64
+    while k2 < text_len {
+        data.push(post.text[k2])
+        k2 += 1u64
+    }
+    let hash: [u8; 4] = [0u8; 4]
+    meshblood.core.sha256_two(mut hash[0u64..4u64], data.view_of(), c.id.pub_key)
+    c.extra.room.pending_ack = room_read_u32_le(hash, 0u64)
+    c.extra.room.push_post_timestamp = post.post_timestamp
+    r.acl.clients[client_idx.to_u64()] = c.clone()
+
+    let s: RoomSend = RoomSend.new()
+    s.kind = RoomSendKind.PushPost
+    s.typ = meshblood.core.PAYLOAD_TYPE_TXT_MSG
+    s.delay_millis = 0u32
+    s.client_idx = client_idx
+    s.dest = c.id
+    room_copy(mut s.secret, c.shared_secret)
+    room_send_data(mut s, data.view_of())
+    let now_ms: u32 = r.clock.get_millis().to_u32()
+    if c.out_path_len == meshblood.core.OUT_PATH_UNKNOWN {
+        s.route = RoomRoute.ScopedFlood
+        s.scope = r.default_scope
+        let phm: u8 = r.prefs.custom.fallback.values.path_hash_mode
+        s.path_hash_size = phm + 1u8
+        s.ack_timeout = now_ms.wrapping_add(ROOM_PUSH_ACK_TIMEOUT_FLOOD)
+    } else {
+        s.route = RoomRoute.Direct
+        s.path_len = c.out_path_len
+        s.path = c.out_path
+        let count: u32 = (c.out_path_len & 63u8).to_u32()
+        s.ack_timeout = now_ms.wrapping_add(ROOM_PUSH_TIMEOUT_BASE)
+            .wrapping_add(ROOM_PUSH_ACK_TIMEOUT_FACTOR * (count + 1u32))
+    }
+    r.pending_sends.push(s)
+}
+
+// ── MeshHooks / HostServices ─────────────────────────────────────────────────
+
+impl<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats> meshblood.core.MeshHooks for RoomMesh<F, B, S, K, G, C, M, A, D> {
+    fn allow_packet_forward(h: Self, pkt: meshblood.core.Packet) -> bool {
+        RoomMesh.allow_packet_forward(h, pkt)
+    }
+
+    fn get_retransmit_delay(mut h: Self, pkt: meshblood.core.Packet) -> u32 {
+        RoomMesh.get_retransmit_delay(mut h, pkt)
+    }
+
+    fn get_direct_retransmit_delay(mut h: Self, pkt: meshblood.core.Packet) -> u32 {
+        RoomMesh.get_direct_retransmit_delay(mut h, pkt)
+    }
+
+    fn get_extra_ack_transmit_count(h: Self) -> u8 {
+        RoomMesh.extra_ack_transmit_count(h)
+    }
+
+    // Upstream Mesh::filterRecvFloodPacket default is false; MyMesh does not override it,
+    // so this mirrors onRecvPacket's recv_pkt_region bookkeeping for flood packets.
+    fn filter_recv_flood_packet(mut h: Self, pkt: meshblood.core.Packet) -> bool {
+        h.recv_pkt_region = room_recv_region(mut h, pkt)
+        false
+    }
+
+    fn search_peers_by_hash(mut h: Self, hash: [u8]) -> i64 {
+        RoomMesh.search_peers(mut h, hash)
+    }
+
+    fn get_peer_shared_secret(mut h: Self, mut dest_secret: [u8], peer_idx: i64) {
+        RoomMesh.peer_secret(mut h, mut dest_secret, peer_idx)
+    }
+
+    fn on_peer_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8]) {
+        RoomMesh.recv_peer_data(mut h, mut pkt, typ, sender_idx, secret, data)
+    }
+
+    // Upstream Mesh::onTraceRecv default (empty).
+    fn on_trace_recv(mut h: Self, mut pkt: meshblood.core.Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8) {
+        let _ = h
+        let _ = pkt
+        let _ = tag
+        let _ = auth_code
+        let _ = flags
+        let _ = path_snrs
+        let _ = path_hashes
+        let _ = path_len
+    }
+
+    fn on_peer_path_recv(mut h: Self, mut pkt: meshblood.core.Packet, sender_idx: i64, secret: [u8], path: [u8], path_len: u8, extra_type: u8, extra: [u8]) -> bool {
+        RoomMesh.recv_peer_path(mut h, mut pkt, sender_idx, secret, path, path_len, extra_type, extra)
+    }
+
+    // Upstream Mesh::onAdvertRecv default (empty); the room server keeps no neighbour table.
+    fn on_advert_recv(mut h: Self, mut pkt: meshblood.core.Packet, id: meshblood.core.Identity, timestamp: u32, app_data: [u8]) {
+        let _ = h
+        let _ = pkt
+        let _ = id
+        let _ = timestamp
+        let _ = app_data
+    }
+
+    fn on_anon_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, secret: [u8], sender: meshblood.core.Identity, data: [u8]) {
+        RoomMesh.recv_anon_data(mut h, mut pkt, secret, sender, data)
+    }
+
+    // Upstream Mesh::onPathRecv default (empty).
+    fn on_path_recv(mut h: Self, mut pkt: meshblood.core.Packet, sender: meshblood.core.Identity, path: [u8], path_len: u8, extra_type: u8, extra: [u8]) {
+        let _ = h
+        let _ = pkt
+        let _ = sender
+        let _ = path
+        let _ = path_len
+        let _ = extra_type
+        let _ = extra
+    }
+
+    // Upstream Mesh::onControlDataRecv default (empty); MyMesh does not override it.
+    fn on_control_data_recv(mut h: Self, mut pkt: meshblood.core.Packet) {
+        let _ = h
+        let _ = pkt
+    }
+
+    fn on_raw_data_recv(mut h: Self, mut pkt: meshblood.core.Packet) {
+        let _ = h
+        let _ = pkt
+    }
+
+    fn search_channels_by_hash(mut h: Self, hash: [u8], mut channels: [meshblood.core.GroupChannel], max_matches: i64) -> i64 {
+        let _ = h
+        let _ = hash
+        let _ = channels
+        let _ = max_matches
+        0i64
+    }
+
+    fn on_group_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, typ: u8, channel: meshblood.core.GroupChannel, data: [u8]) {
+        let _ = h
+        let _ = pkt
+        let _ = typ
+        let _ = channel
+        let _ = data
+    }
+
+    fn on_ack_recv(mut h: Self, mut pkt: meshblood.core.Packet, ack_crc: u32) {
+        RoomMesh.recv_ack(mut h, mut pkt, ack_crc)
+    }
+}
+
+impl<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats> meshblood.core.HostServices for RoomMesh<F, B, S, K, G, C, M, A, D> {
+    fn now_ms(mut s: Self) -> u64 {
+        s.clock.get_millis()
+    }
+
+    fn rng_next_int(mut s: Self, min: u32, max: u32) -> u32 {
+        meshblood.core.rng_next_int(mut s.rng, min, max)
+    }
+
+    fn rng_random(mut s: Self, mut dest: [u8]) {
+        s.rng.random(mut dest)
+    }
+
+    fn pkt_alloc(mut s: Self) -> Option<meshblood.core.Packet> {
+        s.mgr.alloc_new()
+    }
+
+    fn pkt_free(mut s: Self, move pkt: meshblood.core.Packet) {
+        s.mgr.free(move pkt)
+    }
+
+    fn pkt_queue_outbound(mut s: Self, move pkt: meshblood.core.Packet, priority: u8, scheduled_for: u64) {
+        s.mgr.queue_outbound(move pkt, priority, scheduled_for)
+    }
+
+    fn pkt_next_outbound(mut s: Self, now: u64) -> Option<meshblood.core.Packet> {
+        s.mgr.get_next_outbound(now)
+    }
+
+    fn pkt_outbound_count(mut s: Self, now: u64) -> i64 {
+        s.mgr.get_outbound_count(now)
+    }
+
+    fn pkt_queue_inbound(mut s: Self, move pkt: meshblood.core.Packet, scheduled_for: u64) {
+        s.mgr.queue_inbound(move pkt, scheduled_for)
+    }
+
+    fn pkt_next_inbound(mut s: Self, now: u64) -> Option<meshblood.core.Packet> {
+        s.mgr.get_next_inbound(now)
+    }
+}
+
+// ── Anonymous login (MyMesh.cpp 326-415) ─────────────────────────────────────
+
+// void MyMesh::onAnonDataRecv(Packet*, const uint8_t* secret, const Identity& sender,
+//                             uint8_t* data, size_t len)
+pub fn RoomMesh.recv_anon_data<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, mut pkt: meshblood.core.Packet, secret: [u8],
+    sender: meshblood.core.Identity, data: [u8]) {
+    if !pkt.is_route_flood() {
+        r.recv_pkt_region = meshblood.core.REGION_REF_NONE
+    }
+    if pkt.payload_type() != meshblood.core.PAYLOAD_TYPE_ANON_REQ {
+        return
+    }
+    let len: u64 = data.len()
+    if len < 9u64 {
+        return   // upstream reads timestamp/sync/password at data[8]; guard short payloads
+    }
+    let sender_timestamp: u32 = room_read_u32_le(data, 0u64)
+    let sender_sync_since: u32 = room_read_u32_le(data, 4u64)
+
+    let cidx: i64 = -1i64
+    if data[8u64] == 0u8 {   // blank password, just check if sender is in ACL
+        cidx = r.acl.get_client_idx(sender.pub_key)
+    }
+    if cidx < 0i64 {
+        let perm: u8 = meshblood.core.PERM_ACL_GUEST
+        let admin_pw: [u8; 16] = r.prefs.password
+        let guest_pw: [u8; 16] = r.prefs.guest_password
+        if room_password_eq(data[8u64..len], admin_pw) {
+            perm = meshblood.core.PERM_ACL_ADMIN
+        } else if room_password_eq(data[8u64..len], guest_pw) {
+            perm = meshblood.core.PERM_ACL_READ_WRITE
+        } else if r.prefs.room.allow_read_only != 0u8 {
+            perm = meshblood.core.PERM_ACL_GUEST
+        } else {
+            return   // no response. Client will timeout
+        }
+        cidx = meshblood.core.ClientACL.put_client(mut r.acl, sender, 0u8)
+        if cidx < 0i64 {
+            return
+        }
+        let c: meshblood.core.ClientInfo = r.acl.clients[cidx.to_u64()]
+        if sender_timestamp <= c.last_timestamp {
+            return   // possible replay attack
+        }
+        c.last_timestamp = sender_timestamp
+        c.extra.room.sync_since = sender_sync_since
+        c.extra.room.pending_ack = 0u32
+        c.extra.room.push_failures = 0u8
+        c.permissions = (c.permissions & (0xFFu8 ^ meshblood.core.PERM_ACL_ROLE_MASK)) | perm
+        room_copy(mut c.shared_secret, secret)
+        r.acl.clients[cidx.to_u64()] = c
+        let until: u32 = r.clock.get_millis().to_u32().wrapping_add(ROOM_LAZY_CONTACTS_WRITE_DELAY.to_u32())
+        r.dirty_contacts_expiry = until
+    }
+    let c: meshblood.core.ClientInfo = r.acl.clients[cidx.to_u64()]
+    c.last_activity = r.rtc.get_current_time()
+    if pkt.is_route_flood() {
+        c.out_path_len = meshblood.core.OUT_PATH_UNKNOWN
+    }
+    r.acl.clients[cidx.to_u64()] = c.clone()
+
+    let now: u32 = RoomMesh.get_current_time_unique(mut r)
+    let reply: [u8; 13] = [0u8; 13]
+    room_write_u32_le(mut reply, 0u64, now)
+    reply[4u64] = meshblood.core.RESP_SERVER_LOGIN_OK
+    reply[5u64] = 0u8
+    reply[6u64] = if c.is_admin() { 1u8 } else if c.permissions == 0u8 { 2u8 } else { 0u8 }
+    reply[7u64] = c.permissions
+    let blob: [u8; 4] = [0u8; 4]
+    r.rng.random(mut blob)
+    room_copy(mut reply[8u64..12u64], blob)
+    reply[12u64] = ROOM_FIRMWARE_VER_LEVEL
+    let now_ms: u32 = r.clock.get_millis().to_u32()
+    r.next_push = now_ms.wrapping_add(ROOM_PUSH_NOTIFY_DELAY_MILLIS)
+
+    if pkt.is_route_flood() {
+        let s: RoomSend = RoomSend.new()
+        s.kind = RoomSendKind.PathReturn
+        s.route = RoomRoute.FloodReply
+        s.typ = meshblood.core.PAYLOAD_TYPE_RESPONSE
+        s.delay_millis = ROOM_SERVER_RESPONSE_DELAY
+        s.path_hash_size = pkt.path_hash_size()
+        s.dest = sender
+        room_copy(mut s.secret, c.shared_secret)
+        room_send_data(mut s, reply)
+        s.path_len = pkt.path_len.to_u8()
+        room_copy(mut s.path, pkt.path)
+        s.recv_region = r.recv_pkt_region
+        r.pending_sends.push(s)
+    } else {
+        let s: RoomSend = RoomSend.new()
+        s.kind = RoomSendKind.Datagram
+        s.typ = meshblood.core.PAYLOAD_TYPE_RESPONSE
+        s.delay_millis = ROOM_SERVER_RESPONSE_DELAY
+        s.dest = sender
+        room_copy(mut s.secret, c.shared_secret)
+        room_send_data(mut s, reply)
+        if c.out_path_len != meshblood.core.OUT_PATH_UNKNOWN {
+            s.route = RoomRoute.Direct
+            s.path_len = c.out_path_len
+            s.path = c.out_path
+        } else {
+            s.route = RoomRoute.FloodReply
+            s.path_hash_size = pkt.path_hash_size()
+            s.recv_region = r.recv_pkt_region
+        }
+        r.pending_sends.push(s)
+    }
+}
+
+// ── Peer data: TXT commands/posts and REQ requests (MyMesh.cpp 437-610) ──────
+
+pub fn RoomMesh.recv_peer_data<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, mut pkt: meshblood.core.Packet, typ: u8, sender_idx: i64,
+    secret: [u8], data: [u8]) {
+    if !pkt.is_route_flood() {
+        r.recv_pkt_region = meshblood.core.REGION_REF_NONE
+    }
+    if sender_idx < 0i64 || sender_idx >= 32i64 {
+        return
+    }
+    let i: i64 = r.matching_peer_indexes[sender_idx.to_u64()]
+    if i < 0i64 || i >= meshblood.core.ClientACL.get_num_clients(r.acl) {
+        return
+    }
+    let client: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, i)
+    let len: u64 = data.len()
+
+    if typ == meshblood.core.PAYLOAD_TYPE_TXT_MSG && len > 5u64 {
+        let sender_timestamp: u32 = room_read_u32_le(data, 0u64)
+        let flags: u8 = data[4u64] >> 2u8
+        if !(flags == meshblood.core.TXT_TYPE_PLAIN || flags == meshblood.core.TXT_TYPE_CLI_DATA
+            || flags == meshblood.core.TXT_TYPE_CLI_COMMAND) {
+            return
+        }
+        if !meshblood.core.is_valid_utf8_text_and_padding(data[5u64..len]) {
+            r.err_events = r.err_events | meshblood.core.ERR_EVENT_DIAG1
+            return
+        }
+        let text_len: u64 = room_c_byte_len(data[5u64..len])
+        if r.reply_echo.matches(data[0u64..5u64 + text_len]) {
+            return
+        }
+        if !(sender_timestamp >= client.last_timestamp) {
+            return   // prevent replay attacks, but send Acks for retries
+        }
+        let is_retry: bool = sender_timestamp == client.last_timestamp
+        let now: u32 = RoomMesh.get_current_time_unique(mut r)
+        let c: meshblood.core.ClientInfo = client
+        c.last_timestamp = sender_timestamp
+        c.last_activity = now
+        c.extra.room.push_failures = 0u8
+        r.acl.clients[i.to_u64()] = c.clone()
+
+        let ack_hash: [u8; 4] = [0u8; 4]
+        meshblood.core.sha256_two(mut ack_hash[0u64..4u64], data[0u64..5u64 + text_len], c.id.pub_key)
+
+        let send_ack: bool = false
+        let reply_text: str = ""
+
+        if flags == meshblood.core.TXT_TYPE_CLI_DATA || flags == meshblood.core.TXT_TYPE_CLI_COMMAND {
+            if c.is_admin() {
+                if !is_retry {
+                    let command: str = room_cstr(data[5u64..len])
+                    reply_text = RoomMesh.handle_command_core(mut r, sender_timestamp, command,
+                        RoomDispatchStats.new())
+                }
+            }
+        } else {   // TXT_TYPE_PLAIN
+            if (c.permissions & meshblood.core.PERM_ACL_ROLE_MASK) != meshblood.core.PERM_ACL_GUEST {
+                if !is_retry {
+                    RoomMesh.store_post(mut r, c.id, data[5u64..5u64 + text_len])
+                }
+                send_ack = true
+            }
+        }
+
+        let delay_millis: u32 = 0u32
+        if send_ack {
+            if c.out_path_len == meshblood.core.OUT_PATH_UNKNOWN {
+                let s: RoomSend = RoomSend.new()
+                s.kind = RoomSendKind.Ack
+                s.route = RoomRoute.FloodReply
+                s.typ = meshblood.core.PAYLOAD_TYPE_ACK
+                s.delay_millis = ROOM_TXT_ACK_DELAY
+                s.path_hash_size = pkt.path_hash_size()
+                s.recv_region = r.recv_pkt_region
+                room_send_data(mut s, ack_hash)
+                r.pending_sends.push(s)
+                delay_millis = ROOM_TXT_ACK_DELAY + ROOM_REPLY_DELAY_MILLIS
+            } else {
+                let d: u32 = ROOM_TXT_ACK_DELAY
+                let multi: u8 = r.prefs.custom.fallback.values.multi_acks
+                if multi > 0u8 {
+                    let m1: RoomSend = RoomSend.new()
+                    m1.kind = RoomSendKind.MultiAck
+                    m1.route = RoomRoute.Direct
+                    m1.delay_millis = d
+                    m1.path_len = c.out_path_len
+                    m1.path = c.out_path
+                    room_send_data(mut m1, ack_hash)
+                    r.pending_sends.push(m1)
+                    d += 300u32
+                }
+                let s: RoomSend = RoomSend.new()
+                s.kind = RoomSendKind.Ack
+                s.route = RoomRoute.Direct
+                s.typ = meshblood.core.PAYLOAD_TYPE_ACK
+                s.delay_millis = d
+                s.path_len = c.out_path_len
+                s.path = c.out_path
+                room_send_data(mut s, ack_hash)
+                r.pending_sends.push(s)
+                delay_millis = d + ROOM_REPLY_DELAY_MILLIS
+            }
+        }
+
+        if reply_text.len() > 0u64 {
+            let t: u32 = if now == sender_timestamp { now.wrapping_add(1u32) } else { now }
+            let temp: Vec<u8> = []
+            let head: [u8; 5] = [0u8; 5]
+            room_write_u32_le(mut head, 0u64, t)
+            head[4u64] = meshblood.core.TXT_TYPE_CLI_DATA << 2u8
+            let k: u64 = 0u64
+            while k < 5u64 {
+                temp.push(head[k])
+                k += 1u64
+            }
+            let m2: u64 = 0u64
+            while m2 < reply_text.len() {
+                temp.push(reply_text.byte(m2))
+                m2 += 1u64
+            }
+            r.reply_echo.note(temp.view_of())
+            let s: RoomSend = RoomSend.new()
+            s.kind = RoomSendKind.Datagram
+            s.typ = meshblood.core.PAYLOAD_TYPE_TXT_MSG
+            s.delay_millis = delay_millis + ROOM_SERVER_RESPONSE_DELAY
+            s.dest = c.id
+            room_copy(mut s.secret, secret)
+            room_send_data(mut s, temp.view_of())
+            if c.out_path_len == meshblood.core.OUT_PATH_UNKNOWN {
+                s.route = RoomRoute.FloodReply
+                s.path_hash_size = pkt.path_hash_size()
+                s.recv_region = r.recv_pkt_region
+            } else {
+                s.route = RoomRoute.Direct
+                s.path_len = c.out_path_len
+                s.path = c.out_path
+            }
+            r.pending_sends.push(s)
+        }
+        return
+    }
+
+    if typ == meshblood.core.PAYLOAD_TYPE_REQ && len >= 5u64 {
+        let sender_timestamp: u32 = room_read_u32_le(data, 0u64)
+        if sender_timestamp < client.last_req_timestamp {
+            return
+        }
+        let c: meshblood.core.ClientInfo = client
+        c.last_req_timestamp = sender_timestamp
+        c.last_activity = r.rtc.get_current_time()
+        c.extra.room.push_failures = 0u8
+        r.acl.clients[i.to_u64()] = c.clone()
+
+        if data[4u64] == meshblood.core.REQ_TYPE_KEEP_ALIVE && pkt.is_route_direct() {
+            let force_since: u32 = 0u32
+            let buf9: [u8; 9] = [0u8; 9]
+            if len >= 9u64 {
+                room_copy(mut buf9, data[0u64..9u64])
+                force_since = room_read_u32_le(data, 5u64)
+            } else {
+                room_copy(mut buf9, data[0u64..len])
+            }
+            let c2: meshblood.core.ClientInfo = r.acl.clients[i.to_u64()]
+            if force_since > 0u32 {
+                c2.extra.room.sync_since = force_since
+            }
+            c2.extra.room.pending_ack = 0u32
+            r.acl.clients[i.to_u64()] = c2.clone()
+
+            // RULE: only send keep_alive response DIRECT!
+            if c2.out_path_len != meshblood.core.OUT_PATH_UNKNOWN {
+                let ack_hash: [u8; 4] = [0u8; 4]
+                meshblood.core.sha256_two(mut ack_hash[0u64..4u64], buf9, c2.id.pub_key)
+                let acks: Vec<u8> = []
+                let k: u64 = 0u64
+                while k < 4u64 {
+                    acks.push(ack_hash[k])
+                    k += 1u64
+                }
+                let unsynced: u8 = RoomMesh.get_unsynced_count(r, i)
+                acks.push(unsynced)
+                let s: RoomSend = RoomSend.new()
+                s.kind = RoomSendKind.Ack
+                s.route = RoomRoute.Direct
+                s.typ = meshblood.core.PAYLOAD_TYPE_ACK
+                s.delay_millis = ROOM_SERVER_RESPONSE_DELAY
+                s.path_len = c2.out_path_len
+                s.path = c2.out_path
+                room_send_data(mut s, acks.view_of())
+                r.pending_sends.push(s)
+            }
+        } else {
+            let req: RoomRequest = RoomRequest.new()
+            req.client_idx = i
+            req.timestamp = sender_timestamp
+            let k: u64 = 4u64
+            while k < len {
+                req.payload.push(data[k])
+                k += 1u64
+            }
+            req.from_flood = pkt.is_route_flood()
+            req.recv_region = r.recv_pkt_region
+            req.path_hash_size = pkt.path_hash_size()
+            req.path_len = pkt.path_len.to_u8()
+            room_copy(mut req.path, pkt.path)
+            room_copy(mut req.secret, secret)
+            r.pending_requests.push(req)
+        }
+        return
+    }
+}
+
+// bool MyMesh::processAck(const uint8_t* data): first 4 ACK bytes equal a client's
+// pending_ack value (little-endian u32 in memory).
+pub fn RoomMesh.process_ack<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, data: [u8]) -> bool {
+    if data.len() < 4u64 {
+        return false
+    }
+    let v: u32 = room_read_u32_le(data, 0u64)
+    let total: i64 = meshblood.core.ClientACL.get_num_clients(r.acl)
+    let i: i64 = 0i64
+    while i < total {
+        let c: meshblood.core.ClientInfo = r.acl.clients[i.to_u64()]
+        if c.extra.room.pending_ack != 0u32 && c.extra.room.pending_ack == v {
+            c.extra.room.pending_ack = 0u32
+            c.extra.room.push_failures = 0u8
+            c.extra.room.sync_since = c.extra.room.push_post_timestamp
+            r.acl.clients[i.to_u64()] = c.clone()
+            return true
+        }
+        i += 1i64
+    }
+    false
+}
+
+// bool MyMesh::onPeerPathRecv(...): store the out path and process an encoded ACK; no
+// reciprocal path is sent (always false).
+pub fn RoomMesh.recv_peer_path<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, mut pkt: meshblood.core.Packet, sender_idx: i64, secret: [u8],
+    path: [u8], path_len: u8, extra_type: u8, extra: [u8]) -> bool {
+    if !pkt.is_route_flood() {
+        r.recv_pkt_region = meshblood.core.REGION_REF_NONE
+    }
+    let _ = secret
+    if sender_idx >= 0i64 && sender_idx < 32i64 {
+        let i: i64 = r.matching_peer_indexes[sender_idx.to_u64()]
+        if i >= 0i64 && i < meshblood.core.ClientACL.get_num_clients(r.acl) {
+            let c: meshblood.core.ClientInfo = r.acl.clients[i.to_u64()]
+            c.out_path_len = meshblood.core.Packet.copy_path(mut c.out_path, path, path_len)
+            c.last_activity = r.rtc.get_current_time()
+            r.acl.clients[i.to_u64()] = c.clone()
+        }
+    }
+    if extra_type == meshblood.core.PAYLOAD_TYPE_ACK && extra.len() >= 4u64 {
+        let _ = RoomMesh.process_ack(mut r, extra[0u64..4u64])
+    }
+    false
+}
+
+// void MyMesh::onAckRecv(Packet*, uint32_t ack_crc)
+pub fn RoomMesh.recv_ack<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, mut pkt: meshblood.core.Packet, ack_crc: u32) {
+    let b: [u8; 4] = [0u8; 4]
+    room_write_u32_le(mut b, 0u64, ack_crc)
+    if RoomMesh.process_ack(mut r, b) {
+        pkt.mark_do_not_retransmit()
+    }
+}
+
+// ── handleRequest (MyMesh.cpp 153-219) ───────────────────────────────────────
+
+// int MyMesh::handleRequest(ClientInfo* sender, uint32_t sender_timestamp,
+//                           uint8_t* payload, size_t payload_len): the reply bytes
+// (sender_timestamp tag first), or empty for an unknown/refused request.
+pub fn RoomMesh.handle_request<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, client_idx: i64, sender_timestamp: u32, payload: [u8],
+    stats: RoomDispatchStats) -> Vec<u8> {
+    let plen: u64 = payload.len()
+    if plen == 0u64 {
+        return []   // upstream would read payload[0]
+    }
+    let client: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, client_idx)
+
+    if payload[0u64] == meshblood.core.REQ_TYPE_GET_STATUS {
+        let out: Vec<u8> = []
+        let tag: [u8; 4] = [0u8; 4]
+        room_write_u32_le(mut tag, 0u64, sender_timestamp)
+        let z: u64 = 0u64
+        while z < 4u64 {
+            out.push(tag[z])
+            z += 1u64
+        }
+        let st: RoomStats = RoomStats.new()
+        st.batt_milli_volts = r.board.get_batt_milli_volts()
+        st.curr_tx_queue_len = r.mgr.get_outbound_total().to_u16()
+        st.noise_floor = r.noise_floor.to_i16()
+        st.last_rssi = r.radio_driver.get_last_rssi().to_i16()
+        st.n_packets_recv = r.radio_driver.get_packets_recv()
+        st.n_packets_sent = r.radio_driver.get_packets_sent()
+        st.total_air_time_secs = (stats.total_air_ms / 1000u64).to_u32()
+        st.total_up_time_secs = (r.uptime_millis / 1000u64).to_u32()
+        st.n_sent_flood = stats.n_sent_flood
+        st.n_sent_direct = stats.n_sent_direct
+        st.n_recv_flood = stats.n_recv_flood
+        st.n_recv_direct = stats.n_recv_direct
+        st.err_events = stats.err_flags
+        let snr4: f32 = r.radio_driver.get_last_snr() * 4.0f32
+        st.last_snr = snr4.to_i16()
+        st.n_direct_dups = std.num.min(stats.n_direct_dups, 0xFFFFu32).to_u16()
+        st.n_flood_dups = std.num.min(stats.n_flood_dups, 0xFFFFu32).to_u16()
+        st.n_posted = r.num_posted
+        st.n_post_push = r.num_post_pushes
+        let enc: [u8; 52] = [0u8; 52]
+        RoomStats.encode(st, mut enc, 0u64)
+        let i: u64 = 0u64
+        while i < 52u64 {
+            out.push(enc[i])
+            i += 1u64
+        }
+        return out
+    }
+
+    if payload[0u64] == ROOM_REQ_TYPE_GET_TELEMETRY_DATA {
+        let out: Vec<u8> = []
+        let tag: [u8; 4] = [0u8; 4]
+        room_write_u32_le(mut tag, 0u64, sender_timestamp)
+        let z: u64 = 0u64
+        while z < 4u64 {
+            out.push(tag[z])
+            z += 1u64
+        }
+        let reserved: u8 = if plen > 1u64 { payload[1u64] } else { 0u8 }
+        let perm_mask: u8 = 0xFFu8 ^ reserved
+        let mask: u8 = if (client.permissions & meshblood.core.PERM_ACL_ROLE_MASK) == meshblood.core.PERM_ACL_GUEST {
+            0u8
+        } else {
+            perm_mask
+        }
+        RoomMesh.telem_reset(mut r)
+        let batt: f32 = r.board.get_batt_milli_volts().to_f32() / 1000.0f32
+        RoomMesh.telem_add_voltage(mut r, ROOM_TELEM_CHANNEL_SELF, batt)
+        RoomMesh.telem_query_sensors(mut r, mask)
+        let temp: f32 = r.board.get_mcu_temperature()
+        if temp == temp {   // !isnan(temperature)
+            RoomMesh.telem_add_temperature(mut r, ROOM_TELEM_CHANNEL_SELF, temp)
+        }
+        let tlen: u64 = r.telemetry_len.to_u64()
+        let i: u64 = 0u64
+        while i < tlen {
+            out.push(r.telemetry[i])
+            i += 1u64
+        }
+        return out
+    }
+
+    if payload[0u64] == ROOM_REQ_TYPE_GET_ACCESS_LIST && client.is_admin() && plen >= 3u64 {
+        if payload[1u64] == 0u8 && payload[2u64] == 0u8 {
+            let out: Vec<u8> = []
+            let tag: [u8; 4] = [0u8; 4]
+            room_write_u32_le(mut tag, 0u64, sender_timestamp)
+            let z: u64 = 0u64
+            while z < 4u64 {
+                out.push(tag[z])
+                z += 1u64
+            }
+            let total: i64 = meshblood.core.ClientACL.get_num_clients(r.acl)
+            let i: i64 = 0i64
+            while i < total && out.len() + 7u64 <= 180u64 {
+                let c: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, i)
+                if c.is_admin() {
+                    let k: u64 = 0u64
+                    while k < 6u64 {
+                        out.push(c.id.pub_key[k])
+                        k += 1u64
+                    }
+                    out.push(c.permissions)
+                }
+                i += 1i64
+            }
+            return out
+        }
+    }
+    []   // unknown command
+}
+
+// ── CLI callbacks adapter (upstream MyMesh : public CommonCLICallbacks) ──────
+
+@derive(Copy)
+pub struct RoomAdvertRequest {
+    pub delay_millis: i32,
+    pub flood: bool,
+}
+
+@derive(Copy)
+pub struct RoomTempRadio {
+    pub freq: f32,
+    pub bw: f32,
+    pub sf: u8,
+    pub cr: u8,
+    pub timeout_mins: i32,
+}
+
+// One CLI invocation: the synchronous answers the callbacks must give plus the
+// intents the role applies afterwards.
+pub struct RoomCli {
+    pub self_id: meshblood.core.LocalIdentity,
+    pub neighbours_reply: str,
+    pub stats_core: str,
+    pub stats_radio: str,
+    pub stats_packets: str,
+    pub save_requested: bool,
+    pub advert: Option<RoomAdvertRequest>,
+    pub advert_interval: Option<u8>,
+    pub flood_advert_interval: Option<u8>,
+    pub logging: Option<bool>,
+    pub erase_log: bool,
+    pub dump_log: bool,
+    pub tx_power: Option<i8>,
+    pub identity: meshblood.core.LocalIdentity,
+    pub save_identity_req: bool,
+    pub clear_stats: bool,
+    pub temp_radio: Option<RoomTempRadio>,
+    pub start_regions_load: bool,
+    pub save_regions: bool,
+    pub save_regions_ok: bool,
+    pub rx_gain_ok: bool,
+    pub default_changed: bool,
+    pub default_region: Option<meshblood.core.RegionEntry>,
+}
+
+pub fn RoomCli.new() -> RoomCli {
+    RoomCli {
+        self_id: meshblood.core.LocalIdentity.new(),
+        neighbours_reply: "not supported",
+        stats_core: "",
+        stats_radio: "",
+        stats_packets: "",
+        save_requested: false,
+        advert: Option.None,
+        advert_interval: Option.None,
+        flood_advert_interval: Option.None,
+        logging: Option.None,
+        erase_log: false,
+        dump_log: false,
+        tx_power: Option.None,
+        identity: meshblood.core.LocalIdentity.new(),
+        save_identity_req: false,
+        clear_stats: false,
+        temp_radio: Option.None,
+        start_regions_load: false,
+        save_regions: false,
+        save_regions_ok: false,
+        rx_gain_ok: false,
+        default_changed: false,
+        default_region: Option.None,
+    }
+}
+
+impl meshblood.core.CommonCliCallbacks for RoomCli {
+    fn save_prefs(mut c: Self, mut prefs: meshblood.core.CliNodePrefs) {
+        let _ = prefs
+        c.save_requested = true
+    }
+    fn get_firmware_ver(mut c: Self) -> str {
+        let _ = c
+        ROOM_FIRMWARE_VERSION
+    }
+    fn get_build_date(mut c: Self) -> str {
+        let _ = c
+        ROOM_FIRMWARE_BUILD_DATE
+    }
+    fn get_role(mut c: Self) -> str {
+        let _ = c
+        "room_server"
+    }
+    // Upstream formatFileSystem formats the board file system. The `erase` command's
+    // reply is known synchronously, so RoomMesh.handle_command_core performs the format
+    // first and this adapter (which owns no storage) returns false.
+    fn format_file_system(mut c: Self) -> bool {
+        let _ = c
+        false
+    }
+    fn send_self_advertisement(mut c: Self, delay_millis: i32, flood: bool) {
+        let a: RoomAdvertRequest = RoomAdvertRequest { delay_millis: delay_millis, flood: flood }
+        c.advert = Option.Some(a)
+    }
+    fn update_advert_timer(mut c: Self, interval: u8) {
+        c.advert_interval = Option.Some(interval)
+    }
+    fn update_flood_advert_timer(mut c: Self, interval: u8) {
+        c.flood_advert_interval = Option.Some(interval)
+    }
+    fn set_logging_on(mut c: Self, enable: bool) {
+        c.logging = Option.Some(enable)
+    }
+    fn erase_log_file(mut c: Self) {
+        c.erase_log = true
+    }
+    fn dump_log_file(mut c: Self) {
+        c.dump_log = true
+    }
+    fn set_tx_power(mut c: Self, power_dbm: i8) {
+        c.tx_power = Option.Some(power_dbm)
+    }
+    fn format_neighbors_reply(mut c: Self) -> str {
+        c.neighbours_reply.clone()
+    }
+    fn remove_neighbor(mut c: Self, pubkey: [u8]) {
+        // MyMesh does not override removeNeighbor; the room server has no neighbour table.
+        let _ = c
+        let _ = pubkey
+    }
+    fn format_stats_reply(mut c: Self) -> str {
+        c.stats_core.clone()
+    }
+    fn format_radio_stats_reply(mut c: Self) -> str {
+        c.stats_radio.clone()
+    }
+    fn format_packet_stats_reply(mut c: Self) -> str {
+        c.stats_packets.clone()
+    }
+    fn get_self_id(mut c: Self) -> meshblood.core.LocalIdentity {
+        let out: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+        out.pub_key = c.self_id.pub_key
+        out.prv_key = c.self_id.prv_key
+        out
+    }
+    fn save_identity(mut c: Self, new_id: meshblood.core.LocalIdentity) {
+        c.identity = new_id.clone()
+        c.save_identity_req = true
+    }
+    fn clear_stats(mut c: Self) {
+        c.clear_stats = true
+    }
+    fn apply_temp_radio_params(mut c: Self, freq: f32, bw: f32, sf: u8, cr: u8, timeout_mins: i32) {
+        let t: RoomTempRadio = RoomTempRadio {
+            freq: freq, bw: bw, sf: sf, cr: cr, timeout_mins: timeout_mins,
+        }
+        c.temp_radio = Option.Some(t)
+    }
+    fn start_regions_load(mut c: Self) {
+        c.start_regions_load = true
+    }
+    fn save_regions(mut c: Self, regions: meshblood.core.RegionMap) -> bool {
+        let _ = regions
+        c.save_regions = true
+        c.save_regions_ok
+    }
+    fn on_default_region_changed(mut c: Self, entry: Option<meshblood.core.RegionEntry>) {
+        c.default_changed = true
+        c.default_region = entry
+    }
+    fn set_bridge_state(mut c: Self, enable: bool) {
+        let _ = c
+        let _ = enable
+    }
+    fn restart_bridge(mut c: Self, bridge: meshblood.core.CliBridgePrefs) {
+        let _ = c
+        let _ = bridge
+    }
+    fn set_rx_boosted_gain(mut c: Self, enable: bool) -> bool {
+        let _ = enable
+        c.rx_gain_ok
+    }
+    fn config_side_detectors(mut c: Self, side_det_sfs: [u8], num: u8, bw: f32) -> bool {
+        let _ = c
+        let _ = side_det_sfs
+        let _ = num
+        let _ = bw
+        false
+    }
+}
+
+// ── Stats reply strings (StatsFormatHelper, MyMesh.cpp 897-908) ──────────────
+
+pub fn RoomMesh.format_stats_reply<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, err_flags: u16) -> str {
+    meshblood.core.StatsFormatHelper.format_core_stats(r.board, mut r.clock, err_flags, r.mgr)
+}
+
+pub fn RoomMesh.format_radio_stats_reply<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    r: RoomMesh<F, B, S, K, G, C, M, A, D>, stats: RoomDispatchStats) -> str {
+    let snap: RoomRadioSnapshot = RoomRadioSnapshot.new(r.noise_floor, r.last_snr, r.last_rssi)
+    meshblood.core.StatsFormatHelper.format_radio_stats(snap, r.radio_driver, stats.total_air_ms.to_u32(),
+        stats.rx_air_ms.to_u32())
+}
+
+pub fn RoomMesh.format_packet_stats_reply<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    r: RoomMesh<F, B, S, K, G, C, M, A, D>, stats: RoomDispatchStats) -> str {
+    meshblood.core.StatsFormatHelper.format_packet_stats(r.radio_driver, stats.n_sent_flood,
+        stats.n_sent_direct, stats.n_recv_flood, stats.n_recv_direct)
+}
+
+// Results of the hardware/storage calls the role performs before CommonCli runs.
+@derive(Copy)
+pub struct RoomCliFlags {
+    pub regions_save_ok: bool,
+    pub rx_gain_ok: bool,
+}
+
+// Build the per-invocation callbacks snapshot.
+pub fn room_make_cli<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, stats: RoomDispatchStats, flags: RoomCliFlags) -> RoomCli {
+    let cli: RoomCli = RoomCli.new()
+    cli.self_id = r.self_id.clone()
+    cli.neighbours_reply = "not supported"
+    cli.stats_core = RoomMesh.format_stats_reply(mut r, stats.err_flags)
+    cli.stats_radio = RoomMesh.format_radio_stats_reply(r, stats)
+    cli.stats_packets = RoomMesh.format_packet_stats_reply(r, stats)
+    cli.save_regions_ok = flags.regions_save_ok
+    cli.rx_gain_ok = flags.rx_gain_ok
+    cli
+}
+
+// Apply the intents a RoomCli recorded: everything that needs only role state.
+pub fn RoomMesh.apply_cli<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, cb: RoomCli) {
+    if cb.save_requested {
+        let _ = meshblood.core.CommonCli.save_prefs(mut r.prefs, mut r.fs)
+    }
+    if cb.advert is .Some(ad) {
+        RoomMesh.send_self_advertisement(mut r, ad.delay_millis, ad.flood)
+    }
+    if cb.advert_interval is .Some(i) {
+        let _ = i
+        RoomMesh.update_advert_timer(mut r)
+    }
+    if cb.flood_advert_interval is .Some(i) {
+        let _ = i
+        RoomMesh.update_flood_advert_timer(mut r)
+    }
+    if cb.logging is .Some(v) {
+        r.logging = v
+    }
+    if cb.erase_log {
+        let _ = r.fs.remove_file(ROOM_PACKET_LOG_FILE)
+    }
+    if cb.dump_log {
+        RoomMesh.dump_log_file(mut r)
+    }
+    if cb.tx_power is .Some(p) {
+        r.radio_driver.set_tx_power(p)
+    }
+    if cb.save_identity_req {
+        let _ = RoomMesh.save_identity(mut r, cb.identity)
+    }
+    if cb.clear_stats {
+        r.pending_ops.push(ROOM_OP_CLEAR_STATS)
+    }
+    if cb.temp_radio is .Some(t) {
+        RoomMesh.apply_temp_radio_params(mut r, t.freq, t.bw, t.sf, t.cr, t.timeout_mins)
+    }
+    if cb.start_regions_load {
+        RoomMesh.start_regions_load(mut r)
+    }
+    if cb.save_regions && !cb.save_regions_ok {
+        r.pending_ops.push(ROOM_OP_SAVE_REGIONS)
+    }
+    if cb.default_changed {
+        match cb.default_region {
+            .Some(entry) => {
+                let keys: [meshblood.core.TransportKey; 1] = [meshblood.core.TransportKey.new(); 1]
+                let num: i64 = meshblood.core.RegionMap.get_transport_keys_for(mut r.region_map, entry, mut keys)
+                if num > 0i64 {
+                    r.default_scope = keys[0u64]
+                }
+            },
+            .None => {
+                r.default_scope = meshblood.core.TransportKey.new()
+            }
+        }
+    }
+}
+
+// void MyMesh::applyTempRadioParams(freq, bw, sf, cr, timeout_mins)
+pub fn RoomMesh.apply_temp_radio_params<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, freq: f32, bw: f32, sf: u8, cr: u8, timeout_mins: i32) {
+    let now: u32 = r.clock.get_millis().to_u32()
+    r.set_radio_at = now.wrapping_add(2000u32)
+    r.pending_freq = freq
+    r.pending_bw = bw
+    r.pending_sf = sf
+    r.pending_cr = cr
+    r.revert_radio_at = now.wrapping_add((2000i32 + timeout_mins * 60i32 * 1000i32).to_u32())
+}
+
+// void MyMesh::startRegionsLoad(): rebuild into temp_map, stack[0] = wildcard.
+pub fn RoomMesh.start_regions_load<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>) {
+    meshblood.core.RegionMap.reset_from(mut r.temp_map, r.region_map)
+    let i: u64 = 0u64
+    while i < 8u64 {
+        r.load_stack[i] = meshblood.core.REGION_REF_NONE
+        i += 1u64
+    }
+    r.load_stack[0u64] = meshblood.core.REGION_REF_WILDCARD
+    r.region_load_active = true
+}
+
+// region_map = temp_map (upstream copy assignment): copies entries, counters, home,
+// default and wildcard but keeps region_map's own key store (upstream they share one).
+priv fn room_copy_region_map<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>) {
+    r.region_map.regions.truncate(0u64)
+    let i: u64 = 0u64
+    while i < r.temp_map.regions.len() {
+        r.region_map.regions.push(r.temp_map.regions[i])
+        i += 1u64
+    }
+    r.region_map.next_id = r.temp_map.next_id
+    r.region_map.home_id = r.temp_map.home_id
+    r.region_map.default_id = r.temp_map.default_id
+    r.region_map.wildcard = r.temp_map.wildcard
+}
+
+// The `region load` indented-line state machine (MyMesh.cpp 911-943).
+priv fn room_regions_load_line<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, command: str) {
+    let np: u64 = 0u64
+    while np < command.len() && command.byte(np) == 32u8 {
+        np += 1u64
+    }
+    let indent: u64 = np
+    let name_end: u64 = np
+    while name_end < command.len() && meshblood.core.RegionMap.is_name_char(command.byte(name_end)) {
+        name_end += 1u64
+    }
+    let name: str = command[np..name_end]
+    let ep: u64 = name_end
+    while ep < command.len() && command.byte(ep) != 70u8 {   // 'F'
+        ep += 1u64
+    }
+    let allow_flood: bool = ep < command.len() && command.byte(ep) == 70u8
+    if indent > 0u64 && indent < 8u64 && name.len() > 0u64 {
+        let parent_ref: i64 = r.load_stack[indent - 1u64]
+        if parent_ref != meshblood.core.REGION_REF_NONE {
+            let parent: meshblood.core.RegionEntry = meshblood.core.RegionMap.entry_of(r.temp_map, parent_ref)
+            let old_ref: i64 = meshblood.core.RegionMap.find_by_name(r.region_map, name)
+            let old_id: u16 = if old_ref != meshblood.core.REGION_REF_NONE {
+                meshblood.core.RegionMap.entry_of(r.region_map, old_ref).id
+            } else {
+                0u16
+            }
+            let new_ref: i64 = meshblood.core.RegionMap.put_region(mut r.temp_map, name, parent.id, old_id)
+            if new_ref != meshblood.core.REGION_REF_NONE {
+                let flags: u8 = if old_ref != meshblood.core.REGION_REF_NONE {
+                    meshblood.core.RegionMap.entry_of(r.region_map, old_ref).flags
+                } else if allow_flood {
+                    0u8
+                } else {
+                    meshblood.core.REGION_DENY_FLOOD
+                }
+                r.temp_map.regions[new_ref.to_u64()].flags = flags
+                r.load_stack[indent] = new_ref
+            }
+        }
+    }
+}
+
+priv fn room_hex2(v: u8) -> str {
+    let digits: [u8; 16] = [48u8, 49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8, 56u8, 57u8, 65u8, 66u8, 67u8, 68u8, 69u8, 70u8]
+    let out: str = ""
+    let hi: u64 = (v >> 4u8).to_u64()
+    let lo: u64 = (v & 15u8).to_u64()
+    std.text.push(mut out, std.text.from_utf8_slice(digits[hi..hi + 1u64]) ?? "")
+    std.text.push(mut out, std.text.from_utf8_slice(digits[lo..lo + 1u64]) ?? "")
+    out
+}
+
+// char* MyMesh::handleCommand(uint32_t sender_timestamp, char* command, char* reply)
+// (MyMesh.cpp 910-1002): region-load lines, ACL commands, room.post, the deprecated
+// repeat command and the optional companion CLI prefix, then CommonCli.
+pub fn RoomMesh.handle_command_core<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, sender_timestamp: u32, command: str, stats: RoomDispatchStats) -> str {
+    if r.region_load_active {
+        if meshblood.core.str_helper_is_blank(command) {
+            room_copy_region_map(mut r)
+            r.region_load_active = false
+            let n: i64 = meshblood.core.RegionMap.get_count(r.region_map)
+            return "OK - loaded $n regions"
+        }
+        room_regions_load_line(mut r, command)
+        return ""
+    }
+
+    let start: u64 = 0u64
+    while start < command.len() && command.byte(start) == 32u8 {
+        start += 1u64
+    }
+    let cmd: str = command[start..command.len()].clone()
+
+    let reply_prefix: str = ""
+    let rest: str = cmd.clone()
+    if cmd.len() > 4u64 && cmd.byte(2u64) == 124u8 {   // '|'
+        reply_prefix = cmd[0u64..3u64].clone()
+        rest = cmd[3u64..cmd.len()].clone()
+    }
+
+    if rest.starts_with("setperm ") {
+        let hex: str = rest[8u64..rest.len()].clone()
+        let found: u64 = hex.find(" ") ?? 0xFFFFFFFFFFFFFFFFu64
+        if found == 0xFFFFFFFFFFFFFFFFu64 {
+            return "${reply_prefix}Err - bad params"
+        }
+        let at: u64 = found
+        {
+            let hexpart: str = hex[0u64..at]
+            let perms_s: str = hex[at + 1u64..hex.len()]
+            let hex_len: u64 = std.num.min(hexpart.len(), 64u64)
+            let pubkey: [u8; 32] = [0u8; 32]
+            if !meshblood.core.from_hex(mut pubkey[0u64..hex_len / 2u64], hexpart) {
+                return "${reply_prefix}Err - bad pubkey"
+            }
+            let perms: u8 = room_atoi(perms_s).to_u8()
+            let me: meshblood.core.LocalIdentity = r.self_id
+            if meshblood.core.ClientACL.apply_permissions(mut r.acl, me, pubkey[0u64..hex_len / 2u64], perms) {
+                let until: u32 = r.clock.get_millis().to_u32()
+                    .wrapping_add(ROOM_LAZY_CONTACTS_WRITE_DELAY.to_u32())
+                r.dirty_contacts_expiry = until
+                return "${reply_prefix}OK"
+            }
+            return "${reply_prefix}Err - invalid params"
+        }
+    }
+
+    if sender_timestamp == 0u32 && rest == "get acl" {
+        std.text.push(mut r.serial_log, "ACL:\n")
+        let total: i64 = meshblood.core.ClientACL.get_num_clients(r.acl)
+        let i: i64 = 0i64
+        while i < total {
+            let c: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, i)
+            if c.permissions != 0u8 {
+                std.text.push(mut r.serial_log, "${room_hex2(c.permissions)} ")
+                std.text.push(mut r.serial_log, meshblood.core.to_hex(c.id.pub_key))
+                std.text.push(mut r.serial_log, "\n")
+            }
+            i += 1i64
+        }
+        return ""
+    }
+
+    if rest.starts_with("room.post") {
+        let msg0: str = rest[9u64..rest.len()].clone()
+        let skip: u64 = 0u64
+        while skip < msg0.len() && msg0.byte(skip) == 32u8 {
+            skip += 1u64
+        }
+        let msg: str = msg0[skip..msg0.len()]
+        if msg.len() == 0u64 {
+            return "${reply_prefix}ERR empty message"
+        }
+        RoomMesh.add_system_post(mut r, msg)
+        return "${reply_prefix}OK"
+    }
+
+    if rest.starts_with("set repeat on") {
+        return "${reply_prefix}ERR - repeat now deprecated"
+    }
+
+    // The `erase` reply depends on storage, which this adapter cannot reach; the role
+    // performs the format before CommonCli runs.
+    if sender_timestamp == 0u32 && rest == "erase" {
+        let ok: bool = r.fs.format_filesystem()
+        if ok {
+            return "${reply_prefix}File system erase: OK"
+        }
+        return "${reply_prefix}File system erase: Err"
+    }
+
+    // set radio.rxgain returns the driver's result synchronously: enabled is memcmp("on",2).
+    let rx_gain_ok: bool = true
+    if rest.starts_with("set radio.rxgain ") && rest.len() > 18u64 {
+        let on: bool = rest.byte(17u64) == 111u8 && rest.byte(18u64) == 110u8
+        rx_gain_ok = r.radio_driver.set_rx_boosted_gain_mode(on)
+    }
+    // `region save` results feed the reply text; save first and echo the result.
+    let regions_save_ok: bool = true
+    if rest.starts_with("region save") {
+        regions_save_ok = meshblood.core.RegionMap.save(r.region_map, mut r.fs)
+    }
+
+    let cli = r.cli
+    let flags: RoomCliFlags = RoomCliFlags { regions_save_ok: regions_save_ok, rx_gain_ok: rx_gain_ok }
+    let cb: RoomCli = room_make_cli(mut r, stats, flags)
+    let reply: str = meshblood.core.CommonCli.handle_command(cli, mut cb, mut r.prefs, mut r.board,
+        mut r.sensors, mut r.region_map, mut r.rtc, sender_timestamp, rest)
+    RoomMesh.apply_cli(mut r, cb)
+    "${reply_prefix}$reply"
+}
+
+// Full CLI entry with Mesh/Dispatcher: the serial driver's path. Answers, then flushes
+// the intents so a caller sees the same pass' effects.
+pub fn RoomMesh.handle_command<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables + RoomTables>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher,
+    sender_timestamp: u32, command: str) -> str {
+    let stats: RoomDispatchStats = room_dispatch_stats(d, r.err_events, m.tables.room_direct_dups(),
+        m.tables.room_flood_dups())
+    let reply: str = RoomMesh.handle_command_core(mut r, sender_timestamp, command, stats)
+    RoomMesh.flush(mut r, mut m, mut d)
+    reply
+}
+
+// ── clearStats (MyMesh.cpp 891-895) ──────────────────────────────────────────
+
+pub fn RoomMesh.clear_stats<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables + RoomTables>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher) {
+    r.radio_driver.reset_stats()
+    meshblood.core.Dispatcher.reset_stats(mut d)
+    m.tables.room_reset_table_stats()
+    r.err_events = 0u16
+}
+
+// Serve one queued PEER REQ: reply bytes, client bookkeeping, then the upstream send
+// choice (PATH return for a flood, else a RESPONSE datagram direct or flood).
+priv fn RoomMesh.serve_request<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, req: RoomRequest, stats: RoomDispatchStats) {
+    if req.client_idx < 0i64 || req.client_idx >= meshblood.core.ClientACL.get_num_clients(r.acl) {
+        return
+    }
+    let reply: Vec<u8> = RoomMesh.handle_request(mut r, req.client_idx, req.timestamp,
+        req.payload.view_of(), stats)
+    if reply.len() == 0u64 {
+        return
+    }
+    let c: meshblood.core.ClientInfo = r.acl.clients[req.client_idx.to_u64()]
+    c.last_req_timestamp = req.timestamp
+    c.last_activity = r.rtc.get_current_time()
+    r.acl.clients[req.client_idx.to_u64()] = c.clone()
+
+    if req.from_flood {
+        let s: RoomSend = RoomSend.new()
+        s.kind = RoomSendKind.PathReturn
+        s.route = RoomRoute.FloodReply
+        s.typ = meshblood.core.PAYLOAD_TYPE_RESPONSE
+        s.delay_millis = ROOM_SERVER_RESPONSE_DELAY
+        s.path_hash_size = req.path_hash_size
+        s.dest = c.id
+        room_copy(mut s.secret, req.secret)
+        room_send_data(mut s, reply.view_of())
+        s.path_len = req.path_len
+        s.path = req.path
+        s.recv_region = req.recv_region
+        r.pending_sends.push(s)
+    } else {
+        let s: RoomSend = RoomSend.new()
+        s.kind = RoomSendKind.Datagram
+        s.typ = meshblood.core.PAYLOAD_TYPE_RESPONSE
+        s.delay_millis = ROOM_SERVER_RESPONSE_DELAY
+        s.dest = c.id
+        room_copy(mut s.secret, req.secret)
+        room_send_data(mut s, reply.view_of())
+        if c.out_path_len != meshblood.core.OUT_PATH_UNKNOWN {
+            s.route = RoomRoute.Direct
+            s.path_len = c.out_path_len
+            s.path = c.out_path
+        } else {
+            s.route = RoomRoute.FloodReply
+            s.path_hash_size = req.path_hash_size
+            s.recv_region = req.recv_region
+        }
+        r.pending_sends.push(s)
+    }
+}
+
+// ── Flush (ops → queued requests → queued sends) ─────────────────────────────
+
+pub fn RoomMesh.flush<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables + RoomTables>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher) {
+    if r.pending_ops.len() > 0u64 {
+        let ops: Vec<u8> = std.mem.take(mut r.pending_ops)
+        let i: u64 = 0u64
+        while i < ops.len() {
+            if ops[i] == ROOM_OP_CLEAR_STATS {
+                RoomMesh.clear_stats(mut r, mut m, mut d)
+            } else if ops[i] == ROOM_OP_SAVE_REGIONS {
+                let _ = meshblood.core.RegionMap.save(r.region_map, mut r.fs)
+            }
+            i += 1u64
+        }
+    }
+
+    if r.pending_requests.len() > 0u64 {
+        let reqs: Vec<RoomRequest> = std.mem.take(mut r.pending_requests)
+        let stats: RoomDispatchStats = room_dispatch_stats(d, r.err_events,
+            m.tables.room_direct_dups(), m.tables.room_flood_dups())
+        let i: u64 = 0u64
+        while i < reqs.len() {
+            RoomMesh.serve_request(mut r, reqs[i], stats)
+            i += 1u64
+        }
+    }
+
+    if r.pending_sends.len() == 0u64 {
+        return
+    }
+    let sends: Vec<RoomSend> = std.mem.take(mut r.pending_sends)
+    let i: u64 = 0u64
+    while i < sends.len() {
+        let s: RoomSend = sends[i]
+        if s.kind == RoomSendKind.Advert {
+            let pkt: Option<meshblood.core.Packet> = RoomMesh.create_self_advert(mut r, mut m, mut d)
+            match pkt {
+                .Some(p) => {
+                    if s.flood {
+                        let phm: u8 = r.prefs.custom.fallback.values.path_hash_mode
+                        let scope: meshblood.core.TransportKey = r.default_scope
+                        room_send_flood_scoped(mut r, mut m, mut d, scope, move p, s.delay_millis, phm + 1u8)
+                    } else {
+                        meshblood.core.Mesh.send_zero_hop(mut m, mut r, mut d, move p, s.delay_millis)
+                    }
+                },
+                .None => {}
+            }
+        } else if s.kind == RoomSendKind.PathReturn {
+            let pkt: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_path_return(m, mut r, mut d,
+                s.dest, s.secret, s.path, s.path_len, s.typ, s.data.view_of())
+            match pkt {
+                .Some(p) => {
+                    room_send_flood_reply(mut r, mut m, mut d, move p, s.recv_region, s.delay_millis,
+                        s.path_hash_size)
+                },
+                .None => {}
+            }
+        } else if s.kind == RoomSendKind.Datagram {
+            let pkt: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_datagram(m, mut r, mut d, s.typ,
+                s.dest, s.secret, s.data.view_of())
+            match pkt {
+                .Some(p) => {
+                    if s.route == RoomRoute.Direct {
+                        meshblood.core.Mesh.send_direct(mut m, mut r, mut d, move p, s.path, s.path_len,
+                            s.delay_millis)
+                    } else if s.route == RoomRoute.ScopedFlood {
+                        room_send_flood_scoped(mut r, mut m, mut d, s.scope, move p, s.delay_millis,
+                            s.path_hash_size)
+                    } else {
+                        room_send_flood_reply(mut r, mut m, mut d, move p, s.recv_region, s.delay_millis,
+                            s.path_hash_size)
+                    }
+                },
+                .None => {}
+            }
+        } else if s.kind == RoomSendKind.Ack {
+            let pkt: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_ack(m, mut r, mut d,
+                s.data.view_of())
+            match pkt {
+                .Some(p) => {
+                    if s.route == RoomRoute.Direct {
+                        meshblood.core.Mesh.send_direct(mut m, mut r, mut d, move p, s.path, s.path_len,
+                            s.delay_millis)
+                    } else {
+                        room_send_flood_reply(mut r, mut m, mut d, move p, s.recv_region, s.delay_millis,
+                            s.path_hash_size)
+                    }
+                },
+                .None => {}
+            }
+        } else if s.kind == RoomSendKind.MultiAck {
+            let pkt: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_multi_ack(m, mut r, mut d,
+                s.data.view_of(), 1u8)
+            match pkt {
+                .Some(p) => {
+                    meshblood.core.Mesh.send_direct(mut m, mut r, mut d, move p, s.path, s.path_len,
+                        s.delay_millis)
+                },
+                .None => {}
+            }
+        } else if s.kind == RoomSendKind.PushPost {
+            let pkt: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_datagram(m, mut r, mut d,
+                meshblood.core.PAYLOAD_TYPE_TXT_MSG, s.dest, s.secret, s.data.view_of())
+            match pkt {
+                .Some(p) => {
+                    if s.route == RoomRoute.Direct {
+                        meshblood.core.Mesh.send_direct(mut m, mut r, mut d, move p, s.path, s.path_len,
+                            s.delay_millis)
+                    } else {
+                        room_send_flood_scoped(mut r, mut m, mut d, s.scope, move p, s.delay_millis,
+                            s.path_hash_size)
+                    }
+                    // Upstream increments the push counter and arms the ACK timeout only
+                    // after createDatagram succeeds.
+                    if s.client_idx >= 0i64
+                        && s.client_idx < meshblood.core.ClientACL.get_num_clients(r.acl) {
+                        let c: meshblood.core.ClientInfo = r.acl.clients[s.client_idx.to_u64()]
+                        c.extra.room.ack_timeout = s.ack_timeout
+                        r.acl.clients[s.client_idx.to_u64()] = c.clone()
+                    }
+                    r.num_post_pushes = r.num_post_pushes.wrapping_add(1u16)
+                },
+                .None => {
+                    if s.client_idx >= 0i64
+                        && s.client_idx < meshblood.core.ClientACL.get_num_clients(r.acl) {
+                        let c: meshblood.core.ClientInfo = r.acl.clients[s.client_idx.to_u64()]
+                        c.extra.room.pending_ack = 0u32
+                        r.acl.clients[s.client_idx.to_u64()] = c.clone()
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+}
+
+// ── loop (MyMesh.cpp 1008-1092) ──────────────────────────────────────────────
+
+// The role half of the loop: post push round-robin, advert timers, temporary radio
+// params, lazy ACL save and uptime. Run after MeshNode.r#loop and before flush (the
+// driver owns that order; upstream ran both inside MyMesh::loop).
+pub fn RoomMesh.r#loop<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables + RoomTables>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher) {
+    let now_ms: u32 = r.clock.get_millis().to_u32()
+
+    if room_millis_passed(now_ms, r.next_push) && meshblood.core.ClientACL.get_num_clients(r.acl) > 0i64 {
+        let total: i64 = meshblood.core.ClientACL.get_num_clients(r.acl)
+        // check for ACK timeouts
+        let i: i64 = 0i64
+        while i < total {
+            let c: meshblood.core.ClientInfo = r.acl.clients[i.to_u64()]
+            if c.extra.room.pending_ack != 0u32 && room_millis_passed(now_ms, c.extra.room.ack_timeout) {
+                c.extra.room.push_failures = c.extra.room.push_failures.wrapping_add(1u8)
+                c.extra.room.pending_ack = 0u32
+                r.acl.clients[i.to_u64()] = c.clone()
+            }
+            i += 1i64
+        }
+        // check next Round-Robin client, and sync next new post
+        let did_push: bool = false
+        let ci: i64 = r.next_client_idx
+        if ci >= 0i64 && ci < total {
+            let client: meshblood.core.ClientInfo = r.acl.clients[ci.to_u64()]
+            if client.extra.room.pending_ack == 0u32 && client.last_activity != 0u32
+                && client.extra.room.push_failures < 3u8 {
+                let now_rtc: u32 = r.rtc.get_current_time()
+                let cap: u64 = r.posts.len()
+                if cap > 0u64 {
+                    let k: u64 = 0u64
+                    let idx: u64 = r.next_post_idx % cap
+                    while k < cap {
+                        let p: PostInfo = r.posts[idx]
+                        if now_rtc >= p.post_timestamp.wrapping_add(ROOM_POST_SYNC_DELAY_SECS)
+                            && p.post_timestamp > client.extra.room.sync_since
+                            && !p.author.matches(client.id) {
+                            RoomMesh.push_post_to_client(mut r, ci, p)
+                            did_push = true
+                            break
+                        }
+                        idx = (idx + 1u64) % cap
+                        k += 1u64
+                    }
+                }
+            }
+        }
+        r.next_client_idx = (r.next_client_idx + 1i64) % total
+        if did_push {
+            r.next_push = now_ms.wrapping_add(ROOM_SYNC_PUSH_INTERVAL)
+        } else {
+            r.next_push = now_ms.wrapping_add(ROOM_SYNC_PUSH_INTERVAL / 8u32)
+        }
+    }
+
+    if r.next_flood_advert != 0u32 && room_millis_passed(now_ms, r.next_flood_advert) {
+        let pkt: Option<meshblood.core.Packet> = RoomMesh.create_self_advert(mut r, mut m, mut d)
+        match pkt {
+            .Some(p) => {
+                let phm: u8 = r.prefs.custom.fallback.values.path_hash_mode
+                let scope: meshblood.core.TransportKey = r.default_scope
+                room_send_flood_scoped(mut r, mut m, mut d, scope, move p, 0u32, phm + 1u8)
+            },
+            .None => {}
+        }
+        RoomMesh.update_flood_advert_timer(mut r)
+        RoomMesh.update_advert_timer(mut r)
+    } else if r.next_local_advert != 0u32 && room_millis_passed(now_ms, r.next_local_advert) {
+        let pkt: Option<meshblood.core.Packet> = RoomMesh.create_self_advert(mut r, mut m, mut d)
+        match pkt {
+            .Some(p) => {
+                meshblood.core.Mesh.send_zero_hop(mut m, mut r, mut d, move p, 0u32)
+            },
+            .None => {}
+        }
+        RoomMesh.update_advert_timer(mut r)
+    }
+
+    if r.set_radio_at != 0u32 && room_millis_passed(now_ms, r.set_radio_at) {
+        r.set_radio_at = 0u32
+        let f: f32 = r.pending_freq
+        let bw: f32 = r.pending_bw
+        let sf: u8 = r.pending_sf
+        let cr: u8 = r.pending_cr
+        r.radio_driver.set_params(f, bw, sf, cr)
+    }
+    if r.revert_radio_at != 0u32 && room_millis_passed(now_ms, r.revert_radio_at) {
+        r.revert_radio_at = 0u32
+        let radio: meshblood.core.RadioPrefs = r.prefs.custom.fallback.values
+        r.radio_driver.set_params(radio.freq, radio.bw, radio.sf, radio.cr)
+    }
+
+    // is pending dirty contacts write needed?
+    if r.dirty_contacts_expiry != 0u32 && room_millis_passed(now_ms, r.dirty_contacts_expiry) {
+        meshblood.core.ClientACL.save_filtered(r.acl, mut r.fs,
+            |ci: meshblood.core.ClientInfo| -> bool { ci.is_admin() })
+        r.dirty_contacts_expiry = 0u32
+    }
+
+    // update uptime
+    let now: u32 = r.clock.get_millis().to_u32()
+    r.uptime_millis = r.uptime_millis.wrapping_add(now.wrapping_sub(r.last_millis).to_u64())
+    r.last_millis = now
+}
+
+// ── Packet log (MyMesh.cpp 230-291) ──────────────────────────────────────────
+
+priv fn room_pad2(v: u32) -> str {
+    if v < 10u32 {
+        "0$v"
+    } else {
+        "$v"
+    }
+}
+
+pub fn room_log_date_time(now: u32) -> str {
+    let hh: u32 = (now / 3600u32) % 24u32
+    let mm: u32 = (now / 60u32) % 60u32
+    let ss: u32 = now % 60u32
+    let year: u32 = 1970u32
+    let days: u32 = now / 86400u32
+    while true {
+        let count: u32 = if (year % 4u32 == 0u32 && (year % 100u32 != 0u32 || year % 400u32 == 0u32)) { 366u32 } else { 365u32 }
+        if days < count {
+            break
+        }
+        days -= count
+        year += 1u32
+    }
+    let month: u32 = 1u32
+    while month < 12u32 {
+        let count: u32 = if month == 2u32 {
+            if (year % 4u32 == 0u32 && (year % 100u32 != 0u32 || year % 400u32 == 0u32)) { 29u32 } else { 28u32 }
+        } else if month == 4u32 || month == 6u32 || month == 9u32 || month == 11u32 {
+            30u32
+        } else {
+            31u32
+        }
+        if days < count {
+            break
+        }
+        days -= count
+        month += 1u32
+    }
+    "${room_pad2(hh)}:${room_pad2(mm)}:${room_pad2(ss)} - ${days + 1u32}/$month/$year U"
+}
+
+// void MyMesh::logRx(Packet*, int len, float score): appends one line to the packet log
+// when `_logging` is on. FileStore is whole-file, so the log is read, extended and
+// written back (upstream opens in append mode).
+pub fn RoomMesh.log_packet_line<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, line: str) {
+    if !r.logging {
+        return
+    }
+    let buf: Vec<u8> = Vec.filled(8192u64, 0u8)
+    let have: u64 = r.fs.read_file(ROOM_PACKET_LOG_FILE, mut buf.items.slice_mut(0u64, 8192u64))
+    if have < 8192u64 {
+        let room: u64 = 8192u64 - have
+        let add: u64 = std.num.min(room, line.len())
+        let i: u64 = 0u64
+        while i < add {
+            buf.items[have + i] = line.byte(i)
+            i += 1u64
+        }
+        let out: Vec<u8> = []
+        let k: u64 = 0u64
+        while k < have + add {
+            out.push(buf[k])
+            k += 1u64
+        }
+        let _ = r.fs.write_file(ROOM_PACKET_LOG_FILE, out.view_of())
+    }
+}
+
+pub fn RoomMesh.log_rx<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, pkt: meshblood.core.Packet, len: i64, score: f32) {
+    let route: str = if pkt.is_route_direct() { "D" } else { "F" }
+    let now: u32 = r.rtc.get_current_time()
+    let pt: u8 = pkt.payload_type()
+    let base: str = "${room_log_date_time(now)}: RX, len=$len (type=$pt, route=$route, payload_len=${pkt.payload_len.to_u64()}) SNR=${r.last_snr.to_i32()} RSSI=${r.last_rssi.to_i32()} score=${(score * 1000.0f32).to_i32()}"
+    let line: str = if pt == meshblood.core.PAYLOAD_TYPE_PATH || pt == meshblood.core.PAYLOAD_TYPE_REQ
+        || pt == meshblood.core.PAYLOAD_TYPE_RESPONSE || pt == meshblood.core.PAYLOAD_TYPE_TXT_MSG {
+        let a: u8 = if pkt.payload_len >= 2u16 { pkt.payload[1u64] } else { 0u8 }
+        let b: u8 = if pkt.payload_len >= 1u16 { pkt.payload[0u64] } else { 0u8 }
+        "${base} [${room_hex2(a)} -> ${room_hex2(b)}]\n"
+    } else {
+        "${base}\n"
+    }
+    RoomMesh.log_packet_line(mut r, line)
+}
+
+pub fn RoomMesh.log_tx<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, pkt: meshblood.core.Packet, len: i64) {
+    let route: str = if pkt.is_route_direct() { "D" } else { "F" }
+    let now: u32 = r.rtc.get_current_time()
+    let pt: u8 = pkt.payload_type()
+    let base: str = "${room_log_date_time(now)}: TX, len=$len (type=$pt, route=$route, payload_len=${pkt.payload_len.to_u64()})"
+    let line: str = if pt == meshblood.core.PAYLOAD_TYPE_PATH || pt == meshblood.core.PAYLOAD_TYPE_REQ
+        || pt == meshblood.core.PAYLOAD_TYPE_RESPONSE || pt == meshblood.core.PAYLOAD_TYPE_TXT_MSG {
+        let a: u8 = if pkt.payload_len >= 2u16 { pkt.payload[1u64] } else { 0u8 }
+        let b: u8 = if pkt.payload_len >= 1u16 { pkt.payload[0u64] } else { 0u8 }
+        "${base} [${room_hex2(a)} -> ${room_hex2(b)}]\n"
+    } else {
+        "${base}\n"
+    }
+    RoomMesh.log_packet_line(mut r, line)
+}
+
+pub fn RoomMesh.log_tx_fail<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, pkt: meshblood.core.Packet, len: i64) {
+    let route: str = if pkt.is_route_direct() { "D" } else { "F" }
+    let now: u32 = r.rtc.get_current_time()
+    let pt: u8 = pkt.payload_type()
+    let line: str = "${room_log_date_time(now)}: TX FAIL!, len=$len (type=$pt, route=$route, payload_len=${pkt.payload_len.to_u64()})\n"
+    RoomMesh.log_packet_line(mut r, line)
+}
+
+// void MyMesh::dumpLogFile(): reads the whole packet log for the platform serial.
+pub fn RoomMesh.dump_log_file<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>) {
+    let buf: Vec<u8> = Vec.filled(8192u64, 0u8)
+    let n: u64 = r.fs.read_file(ROOM_PACKET_LOG_FILE, mut buf.items.slice_mut(0u64, 8192u64))
+    let out: Vec<u8> = []
+    let lim: u64 = std.num.min(n, 8192u64)
+    let i: u64 = 0u64
+    while i < lim {
+        out.push(buf[i])
+        i += 1u64
+    }
+    let text: str = std.text.from_utf8_slice(out.view_of()) ?? ""
+    std.text.push(mut r.serial_log, text)
+}
+
+// Snapshot the radio values the role needs (noise floor for the stats reply; RSSI/SNR for
+// the packet log). The driver calls this next to MeshNode.r#loop.
+pub fn RoomMesh.sync_radio<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats, R: meshblood.core.Radio>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, radio: R) {
+    r.noise_floor = radio.get_noise_floor()
+    r.last_rssi = radio.get_last_rssi()
+    r.last_snr = radio.get_last_snr()
+}
+
+// void MyMesh::setTxPower / setRxBoostedGain.
+pub fn RoomMesh.set_tx_power<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, power_dbm: i8) {
+    r.radio_driver.set_tx_power(power_dbm)
+}
+
+pub fn RoomMesh.set_rx_boosted_gain<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, enable: bool) -> bool {
+    r.radio_driver.set_rx_boosted_gain_mode(enable)
+}

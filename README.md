@@ -29,8 +29,9 @@ encryptThenMAC/MACThenDecrypt, RNG::nextInt), `UTF8Helpers`, `RoutingPolicy`, `S
 `CompanionNodePrefs`/`CommonRadioPrefs`/`CommonGpsPrefs`, `ClientACL`, `RegionMap`,
 `TransportKeyStore`, `StatsFormatHelper`, `ReplyEchoGuard`, `CommonCLI`, `BaseChatMesh` (with
 the `ChatMeshApp` callbacks), `MeshEventListener` and `BaseSerialInterface` interface traits; M4 role
-work has started with the `companion_radio` and `simple_repeater` roles (`src/roles/`).
-384 Blood tests (host), 20 packet + 29 identity + 22 crypto + 41 advert + 20 text-format golden
+work has translated the `companion_radio`, `simple_repeater`, `simple_room_server` and `kiss_modem`
+roles (`src/roles/`); `simple_sensor` and `simple_secure_chat` remain.
+416 Blood tests (host), 20 packet + 29 identity + 22 crypto + 41 advert + 20 text-format golden
 vector lines and C++ oracle harnesses linking unmodified upstream sources. Astra M2 review 2
 passed at `a585379` and M3 review 2 passed at `41d702a` (both host-only); the M3 gate
 evidence summary is [docs/gates/M3.md](docs/gates/M3.md).

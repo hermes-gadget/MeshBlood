@@ -1,0 +1,1074 @@
+// Unit tests for meshblood.core.RoomMesh (src/roles/room_mesh.blood), the simple
+// room_server application role translated from examples/simple_room_server/MyMesh.{h,cpp}.
+//
+// Mocks: reuses the shared pub mocks from dispatcher_tests.blood / mesh_tests.blood
+// (MockClock, MockManager, MockRng) and the shared SimpleMeshTables; the board / sensors /
+// radio driver / filesystem / RTC doubles are local to this file. Role and Mesh/Dispatcher
+// are held as sibling fields of RmRig, exactly the shape a MeshNode driver uses.
+//
+// Authored against the contract and upstream; NOT compiled or run by the author.
+namespace meshblood.tests;
+
+// ── test doubles ─────────────────────────────────────────────────────────────
+
+@derive(Copy)
+priv struct RmTestBoard {
+    pub adc: f32,
+    pub batt_mv: u16,
+    pub temp: f32,
+}
+
+pub fn RmTestBoard.new() -> RmTestBoard {
+    RmTestBoard { adc: 0.0f32, batt_mv: 4200u16, temp: 25.0f32 }
+}
+
+impl meshblood.core.StatsBoard for RmTestBoard {
+    fn get_batt_milli_volts(b: Self) -> u16 { b.batt_mv }
+}
+
+impl meshblood.core.RoomBoard for RmTestBoard {
+    fn get_mcu_temperature(b: Self) -> f32 { b.temp }
+}
+
+impl meshblood.core.CliBoard for RmTestBoard {
+    fn handle_command(mut b: Self, command: str, sender_timestamp: u32, mut prefs: meshblood.core.CliNodePrefs) -> Option<str> {
+        let _ = b
+        let _ = command
+        let _ = sender_timestamp
+        let _ = prefs
+        Option.None
+    }
+    fn power_off(mut b: Self) { let _ = b }
+    fn reboot(mut b: Self) { let _ = b }
+    fn start_ota_update(mut b: Self, name: str) -> Option<str> {
+        let _ = b
+        let _ = name
+        Option.None
+    }
+    fn get_manufacturer_name(b: Self) -> str {
+        let _ = b
+        "Test room board"
+    }
+    fn get_batt_millivolts(mut b: Self) -> u16 { b.batt_mv }
+    fn usb_power(b: Self) -> Option<bool> {
+        let _ = b
+        Option.Some(true)
+    }
+    fn solar_charger(b: Self) -> Option<bool> {
+        let _ = b
+        Option.None
+    }
+    fn is_external_powered(mut b: Self) -> bool {
+        let _ = b
+        true
+    }
+    fn is_charger_active(mut b: Self) -> bool {
+        let _ = b
+        false
+    }
+    fn get_bootloader_version(mut b: Self) -> Option<str> {
+        let _ = b
+        Option.None
+    }
+    fn set_adc_multiplier(mut b: Self, multiplier: f32) -> bool {
+        b.adc = multiplier
+        true
+    }
+    fn get_adc_multiplier(b: Self) -> f32 { b.adc }
+    fn get_reset_reason_string(mut b: Self) -> str {
+        let _ = b
+        "reset"
+    }
+    fn get_shutdown_reason_string(mut b: Self) -> str {
+        let _ = b
+        "off"
+    }
+    fn get_boot_voltage(mut b: Self) -> u16 {
+        let _ = b
+        0u16
+    }
+}
+
+// Sensor manager double: optional one LPP temperature entry (channel 2, 25.0 C).
+priv struct RmTestSensors {
+    pub has_gps: bool,
+    pub value: str,
+    pub emit_sensor: bool,
+}
+
+pub fn RmTestSensors.new() -> RmTestSensors {
+    RmTestSensors { has_gps: false, value: "old", emit_sensor: false }
+}
+
+impl meshblood.core.RoomSensors for RmTestSensors {
+    fn query_sensors(mut s: Self, perm_mask: u8, mut dest: [u8]) -> u64 {
+        if perm_mask == 0u8 {
+            return 0u64
+        }
+        if !s.emit_sensor || dest.len() < 4u64 {
+            return 0u64
+        }
+        s.emit_sensor = false
+        dest[0u64] = 2u8
+        dest[1u64] = 103u8
+        dest[2u64] = 0u8
+        dest[3u64] = 250u8
+        4u64
+    }
+}
+
+impl meshblood.core.CliSensors for RmTestSensors {
+    fn location(s: Self) -> meshblood.core.GuardReference {
+        let _ = s
+        meshblood.core.GuardReference.new(0.0f64, 0.0f64)
+    }
+    fn get_num_settings(s: Self) -> i32 {
+        let _ = s
+        1i32
+    }
+    fn get_setting_name(s: Self, idx: i32) -> Option<str> {
+        let _ = s
+        if idx == 0i32 { Option.Some("test") } else { Option.None }
+    }
+    fn get_setting_value(s: Self, idx: i32) -> Option<str> {
+        if idx == 0i32 { Option.Some(s.value.clone()) } else { Option.None }
+    }
+    fn set_setting_value(mut s: Self, key: str, value: str) -> bool {
+        if key != "test" {
+            return false
+        }
+        s.value = value.clone()
+        true
+    }
+    fn has_gps(s: Self) -> bool { s.has_gps }
+    fn gps_status(mut s: Self) -> meshblood.core.CliGpsStatus {
+        let _ = s
+        meshblood.core.CliGpsStatus {
+            on: false, active: false, hardware_enabled: Option.None, period: 0u32,
+            has_valid_fix: false, current_fix_valid: false, lat_e6: 0i32, lon_e6: 0i32,
+            satellites: 0i32, last_fix_age: 0u32, acquisition_age: 0u32,
+        }
+    }
+    fn gps_set_on(mut s: Self, enabled: bool) { let _ = s; let _ = enabled }
+    fn gps_set_period(mut s: Self, seconds: u32) { let _ = s; let _ = seconds }
+    fn gps_get_first_fix_timeout(s: Self) -> u32 {
+        let _ = s
+        0u32
+    }
+    fn gps_set_first_fix_timeout(mut s: Self, seconds: u32) { let _ = s; let _ = seconds }
+    fn gps_sync_time(mut s: Self) { let _ = s }
+    fn gps_start_once(mut s: Self) -> bool {
+        let _ = s
+        false
+    }
+    fn gps_fix_stats(s: Self) -> meshblood.core.CliGpsFixStats {
+        let _ = s
+        meshblood.core.CliGpsFixStats { last_ttff_ms: 0u32, max_ttff_ms: 0u32, consecutive_fixes: 0u32, consecutive_misses: 0u32 }
+    }
+    fn gps_diagnostics(mut s: Self) -> str {
+        let _ = s
+        ""
+    }
+    fn has_guard(s: Self) -> bool {
+        let _ = s
+        false
+    }
+    fn gps_guard_set_reference(mut s: Self, reference: meshblood.core.GuardReference) { let _ = s; let _ = reference }
+    fn gps_guard_set_fence(mut s: Self, metres: u32) { let _ = s; let _ = metres }
+    fn gps_guard_set_enabled(mut s: Self, enabled: bool) { let _ = s; let _ = enabled }
+    fn gps_guard_clock_set_manually(mut s: Self) { let _ = s }
+    fn gps_guard_status(mut s: Self) -> str {
+        let _ = s
+        ""
+    }
+    fn gps_guard_has_time_alert(s: Self) -> bool {
+        let _ = s
+        false
+    }
+    fn gps_clock_offset(mut s: Self) -> Option<i32> {
+        let _ = s
+        Option.None
+    }
+    fn gps_timestamp(mut s: Self) -> u32 {
+        let _ = s
+        0u32
+    }
+    fn gps_guard_accept_alerted_time(mut s: Self, offset: i32, timestamp: u32) -> bool {
+        let _ = s
+        let _ = offset
+        let _ = timestamp
+        false
+    }
+    fn gps_apply_time_now(mut s: Self) -> bool {
+        let _ = s
+        false
+    }
+    fn gps_guard_fence(s: Self) -> u32 {
+        let _ = s
+        0u32
+    }
+    fn gps_guard_reference(s: Self) -> meshblood.core.GuardReference {
+        let _ = s
+        meshblood.core.GuardReference.new(0.0f64, 0.0f64)
+    }
+}
+
+@derive(Copy)
+priv struct RmTestRadio {
+    pub rssi: f32,
+    pub snr: f32,
+    pub recv: u32,
+    pub sent: u32,
+    pub errors: u32,
+    pub rx_gain: bool,
+    pub resets: u32,
+    pub params_calls: u32,
+    pub tx_power: i8,
+    pub last_freq: f32,
+}
+
+pub fn RmTestRadio.new() -> RmTestRadio {
+    RmTestRadio {
+        rssi: -80.0f32, snr: 6.0f32, recv: 0u32, sent: 0u32, errors: 0u32, rx_gain: false,
+        resets: 0u32, params_calls: 0u32, tx_power: 20i8, last_freq: 0.0f32,
+    }
+}
+
+impl meshblood.core.RoomRadioDriver for RmTestRadio {
+    fn set_params(mut d: Self, freq: f32, bw: f32, sf: u8, cr: u8) {
+        let _ = bw
+        let _ = sf
+        let _ = cr
+        d.params_calls += 1u32
+        d.last_freq = freq
+    }
+    fn set_tx_power(mut d: Self, dbm: i8) { d.tx_power = dbm }
+    fn set_rx_boosted_gain_mode(mut d: Self, enable: bool) -> bool {
+        d.rx_gain = enable
+        true
+    }
+    fn get_rx_boosted_gain_mode(d: Self) -> bool { d.rx_gain }
+    fn reset_stats(mut d: Self) { d.resets += 1u32 }
+}
+
+impl meshblood.core.RadioDriverStats for RmTestRadio {
+    fn get_last_rssi(d: Self) -> f32 { d.rssi }
+    fn get_last_snr(d: Self) -> f32 { d.snr }
+    fn get_packets_recv(d: Self) -> u32 { d.recv }
+    fn get_packets_sent(d: Self) -> u32 { d.sent }
+    fn get_packets_recv_errors(d: Self) -> u32 { d.errors }
+}
+
+@derive(Copy)
+priv struct RmTestAirtime {
+    pub per_byte: u32,
+}
+
+pub fn RmTestAirtime.new() -> RmTestAirtime {
+    RmTestAirtime { per_byte: 100u32 }
+}
+
+impl meshblood.core.AirtimeEstimator for RmTestAirtime {
+    fn get_est_airtime_for(s: Self, len: i64) -> u32 {
+        len.to_u32() * s.per_byte
+    }
+}
+
+@derive(Copy)
+priv struct RmTestRtc {
+    pub now: u32,
+}
+
+pub fn RmTestRtc.new(now: u32) -> RmTestRtc {
+    RmTestRtc { now: now }
+}
+
+impl meshblood.core.RtcClock for RmTestRtc {
+    fn get_current_time(mut c: Self) -> u32 { c.now }
+}
+
+impl meshblood.core.CliClock for RmTestRtc {
+    fn set_current_time(mut c: Self, epoch: u32) { c.now = epoch }
+}
+
+// Memory filesystem modelling the files the room server touches.
+priv struct RmTestFs {
+    pub json: Vec<u8>,
+    pub has_json: bool,
+    pub com_prefs: Vec<u8>,
+    pub has_com: bool,
+    pub regions: Vec<u8>,
+    pub has_regions: bool,
+    pub acl: Vec<u8>,
+    pub has_acl: bool,
+    pub identity: Vec<u8>,
+    pub has_identity: bool,
+    pub log: Vec<u8>,
+    pub has_log: bool,
+    pub formatted: u32,
+    pub removes: u32,
+}
+
+pub fn RmTestFs.new() -> RmTestFs {
+    RmTestFs {
+        json: [], has_json: false, com_prefs: [], has_com: false, regions: [], has_regions: false,
+        acl: [], has_acl: false, identity: [], has_identity: false, log: [], has_log: false,
+        formatted: 0u32, removes: 0u32,
+    }
+}
+
+priv fn rm_fs_copy(mut dest: [u8], src: [u8]) -> u64 {
+    let n: u64 = std.num.min(dest.len(), src.len())
+    let i: u64 = 0u64
+    while i < n {
+        dest[i] = src[i]
+        i += 1u64
+    }
+    n
+}
+
+priv fn rm_fs_set(mut dest: Vec<u8>, src: [u8]) {
+    dest.truncate(0u64)
+    let i: u64 = 0u64
+    while i < src.len() {
+        dest.push(src[i])
+        i += 1u64
+    }
+}
+
+impl meshblood.core.FileStore for RmTestFs {
+    fn mkdir(mut s: Self, path: str) -> bool {
+        let _ = s
+        let _ = path
+        true
+    }
+    fn exists(s: Self, path: str) -> bool {
+        if path == "/prefs.json" { return s.has_json }
+        if path == "/com_prefs" { return s.has_com }
+        if path == "/regions2" { return s.has_regions }
+        if path == "/s_contacts" { return s.has_acl }
+        if path == "/identity/_main.id" { return s.has_identity }
+        if path == "/packet_log" { return s.has_log }
+        false
+    }
+    fn read_file(mut s: Self, path: str, mut dest: [u8]) -> u64 {
+        if path == "/prefs.json" && s.has_json { return rm_fs_copy(mut dest, s.json.view_of()) }
+        if path == "/com_prefs" && s.has_com { return rm_fs_copy(mut dest, s.com_prefs.view_of()) }
+        if path == "/regions2" && s.has_regions { return rm_fs_copy(mut dest, s.regions.view_of()) }
+        if path == "/s_contacts" && s.has_acl { return rm_fs_copy(mut dest, s.acl.view_of()) }
+        if path == "/identity/_main.id" && s.has_identity { return rm_fs_copy(mut dest, s.identity.view_of()) }
+        if path == "/packet_log" && s.has_log { return rm_fs_copy(mut dest, s.log.view_of()) }
+        0u64
+    }
+    fn write_file(mut s: Self, path: str, data: [u8]) -> bool {
+        if path == "/prefs.json" {
+            rm_fs_set(mut s.json, data)
+            s.has_json = true
+            return true
+        }
+        if path == "/com_prefs" {
+            rm_fs_set(mut s.com_prefs, data)
+            s.has_com = true
+            return true
+        }
+        if path == "/regions2" {
+            rm_fs_set(mut s.regions, data)
+            s.has_regions = true
+            return true
+        }
+        if path == "/s_contacts" {
+            rm_fs_set(mut s.acl, data)
+            s.has_acl = s.acl.len() > 0u64
+            return true
+        }
+        if path == "/identity/_main.id" {
+            rm_fs_set(mut s.identity, data)
+            s.has_identity = true
+            return true
+        }
+        if path == "/packet_log" {
+            rm_fs_set(mut s.log, data)
+            s.has_log = true
+            return true
+        }
+        false
+    }
+}
+
+impl meshblood.core.RoomFileOps for RmTestFs {
+    fn remove_file(mut fs: Self, path: str) -> bool {
+        fs.removes += 1u32
+        if path == "/packet_log" { fs.has_log = false; fs.log.truncate(0u64) }
+        true
+    }
+    fn format_filesystem(mut fs: Self) -> bool {
+        fs.formatted += 1u32
+        fs.has_json = false
+        fs.has_com = false
+        fs.has_regions = false
+        fs.has_acl = false
+        fs.has_log = false
+        true
+    }
+}
+
+// ── rig (role + mesh + dispatcher as siblings) ───────────────────────────────
+
+priv fn rm_seed_of(b: u8) -> [u8; 32] {
+    let s: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        s[i] = b.wrapping_add(i.to_u8())
+        i += 1u64
+    }
+    s
+}
+
+priv fn rm_self_id() -> meshblood.core.LocalIdentity {
+    let id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(rm_seed_of(7u8))
+    id.pub_key[0u64] = 0x42u8
+    id
+}
+
+priv struct RmRig {
+    pub role: meshblood.core.RoomMesh<RmTestFs, RmTestBoard, RmTestSensors, RmTestRtc, MockRng, MockClock, MockManager, RmTestAirtime, RmTestRadio>,
+    pub mesh: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables>,
+    pub d: meshblood.core.Dispatcher,
+}
+
+priv fn rm_rig_with_options(move fs: RmTestFs, guest_password: str) -> RmRig {
+    let role = meshblood.core.RoomMesh.new_with_options(move rm_self_id(), move MockRng.new(1u32),
+        move MockClock.new(1000u64), move MockManager.new(), move RmTestAirtime.new(),
+        move RmTestRtc.new(1700000000u32), move RmTestBoard.new(), move RmTestSensors.new(),
+        move RmTestRadio.new(), move fs, meshblood.core.ROOM_MAX_UNSYNCED_POSTS, "/identity",
+        guest_password, "")
+    let mesh: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(meshblood.routing.SimpleMeshTables.new())
+    mesh.self_id = rm_self_id()
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    RmRig { role: role, mesh: mesh, d: d }
+}
+
+priv fn rm_rig_with_fs(move fs: RmTestFs) -> RmRig {
+    rm_rig_with_options(move fs, "")
+}
+
+priv fn rm_rig() -> RmRig {
+    rm_rig_with_fs(move RmTestFs.new())
+}
+
+priv fn rm_identity(first: u8) -> meshblood.core.Identity {
+    let pk: [u8; 32] = [0u8; 32]
+    pk[0u64] = first
+    let i: u64 = 1u64
+    while i < 32u64 {
+        pk[i] = i.to_u8()
+        i += 1u64
+    }
+    meshblood.core.Identity.from_bytes(pk)
+}
+
+priv fn rm_u32_bytes(v: u32) -> [u8; 4] {
+    let b: [u8; 4] = [0u8; 4]
+    b[0u64] = (v & 0xFFu32).to_u8()
+    b[1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    b[2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    b[3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+    b
+}
+
+priv fn rm_push_u32(mut out: Vec<u8>, v: u32) {
+    let b: [u8; 4] = rm_u32_bytes(v)
+    out.push(b[0u64])
+    out.push(b[1u64])
+    out.push(b[2u64])
+    out.push(b[3u64])
+}
+
+// Add one ACL entry and return its index.
+priv fn rm_add_client(mut rig: RmRig, pub_first: u8, perms: u8) -> i64 {
+    let pk: [u8; 32] = [0u8; 32]
+    pk[0u64] = pub_first
+    let i: u64 = 1u64
+    while i < 32u64 {
+        pk[i] = i.to_u8()
+        i += 1u64
+    }
+    let c: meshblood.core.ClientInfo = meshblood.core.ClientInfo.new()
+    c.id = meshblood.core.Identity.from_bytes(pk)
+    c.permissions = perms
+    c.out_path_len = meshblood.core.OUT_PATH_UNKNOWN
+    rig.role.acl.clients.push(c)
+    (rig.role.acl.clients.len() - 1u64).to_i64()
+}
+
+// A packet with the given route and payload type.
+priv fn rm_packet(route: u8, typ: u8, path_len: u16) -> meshblood.core.Packet {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.header = route | (typ << meshblood.core.PH_TYPE_SHIFT)
+    p.path_len = path_len
+    p
+}
+
+// ANON_REQ login payload: sender_timestamp, sender_sync_since, password+NUL.
+priv fn rm_login_data(ts: u32, sync_since: u32, pw: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    rm_push_u32(mut out, ts)
+    rm_push_u32(mut out, sync_since)
+    let i: u64 = 0u64
+    while i < pw.len() {
+        out.push(pw.byte(i))
+        i += 1u64
+    }
+    out.push(0u8)
+    out
+}
+
+// TXT payload: sender_timestamp, flags byte (type << 2 | attempt), text bytes.
+priv fn rm_txt_data(ts: u32, txt_type: u8, attempt: u8, text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    rm_push_u32(mut out, ts)
+    out.push((txt_type << 2u8) | (attempt & 3u8))
+    let i: u64 = 0u64
+    while i < text.len() {
+        out.push(text.byte(i))
+        i += 1u64
+    }
+    out
+}
+
+// ── tests ────────────────────────────────────────────────────────────────────
+
+test "room: constructor defaults and ver/role/board CLI" {
+    let rig: RmRig = rm_rig()
+    assert(meshblood.core.room_cstr(rig.role.prefs.node_name[0u64..32u64]) == "Test BBS")
+    assert(meshblood.core.room_cstr(rig.role.prefs.password[0u64..16u64]) == "password")
+    assert(meshblood.core.room_cstr(rig.role.prefs.guest_password[0u64..16u64]) == "")
+    assert(rig.role.prefs.advert_interval == 1u8)
+    assert(rig.role.prefs.flood_advert_interval == 47u8)
+    assert(rig.role.prefs.repeat.disable_fwd == 1u8)
+    assert(rig.role.prefs.repeat.flood_max == 64u8)
+    assert(rig.role.prefs.repeat.flood_max_unscoped == 64u8)
+    assert(rig.role.prefs.repeat.flood_max_advert == 8u8)
+    assert(rig.role.prefs.gps.values.advert_loc_policy == meshblood.core.ADVERT_LOC_PREFS)
+    let rf: meshblood.core.RadioPrefs = rig.role.prefs.custom.fallback.values
+    assert(rf.freq == 915.0f32 && rf.bw == 250.0f32 && rf.sf == 10u8 && rf.cr == 5u8)
+    assert(rf.tx_power_dbm == 20i8)
+    assert(rf.airtime_factor == 1.0f32 && rf.tx_delay_factor == 0.5f32)
+    assert(rf.direct_tx_delay_factor == 0.2f32)
+    assert(rf.rx_boosted_gain == 1u8 && rf.radio_fem_rxgain == 1u8 && rf.radio_fem_txgain == 0u8)
+    assert(rig.role.posts.len() == 32u64)
+    assert(rig.role.next_post_idx == 0u64 && rig.role.num_posted == 0u16)
+    let r1: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "ver")
+    assert(r1 == "v1.19.0 (Build: 3 Dec 2026)")
+    let r2: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "get role")
+    assert(r2 == "> room_server")
+    let r3: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "board")
+    assert(r3 == "Test room board")
+}
+
+test "room: self advert carries the room type, name and prefs coordinates" {
+    let rig: RmRig = rm_rig()
+    let pkt: Option<meshblood.core.Packet> = meshblood.core.RoomMesh.create_self_advert(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.mgr.alloc_count == 1u64)
+    match pkt {
+        .Some(p) => {
+            assert(p.payload_len.to_u64() > 100u64)
+            let app_len: u64 = p.payload_len.to_u64() - 100u64
+            let parser = meshblood.core.AdvertDataParser.new(p.payload[100u64..100u64 + app_len], app_len.to_u8())
+            assert(parser.is_valid())
+            assert(parser.get_type() == meshblood.core.ADV_TYPE_ROOM)
+            assert(parser.has_name())
+            let expected: [u8; 8] = [84u8, 101u8, 115u8, 116u8, 32u8, 66u8, 66u8, 83u8]   // "Test BBS"
+            assert(parser.name_len() == 8u64)
+            let i: u64 = 0u64
+            while i < 8u64 {
+                assert(parser.name_byte(i) == expected[i])
+                i += 1u64
+            }
+            assert(parser.get_lat() == 0.0f64 && parser.get_lon() == 0.0f64)
+        },
+        .None => { assert false }
+    }
+}
+
+test "room: anonymous login creates an admin client and queues a path return" {
+    let rig: RmRig = rm_rig()
+    let sender: meshblood.core.Identity = rm_identity(0x21u8)
+    let pkt: meshblood.core.Packet = rm_packet(meshblood.core.ROUTE_TYPE_FLOOD, meshblood.core.PAYLOAD_TYPE_ANON_REQ, 0u16)
+    let secret: [u8; 32] = [0u8; 32]
+    let si: u64 = 0u64
+    while si < 32u64 {
+        secret[si] = 0xAAu8
+        si += 1u64
+    }
+    let data: Vec<u8> = rm_login_data(100u32, 55u32, "password")
+    meshblood.core.RoomMesh.recv_anon_data(mut rig.role, mut pkt, secret, sender, data.view_of())
+
+    assert(rig.role.acl.clients.len() == 1u64)
+    let c: meshblood.core.ClientInfo = rig.role.acl.clients[0u64]
+    assert(c.is_admin())
+    assert(c.permissions == meshblood.core.PERM_ACL_ADMIN)
+    assert(c.last_timestamp == 100u32)
+    assert(c.extra.room.sync_since == 55u32)
+    assert(c.extra.room.pending_ack == 0u32 && c.extra.room.push_failures == 0u8)
+    assert(c.shared_secret[0u64] == 0xAAu8 && c.shared_secret[31u64] == 0xAAu8)
+    assert(c.out_path_len == meshblood.core.OUT_PATH_UNKNOWN)
+    assert(rig.role.dirty_contacts_expiry == 6000u32)   // 1000 + LAZY_CONTACTS_WRITE_DELAY
+    assert(rig.role.next_push == 3000u32)
+    assert(rig.role.pending_sends.len() == 1u64)
+    let s: meshblood.core.RoomSend = rig.role.pending_sends[0u64]
+    assert(s.kind == meshblood.core.RoomSendKind.PathReturn)
+    assert(s.dest.matches(sender))
+    assert(s.data.len() == 13u64)
+    let now_b: [u8; 4] = rm_u32_bytes(1700000000u32)
+    assert(s.data[0u64] == now_b[0u64] && s.data[3u64] == now_b[3u64])
+    assert(s.data[4u64] == 0u8 && s.data[5u64] == 0u8)
+    assert(s.data[6u64] == 1u8 && s.data[7u64] == 3u8 && s.data[12u64] == 1u8)
+    // MockRng starts at 1, so the 4-byte login blob is 1,2,3,4.
+    assert(s.data[8u64] == 1u8 && s.data[9u64] == 2u8 && s.data[10u64] == 3u8 && s.data[11u64] == 4u8)
+
+    // Same login timestamp is a replay: no new send and no new ACL entry.
+    let before: u64 = rig.role.pending_sends.len()
+    meshblood.core.RoomMesh.recv_anon_data(mut rig.role, mut pkt, secret, sender, data.view_of())
+    assert(rig.role.pending_sends.len() == before && rig.role.acl.clients.len() == 1u64)
+
+    // Wrong password from an unknown sender is ignored.
+    let other: meshblood.core.Identity = rm_identity(0x31u8)
+    let bad: Vec<u8> = rm_login_data(200u32, 0u32, "nope")
+    meshblood.core.RoomMesh.recv_anon_data(mut rig.role, mut pkt, secret, other, bad.view_of())
+    assert(rig.role.pending_sends.len() == before && rig.role.acl.clients.len() == 1u64)
+}
+
+test "room: login passwords map to admin, read-write and guest; blank needs ACL membership" {
+    let rig: RmRig = rm_rig_with_options(RmTestFs.new(), "guest")
+    let pkt: meshblood.core.Packet = rm_packet(meshblood.core.ROUTE_TYPE_FLOOD, meshblood.core.PAYLOAD_TYPE_ANON_REQ, 0u16)
+    let secret: [u8; 32] = [0u8; 32]
+
+    let s1: meshblood.core.Identity = rm_identity(0x21u8)
+    let d1: Vec<u8> = rm_login_data(100u32, 0u32, "guest")
+    meshblood.core.RoomMesh.recv_anon_data(mut rig.role, mut pkt, secret, s1, d1.view_of())
+    assert(rig.role.acl.clients.len() == 1u64)
+    assert(rig.role.acl.clients[0u64].permissions == meshblood.core.PERM_ACL_READ_WRITE)
+
+    // A wrong password is refused while allow_read_only is off.
+    let s2: meshblood.core.Identity = rm_identity(0x31u8)
+    let before: u64 = rig.role.pending_sends.len()
+    let d2: Vec<u8> = rm_login_data(100u32, 0u32, "bad")
+    meshblood.core.RoomMesh.recv_anon_data(mut rig.role, mut pkt, secret, s2, d2.view_of())
+    assert(rig.role.pending_sends.len() == before && rig.role.acl.clients.len() == 1u64)
+
+    // With allow_read_only set, the wrong password logs in as a guest.
+    rig.role.prefs.room.allow_read_only = 1u8
+    let s3: meshblood.core.Identity = rm_identity(0x41u8)
+    meshblood.core.RoomMesh.recv_anon_data(mut rig.role, mut pkt, secret, s3, d2.view_of())
+    assert(rig.role.acl.clients.len() == 2u64)
+    assert(rig.role.acl.clients[1u64].permissions == meshblood.core.PERM_ACL_GUEST)
+
+    // Blank password accepts a sender already in the ACL and keeps its role.
+    let lt_before: u32 = rig.role.acl.clients[0u64].last_timestamp
+    let d4: Vec<u8> = rm_login_data(200u32, 0u32, "")
+    meshblood.core.RoomMesh.recv_anon_data(mut rig.role, mut pkt, secret, s1, d4.view_of())
+    assert(rig.role.pending_sends.len() == before + 2u64)
+    assert(rig.role.acl.clients[0u64].permissions == meshblood.core.PERM_ACL_READ_WRITE)
+    // upstream skips the putClient block (replay check + timestamp update) for an ACL member
+    assert(rig.role.acl.clients[0u64].last_timestamp == lt_before)
+}
+
+test "room: post queue stores system and room.post posts with unique timestamps and wraps" {
+    let rig: RmRig = rm_rig()
+    meshblood.core.RoomMesh.add_system_post(mut rig.role, "hello")
+    assert(meshblood.core.room_cstr(rig.role.posts[0u64].text[0u64..152u64]) == "hello")
+    let me: meshblood.core.Identity = meshblood.core.Identity.from_bytes(rig.role.self_id.pub_key)
+    assert(rig.role.posts[0u64].author.matches(me))
+    assert(rig.role.posts[0u64].post_timestamp == 1700000000u32)
+    assert(rig.role.num_posted == 1u16)
+    assert(rig.role.next_post_idx == 1u64)
+    assert(rig.role.next_push == 3000u32)
+
+    meshblood.core.RoomMesh.add_system_post(mut rig.role, "world")
+    assert(meshblood.core.room_cstr(rig.role.posts[1u64].text[0u64..152u64]) == "world")
+    assert(rig.role.posts[1u64].post_timestamp == 1700000001u32)
+
+    // Wrap the cyclic queue.
+    rig.role.next_post_idx = 31u64
+    meshblood.core.RoomMesh.add_system_post(mut rig.role, "wrap")
+    assert(rig.role.next_post_idx == 0u64)
+    assert(meshblood.core.room_cstr(rig.role.posts[31u64].text[0u64..152u64]) == "wrap")
+    assert(meshblood.core.room_cstr(rig.role.posts[0u64].text[0u64..152u64]) == "hello")
+
+    // CLI room.post adds a system post; an empty message is refused.
+    let r1: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "room.post hi")
+    assert(r1 == "OK")
+    assert(meshblood.core.room_cstr(rig.role.posts[0u64].text[0u64..152u64]) == "hi")
+    assert(rig.role.num_posted == 4u16)
+    let r2: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "room.post")
+    assert(r2 == "ERR empty message")
+    let r3: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "set repeat on")
+    assert(r3 == "ERR - repeat now deprecated")
+}
+
+test "room: loop pushes a post, arms the ACK hash and flush counts the push" {
+    let rig: RmRig = rm_rig()
+    let idx: i64 = rm_add_client(mut rig, 0x21u8, meshblood.core.PERM_ACL_READ_WRITE)
+    assert(idx == 0i64)
+    rig.role.acl.clients[0u64].last_activity = 1u32
+    meshblood.core.RoomMesh.add_system_post(mut rig.role, "hello")
+    rig.role.rtc.now = 1700000020u32
+    rig.role.clock.now = 4000u64
+
+    meshblood.core.RoomMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.pending_sends.len() == 1u64)
+    let s: meshblood.core.RoomSend = rig.role.pending_sends[0u64]
+    assert(s.kind == meshblood.core.RoomSendKind.PushPost)
+    assert(s.route == meshblood.core.RoomRoute.ScopedFlood)
+    assert(s.delay_millis == 0u32)
+    assert(s.data.len() == 14u64)   // 4 timestamp + 1 flags + 4 pubkey + "hello"
+    let ts_b: [u8; 4] = rm_u32_bytes(1700000000u32)
+    assert(s.data[0u64] == ts_b[0u64] && s.data[3u64] == ts_b[3u64])
+    assert(s.data[4u64] == 9u8)                              // (SIGNED_PLAIN << 2) | attempt(1)
+    assert(s.data[5u64] == 0x42u8 && s.data[8u64] == rig.role.self_id.pub_key[3u64])
+    assert(s.data[9u64] == 104u8 && s.data[13u64] == 111u8)  // "hello"
+    let c: meshblood.core.ClientInfo = rig.role.acl.clients[0u64]
+    assert(c.extra.room.pending_ack != 0u32)
+    assert(c.extra.room.push_post_timestamp == 1700000000u32)
+    assert(rig.role.next_push == 5200u32)                     // 4000 + SYNC_PUSH_INTERVAL
+
+    meshblood.core.RoomMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.num_post_pushes == 1u16)
+    let c2: meshblood.core.ClientInfo = rig.role.acl.clients[0u64]
+    assert(c2.extra.room.ack_timeout == 16000u32)             // 4000 + PUSH_ACK_TIMEOUT_FLOOD
+    assert(rig.role.pending_sends.len() == 0u64)
+}
+
+test "room: process_ack clears pending ack; an expired ACK timeout increments failures" {
+    let rig: RmRig = rm_rig()
+    let _ = rm_add_client(mut rig, 0x21u8, meshblood.core.PERM_ACL_READ_WRITE)
+    let c: meshblood.core.ClientInfo = rig.role.acl.clients[0u64]
+    c.extra.room.pending_ack = 0x11223344u32
+    c.extra.room.push_post_timestamp = 777u32
+    c.extra.room.push_failures = 2u8
+    c.extra.room.sync_since = 5u32
+    rig.role.acl.clients[0u64] = c
+    let ab: [u8; 4] = rm_u32_bytes(0x11223344u32)
+    assert(meshblood.core.RoomMesh.process_ack(mut rig.role, ab))
+    let c2: meshblood.core.ClientInfo = rig.role.acl.clients[0u64]
+    assert(c2.extra.room.pending_ack == 0u32)
+    assert(c2.extra.room.push_failures == 0u8)
+    assert(c2.extra.room.sync_since == 777u32)
+
+    let rig2: RmRig = rm_rig()
+    let _ = rm_add_client(mut rig2, 0x21u8, meshblood.core.PERM_ACL_READ_WRITE)
+    let c3: meshblood.core.ClientInfo = rig2.role.acl.clients[0u64]
+    c3.extra.room.pending_ack = 9u32
+    c3.extra.room.ack_timeout = 1000u32
+    c3.extra.room.push_failures = 0u8
+    c3.last_activity = 1u32
+    rig2.role.acl.clients[0u64] = c3
+    rig2.role.clock.now = 2000u64
+    rig2.role.next_push = 0u32
+    meshblood.core.RoomMesh.r#loop(mut rig2.role, mut rig2.mesh, mut rig2.d)
+    let c4: meshblood.core.ClientInfo = rig2.role.acl.clients[0u64]
+    assert(c4.extra.room.pending_ack == 0u32)
+    assert(c4.extra.room.push_failures == 1u8)
+    assert(rig2.role.next_push == 2150u32)                    // no post: 2000 + 1200/8
+}
+
+test "room: direct keep-alive ACK appends the unsynced count" {
+    let rig: RmRig = rm_rig()
+    let _ = rm_add_client(mut rig, 0x21u8, meshblood.core.PERM_ACL_READ_WRITE)
+    let c: meshblood.core.ClientInfo = rig.role.acl.clients[0u64]
+    c.out_path_len = 1u8
+    c.out_path[0u64] = 0xABu8
+    rig.role.acl.clients[0u64] = c
+    rig.role.matching_peer_indexes[0u64] = 0i64
+    meshblood.core.RoomMesh.add_system_post(mut rig.role, "hi")
+
+    let data: Vec<u8> = []
+    rm_push_u32(mut data, 300u32)       // sender_timestamp
+    data.push(meshblood.core.REQ_TYPE_KEEP_ALIVE)
+    rm_push_u32(mut data, 1234u32)      // forced sync_since
+    let pkt: meshblood.core.Packet = rm_packet(meshblood.core.ROUTE_TYPE_DIRECT, meshblood.core.PAYLOAD_TYPE_REQ, 1u16)
+    let secret: [u8; 32] = [0u8; 32]
+    meshblood.core.RoomMesh.recv_peer_data(mut rig.role, mut pkt, meshblood.core.PAYLOAD_TYPE_REQ, 0i64,
+        secret, data.view_of())
+
+    assert(rig.role.pending_sends.len() == 1u64)
+    let s: meshblood.core.RoomSend = rig.role.pending_sends[0u64]
+    assert(s.kind == meshblood.core.RoomSendKind.Ack)
+    assert(s.route == meshblood.core.RoomRoute.Direct)
+    assert(s.delay_millis == 300u32)
+    assert(s.data.len() == 5u64)        // 4-byte ACK hash + unsynced counter
+    assert(s.data[4u64] == 1u8)
+    assert(s.path_len == 1u8 && s.path[0u64] == 0xABu8)
+    let c2: meshblood.core.ClientInfo = rig.role.acl.clients[0u64]
+    assert(c2.extra.room.sync_since == 1234u32)
+    assert(c2.extra.room.pending_ack == 0u32)
+    assert(c2.last_req_timestamp == 300u32)
+    assert(c2.last_activity == 1700000000u32)
+}
+
+test "room: REQ GET_STATUS returns the 52-byte ServerStats record" {
+    let rig: RmRig = rm_rig()
+    let idx: i64 = rm_add_client(mut rig, 0x11u8, meshblood.core.PERM_ACL_ADMIN)
+    rig.role.uptime_millis = 52u64 * 1000u64
+    rig.role.noise_floor = -80i64
+    rig.role.num_posted = 7u16
+    rig.role.num_post_pushes = 2u16
+    rig.role.radio_driver.recv = 10u32
+    rig.role.radio_driver.sent = 20u32
+    rig.role.radio_driver.rssi = -70.0f32
+    rig.role.radio_driver.snr = 6.0f32
+    let stats: meshblood.core.RoomDispatchStats = meshblood.core.RoomDispatchStats.new()
+    stats.err_flags = 0x0100u16
+    stats.total_air_ms = 7000u64
+    stats.n_sent_flood = 5u32
+    stats.n_sent_direct = 6u32
+    stats.n_recv_flood = 7u32
+    stats.n_recv_direct = 8u32
+    stats.n_direct_dups = 2u32
+    stats.n_flood_dups = 3u32
+    let payload: [u8; 1] = [1u8]
+    let out: Vec<u8> = meshblood.core.RoomMesh.handle_request(mut rig.role, idx, 0x44332211u32,
+        payload, stats)
+    assert(out.len() == 56u64)          // 4 tag + 52 ServerStats
+    assert(out[0u64] == 0x11u8 && out[3u64] == 0x44u8)
+    assert(out[4u64] == 0x68u8 && out[5u64] == 0x10u8)          // 4200 mV
+    assert(out[6u64] == 0u8 && out[7u64] == 0u8)                // queue len 0
+    assert(out[8u64] == 0xB0u8 && out[9u64] == 0xFFu8)          // noise floor -80
+    assert(out[10u64] == 0xBAu8 && out[11u64] == 0xFFu8)        // last RSSI -70
+    assert(out[12u64] == 10u8)                                  // packets recv
+    assert(out[16u64] == 20u8)                                  // packets sent
+    assert(out[20u64] == 7u8)                                   // air secs 7000ms/1000
+    assert(out[24u64] == 52u8)                                  // uptime secs
+    assert(out[28u64] == 5u8 && out[32u64] == 6u8 && out[36u64] == 7u8 && out[40u64] == 8u8)
+    assert(out[44u64] == 0x00u8 && out[45u64] == 0x01u8)        // err_events 0x0100
+    assert(out[46u64] == 24u8)                                  // last_snr 6*4
+    assert(out[48u64] == 2u8 && out[50u64] == 3u8)              // dups
+    assert(out[52u64] == 7u8 && out[54u64] == 2u8)              // posted / post pushes
+    let unknown: [u8; 1] = [0x7Fu8]
+    let none: Vec<u8> = meshblood.core.RoomMesh.handle_request(mut rig.role, idx, 1u32, unknown, stats)
+    assert(none.len() == 0u64)
+}
+
+test "room: telemetry reply and admin-only access list" {
+    let rig: RmRig = rm_rig()
+    let admin1: i64 = rm_add_client(mut rig, 0x11u8, meshblood.core.PERM_ACL_ADMIN)
+    let _ = rm_add_client(mut rig, 0x22u8, meshblood.core.PERM_ACL_ADMIN)
+    let guest: i64 = rm_add_client(mut rig, 0x33u8, meshblood.core.PERM_ACL_GUEST)
+    let _ = rm_add_client(mut rig, 0x44u8, meshblood.core.PERM_ACL_READ_WRITE)
+    let stats: meshblood.core.RoomDispatchStats = meshblood.core.RoomDispatchStats.new()
+
+    let req: [u8; 3] = [5u8, 0u8, 0u8]
+    let allowed: Vec<u8> = meshblood.core.RoomMesh.handle_request(mut rig.role, admin1, 7u32, req, stats)
+    assert(allowed.len() == 4u64 + 14u64)   // two admins * (6-byte prefix + permissions)
+    assert(allowed[4u64] == 0x11u8 && allowed[5u64] == 1u8 && allowed[9u64] == 5u8)
+    assert(allowed[10u64] == 3u8)
+    assert(allowed[11u64] == 0x22u8 && allowed[17u64] == 3u8)
+    let denied: Vec<u8> = meshblood.core.RoomMesh.handle_request(mut rig.role, guest, 7u32, req, stats)
+    assert(denied.len() == 0u64)
+
+    rig.role.board.batt_mv = 4200u16
+    rig.role.board.temp = 25.0f32
+    let payload: [u8; 2] = [3u8, 0xFFu8]   // ~0xFF => no sensor permission bits
+    let out: Vec<u8> = meshblood.core.RoomMesh.handle_request(mut rig.role, admin1, 1u32, payload, stats)
+    assert(out.len() == 12u64)             // 4 tag + 4 voltage + 4 temperature
+    assert(out[4u64] == 1u8 && out[5u64] == 116u8)
+    assert(out[6u64] == 0x01u8 && out[7u64] == 0xA3u8)   // 4200 mV -> 4.2f*100 truncates to 419
+    assert(out[8u64] == 1u8 && out[9u64] == 103u8)
+    assert(out[10u64] == 0x00u8 && out[11u64] == 0xFAu8)  // 25.0 C -> 250
+    // All sensor bits: an admin gets the sensor entry.
+    rig.role.sensors.emit_sensor = true
+    let all: [u8; 2] = [3u8, 0x00u8]
+    let with_sensor: Vec<u8> = meshblood.core.RoomMesh.handle_request(mut rig.role, admin1, 1u32, all, stats)
+    assert(with_sensor.len() == 16u64)
+    // upstream order: addVoltage, querySensors, addTemperature -> sensor at 8..11, MCU temp at 12..15
+    assert(with_sensor[8u64] == 2u8 && with_sensor[9u64] == 103u8)
+    assert(with_sensor[10u64] == 0u8 && with_sensor[11u64] == 250u8)
+    assert(with_sensor[12u64] == 1u8 && with_sensor[13u64] == 103u8 && with_sensor[15u64] == 0xFAu8)
+    // A guest always gets the base telemetry only.
+    rig.role.sensors.emit_sensor = true
+    let guest_out: Vec<u8> = meshblood.core.RoomMesh.handle_request(mut rig.role, guest, 1u32, all, stats)
+    assert(guest_out.len() == 12u64)
+}
+
+test "room: peer TXT posts, ACK retries and guest posts are ignored" {
+    let rig: RmRig = rm_rig()
+    let _ = rm_add_client(mut rig, 0x21u8, meshblood.core.PERM_ACL_READ_WRITE)
+    rig.role.matching_peer_indexes[0u64] = 0i64
+    let secret: [u8; 32] = [0u8; 32]
+    let pkt: meshblood.core.Packet = rm_packet(meshblood.core.ROUTE_TYPE_FLOOD, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0u16)
+    let data: Vec<u8> = rm_txt_data(500u32, meshblood.core.TXT_TYPE_PLAIN, 0u8, "hello")
+    meshblood.core.RoomMesh.recv_peer_data(mut rig.role, mut pkt, meshblood.core.PAYLOAD_TYPE_TXT_MSG,
+        0i64, secret, data.view_of())
+    assert(rig.role.num_posted == 1u16)
+    assert(meshblood.core.room_cstr(rig.role.posts[0u64].text[0u64..152u64]) == "hello")
+    let c0: meshblood.core.ClientInfo = rig.role.acl.clients[0u64]
+    assert(c0.last_timestamp == 500u32)
+    assert(rig.role.pending_sends.len() == 1u64)
+    let ack: meshblood.core.RoomSend = rig.role.pending_sends[0u64]
+    assert(ack.kind == meshblood.core.RoomSendKind.Ack)
+    assert(ack.route == meshblood.core.RoomRoute.FloodReply)
+    assert(ack.delay_millis == 200u32 && ack.data.len() == 4u64)
+
+    // A retry of the same timestamp is ACKed but not posted twice.
+    let before: u64 = rig.role.pending_sends.len()
+    meshblood.core.RoomMesh.recv_peer_data(mut rig.role, mut pkt, meshblood.core.PAYLOAD_TYPE_TXT_MSG,
+        0i64, secret, data.view_of())
+    assert(rig.role.num_posted == 1u16)
+    assert(rig.role.pending_sends.len() == before + 1u64)
+
+    // Guest role: no post and no ACK.
+    let _ = rm_add_client(mut rig, 0x31u8, meshblood.core.PERM_ACL_GUEST)
+    rig.role.matching_peer_indexes[0u64] = 1i64
+    let guest_data: Vec<u8> = rm_txt_data(600u32, meshblood.core.TXT_TYPE_PLAIN, 0u8, "nope")
+    let before2: u64 = rig.role.pending_sends.len()
+    meshblood.core.RoomMesh.recv_peer_data(mut rig.role, mut pkt, meshblood.core.PAYLOAD_TYPE_TXT_MSG,
+        0i64, secret, guest_data.view_of())
+    assert(rig.role.num_posted == 1u16)
+    assert(rig.role.pending_sends.len() == before2)
+    assert(rig.role.acl.clients[1u64].last_timestamp == 600u32)
+}
+
+test "room: admin CLI over the air replies and invalid UTF-8 sets ERR_EVENT_DIAG1" {
+    let rig: RmRig = rm_rig()
+    let _ = rm_add_client(mut rig, 0x21u8, meshblood.core.PERM_ACL_ADMIN)
+    rig.role.matching_peer_indexes[0u64] = 0i64
+    let secret: [u8; 32] = [0u8; 32]
+    let pkt: meshblood.core.Packet = rm_packet(meshblood.core.ROUTE_TYPE_FLOOD, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0u16)
+    let data: Vec<u8> = rm_txt_data(100u32, meshblood.core.TXT_TYPE_CLI_COMMAND, 0u8, "ver")
+    meshblood.core.RoomMesh.recv_peer_data(mut rig.role, mut pkt, meshblood.core.PAYLOAD_TYPE_TXT_MSG,
+        0i64, secret, data.view_of())
+    assert(rig.role.pending_sends.len() == 1u64)
+    let s: meshblood.core.RoomSend = rig.role.pending_sends[0u64]
+    assert(s.kind == meshblood.core.RoomSendKind.Datagram)
+    assert(s.typ == meshblood.core.PAYLOAD_TYPE_TXT_MSG)
+    assert(s.data[4u64] == 4u8)   // TXT_TYPE_CLI_DATA << 2
+    let reply: str = std.text.from_utf8_slice(s.data.view_of()[5u64..s.data.len()]) ?? ""
+    assert(reply == "v1.19.0 (Build: 3 Dec 2026)")
+
+    // Invalid UTF-8 text is dropped and reported in the next stats as DIAG1.
+    let _ = rm_add_client(mut rig, 0x31u8, meshblood.core.PERM_ACL_READ_WRITE)
+    rig.role.matching_peer_indexes[0u64] = 1i64
+    let bad: Vec<u8> = []
+    rm_push_u32(mut bad, 700u32)
+    bad.push(0u8)
+    bad.push(0xFFu8)
+    let before: u64 = rig.role.pending_sends.len()
+    meshblood.core.RoomMesh.recv_peer_data(mut rig.role, mut pkt, meshblood.core.PAYLOAD_TYPE_TXT_MSG,
+        0i64, secret, bad.view_of())
+    assert((rig.role.err_events & meshblood.core.ERR_EVENT_DIAG1) != 0u16)
+    assert(rig.role.num_posted == 0u16)
+    assert(rig.role.pending_sends.len() == before)
+}
+
+test "room: setperm adds an ACL entry, get acl prints it and the lazy save runs" {
+    let rig: RmRig = rm_rig()
+    let id: meshblood.core.Identity = rm_identity(0x44u8)
+    let pk: [u8; 32] = id.pub_key
+    let hex: str = meshblood.core.to_hex(pk)
+    let r1: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32,
+        "setperm ${hex} 3")
+    assert(r1 == "OK")
+    assert(rig.role.acl.clients.len() == 1u64)
+    assert(rig.role.acl.clients[0u64].permissions == meshblood.core.PERM_ACL_ADMIN)
+    assert(rig.role.acl.clients[0u64].id.pub_key[0u64] == 0x44u8)
+    assert(rig.role.dirty_contacts_expiry == 6000u32)
+
+    let r2: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "get acl")
+    assert(r2 == "")
+    assert(rig.role.serial_log.starts_with("ACL:\n03 "))
+    let bad: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "setperm abc")
+    assert(bad == "Err - bad params")
+    // upstream fromHex("zz") yields zero bytes; a 1-byte key cannot hold admin -> invalid params
+    let bad2: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "setperm zz 3")
+    assert(bad2 == "Err - invalid params")
+
+    rig.role.clock.now = 7000u64
+    rig.role.next_push = 0u32
+    meshblood.core.RoomMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.dirty_contacts_expiry == 0u32)
+    assert(rig.role.fs.has_acl)
+}
+
+test "room: region load rebuilds the map and region save writes regions2" {
+    let rig: RmRig = rm_rig()
+    let start: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "region load")
+    assert(start == "" && rig.role.region_load_active)
+    let l1: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, " A")
+    assert(l1 == "")
+    let l2: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, " B F")
+    assert(l2 == "")
+    assert(rig.role.region_map.regions.len() == 0u64)
+    let done: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "")
+    assert(done == "OK - loaded 2 regions")
+    assert(!rig.role.region_load_active)
+    assert(rig.role.region_map.regions.len() == 2u64)
+    assert(rig.role.region_map.regions[0u64].name_is("A"))
+    assert((rig.role.region_map.regions[0u64].flags & meshblood.core.REGION_DENY_FLOOD) != 0u8)
+    assert(rig.role.region_map.regions[1u64].name_is("B"))
+    assert(rig.role.region_map.regions[1u64].flags == 0u8)
+    let saved: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "region save")
+    assert(saved == "OK")
+    assert(rig.role.fs.has_regions)
+    assert(rig.role.prefs.discovery_mod_timestamp == 1700000000u32)
+}
+
+test "room: prefs and identity persist across begin" {
+    let rig: RmRig = rm_rig()
+    let r: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "set name RoomX")
+    assert(r == "OK")
+    assert(rig.role.fs.has_json)
+    assert(meshblood.core.room_cstr(rig.role.prefs.node_name[0u64..32u64]) == "RoomX")
+    // Wipe the in-memory name and reload from /prefs.json.
+    let i: u64 = 0u64
+    while i < 32u64 {
+        rig.role.prefs.node_name[i] = 0u8
+        i += 1u64
+    }
+    meshblood.core.RoomMesh.begin(mut rig.role)
+    assert(meshblood.core.room_cstr(rig.role.prefs.node_name[0u64..32u64]) == "RoomX")
+    assert(rig.role.radio_driver.params_calls == 1u32)
+    assert(rig.role.radio_driver.last_freq == 915.0f32)
+
+    let id2: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(rm_seed_of(9u8))
+    id2.pub_key[0u64] = 0x77u8
+    assert(meshblood.core.RoomMesh.save_identity(mut rig.role, id2))
+    assert(rig.role.fs.has_identity)
+    rig.role.self_id = rm_self_id()
+    assert(meshblood.core.RoomMesh.load_identity(mut rig.role))
+    assert(rig.role.self_id.pub_key[0u64] == 0x77u8)
+}
+
+test "room: forwarding policy, peer path storage and encoded ACK processing" {
+    let rig: RmRig = rm_rig()
+    let p: meshblood.core.Packet = rm_packet(meshblood.core.ROUTE_TYPE_FLOOD, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0u16)
+    assert(!meshblood.core.RoomMesh.allow_packet_forward(rig.role, p))   // default disable_fwd
+    rig.role.prefs.repeat.disable_fwd = 0u8
+    assert(meshblood.core.RoomMesh.allow_packet_forward(rig.role, p))
+    rig.role.prefs.repeat.flood_max = 4u8
+    let over: meshblood.core.Packet = rm_packet(meshblood.core.ROUTE_TYPE_FLOOD, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0u16)
+    meshblood.core.Packet.set_path_hash_size_and_count(mut over, 1u8, 4u8)
+    assert(!meshblood.core.RoomMesh.allow_packet_forward(rig.role, over))
+    rig.role.prefs.repeat.flood_max = 64u8
+    assert(meshblood.core.RoomMesh.allow_packet_forward(rig.role, over))
+
+    let _ = rm_add_client(mut rig, 0x21u8, meshblood.core.PERM_ACL_READ_WRITE)
+    let c: meshblood.core.ClientInfo = rig.role.acl.clients[0u64]
+    c.extra.room.pending_ack = 0xCAFEBABEu32
+    c.extra.room.push_post_timestamp = 888u32
+    c.extra.room.sync_since = 0u32
+    rig.role.acl.clients[0u64] = c
+    rig.role.matching_peer_indexes[0u64] = 0i64
+    let secret: [u8; 32] = [0u8; 32]
+    let path: [u8; 1] = [0xCDu8]
+    let extra: [u8; 4] = rm_u32_bytes(0xCAFEBABEu32)
+    let ppkt: meshblood.core.Packet = rm_packet(meshblood.core.ROUTE_TYPE_DIRECT, meshblood.core.PAYLOAD_TYPE_PATH, 1u16)
+    let ok: bool = meshblood.core.RoomMesh.recv_peer_path(mut rig.role, mut ppkt, 0i64, secret, path, 1u8,
+        meshblood.core.PAYLOAD_TYPE_ACK, extra)
+    assert(!ok)
+    let c2: meshblood.core.ClientInfo = rig.role.acl.clients[0u64]
+    assert(c2.out_path_len == 1u8 && c2.out_path[0u64] == 0xCDu8)
+    assert(c2.last_activity == 1700000000u32)
+    assert(c2.extra.room.pending_ack == 0u32)
+    assert(c2.extra.room.sync_since == 888u32)
+}

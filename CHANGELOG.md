@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.38 — 2027-01-01 (M4 slices 20+21: simple_room_server and kiss_modem roles)
+
+- `src/roles/room_mesh.blood`: `RoomMesh` (MeshHooks + HostServices + `RoomCli` CommonCliCallbacks
+  recorder), room post queue with unique timestamps/wrap/dedup, room.post and system posts, admin/
+  read-write/guest login by password with ACL membership and replay checks, push queue + ACK/timeout,
+  regions, adverts, stats (52-byte ServerStats), telemetry, persistence, loop.
+- `src/roles/kiss_modem.blood`: `KissModem` KISS TNC role — FEND/FESC framing, all standard KISS
+  commands (DATA, TXDELAY, PERSISTENCE, SLOTTIME, TXTAIL, FULLDUPLEX, SETHARDWARE, RETURN) and the
+  33 SetHardware subcommands, 255-byte RX parser, TX state machine with two-slot frame queue,
+  backpressure/TxBusy reporting, radio RX polling, identity persistence helpers.
+- Tests: `room_mesh_tests.blood` 16, `kiss_modem_tests.blood` 16; suite 416/416; lint 0.
+- Ledger honesty pass: companion/repeater/room `MyMesh.*` entries stay `inventoried` with destination,
+  tests and evidence filled and notes naming the deferred optional regions; `KissModem.*` host
+  verified.
+
 ## 0.0.37 — 2027-01-01 (M4 slices 18+19: companion_radio and simple_repeater roles)
 
 - `src/roles/companion_data_store.blood`: `CompanionDataStore`/`DataStoreHost` — contacts, channels,

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.3 — 2027-01-01 (M0.3 corrections after second Astra review)
+
+- `README.md`: Blood-ESP32 is described as the project to add the ESP32-S3 target, not one that
+  provides it; GitHub repository descriptions for both repos changed to prospective wording.
+- `THIRD_PARTY_NOTICES.md`: LGPL-2.1-or-later classification for the 20 upstream files that carry
+  LGPL text (`arch/esp32/AsyncElegantOTA/src/Hash.h` plus 19 variant files), the AsyncElegantOTA
+  LGPL exception, the 18 Seeed MIT files, and a translation obligation note.
+- `tools/check_ledger.py`: field-type checks, status-consistency rules (verified statuses need
+  evidence and last_verified_commit; blocked/not applicable need notes), `totals.by_subsystem`
+  check, `upstream_blob` required.
+- `tools/build_parity_manifest.py`: records `upstream_blob` per entry and resets verification when
+  a pinned file's content changes; persists `id_counters` high-water marks so deleted ids are never
+  recycled; the coverage snapshot is computed from the ledger statuses instead of hardcoded zeros.
+- Blood-ESP32 (`3ff731d`): Espressif toolchain probe status recorded in UPSTREAM.md and
+  Espressif licence links distinguished from reproduced notices.
+
 ## 0.0.2 — 2027-01-01 (M0.2 corrections after Astra review)
 
 - Corrected overclaims: `docs/platform-support.md` no longer says per-role applicability is recorded

@@ -113,9 +113,16 @@ def main() -> int:
     commit_subject = git(upstream, "log", "-1", "--format=%s")
 
     files = git(upstream, "ls-files").splitlines()
+    blob_by_path: dict[str, str] = {}
+    for line in git(upstream, "ls-files", "-s").splitlines():
+        meta, _, path = line.partition("\t")
+        parts = meta.split()
+        if len(parts) >= 2:
+            blob_by_path[path] = parts[1]
 
     # Preserve ids and populated requirement fields from an existing manifest: ids are stable
-    # across regeneration and new paths take fresh numbers after the highest id seen so far.
+    # across regeneration and new paths take fresh numbers after the highest id ever issued
+    # (id_counters keeps the high-water mark so ids of deleted paths are never recycled).
     previous: dict[str, dict] = {}
     if os.path.exists(args.out):
         with open(args.out, encoding="utf-8") as fh:
@@ -123,8 +130,13 @@ def main() -> int:
         for e in old.get("entries", []):
             if isinstance(e, dict) and e.get("upstream_path") and e.get("id"):
                 previous[e["upstream_path"]] = e
+    else:
+        old = {}
 
     counters: dict[str, int] = {}
+    for prefix, n in (old.get("id_counters") or {}).items():
+        if isinstance(n, int):
+            counters[prefix] = max(counters.get(prefix, 0), n)
     for e in previous.values():
         prefix, _, num = e["id"].rpartition("-")
         if prefix and num.isdigit():
@@ -136,6 +148,7 @@ def main() -> int:
         subsystem, area = classify(rel)
         prefix = PREFIX[subsystem]
         old_e = previous.get(rel)
+        new_blob = blob_by_path.get(rel)
         if old_e is not None:
             entry = dict(old_e)
             entry.update(
@@ -144,7 +157,21 @@ def main() -> int:
                 upstream_commit=commit,
                 kind=kind_for(rel),
                 lines=count_lines(os.path.join(upstream, rel)),
+                upstream_blob=new_blob,
             )
+            old_blob = old_e.get("upstream_blob")
+            if old_blob and new_blob and old_blob != new_blob:
+                entry.update(
+                    status="inventoried",
+                    reviewer=None,
+                    last_verified_commit=None,
+                    tests=[],
+                    evidence=[],
+                )
+                prev_notes = (old_e.get("notes") or "").strip()
+                note = (f"upstream blob changed {old_blob[:12]} -> {new_blob[:12]} "
+                        f"at pin {commit[:12]}; verification reset")
+                entry["notes"] = f"{prev_notes}; {note}" if prev_notes else note
         else:
             counters[prefix] = counters.get(prefix, 0) + 1
             entry = {
@@ -153,6 +180,7 @@ def main() -> int:
                 "area": area,
                 "upstream_path": rel,
                 "upstream_commit": commit,
+                "upstream_blob": new_blob,
                 "kind": kind_for(rel),
                 "lines": count_lines(os.path.join(upstream, rel)),
                 "status": "inventoried",
@@ -217,6 +245,7 @@ def main() -> int:
             "by_status": by_status,
             "by_subsystem": by_subsystem,
         },
+        "id_counters": counters,
         "entries": entries,
     }
 
@@ -257,8 +286,14 @@ def write_markdown(manifest: dict, path: str) -> None:
     lines.append("## Coverage snapshot\n")
     lines.append(f"- Entries: **{t['entries']}**")
     lines.append(f"- Upstream lines inventoried: **{t['lines']}**")
-    lines.append(f"- Translated and host-verified: **0** (0%)")
-    lines.append(f"- Hardware-verified: **0** (0%)")
+    bs = t.get("by_status", {})
+    host_ok = bs.get("host verified", 0)
+    hw_ok = bs.get("hardware verified", 0)
+    translated = host_ok + hw_ok
+    pct = (100.0 * translated / t["entries"]) if t["entries"] else 0.0
+    pct_hw = (100.0 * hw_ok / t["entries"]) if t["entries"] else 0.0
+    lines.append(f"- Host-verified or better: **{translated}** ({pct:.2f}% of entries)")
+    lines.append(f"- Hardware-verified: **{hw_ok}** ({pct_hw:.2f}% of entries)")
     lines.append("")
     lines.append("Coverage is counted from ledger entries, never from lines of code. "
                  "A line count is inventory size only and is not a parity percentage.\n")

@@ -13,8 +13,9 @@ production firmware and cannot substitute for real physical hardware evidence.
 
 | Gate | Scope | Revision(s) | Evidence inspected | Reviewer | Date (UTC) | Verdict | Blocking findings | Resolution |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| M0 review 2 | Source baseline, public repository, scope | MeshBlood `af78634`, Blood-ESP32 `bd188ff` | repos, docs, ledger, CI runs, upstream checkouts, branch protection, concept art file | `gpt-6.3-astra` | 2027-01-01 | **FAIL** — sign-off withheld | B1 public docs claimed capabilities and mappings that do not exist; B2 source-header third-party notices incomplete | addressed in the M0.2 revision (0.0.2 changelog entries); re-review requested |
-| M0 re-review | Source baseline (M0.2 revision) | pending | pending | — | — | requested | — | — |
+| M0 review 2 | Source baseline, public repository, scope | MeshBlood `af78634`, Blood-ESP32 `bd188ff` | repos, docs, ledger, CI runs, upstream checkouts, branch protection, concept art file | `gpt-6.3-astra` | 2027-01-01 | **FAIL** — sign-off withheld | B1 public docs claimed capabilities and mappings that do not exist; B2 source-header third-party notices incomplete | addressed in M0.2; re-reviewed |
+| M0 review 3 | Source baseline, public repository, scope | MeshBlood `36eff47`, Blood-ESP32 `cbeda559` | repos, docs, ledger, CI run, upstream checkouts, repo descriptions | `gpt-6.3-astra` | 2027-01-01 | **FAIL** — sign-off withheld | B1 residual overclaims (MeshBlood README line 49, GitHub About descriptions); B2 LGPL-2.1-or-later headers not classified (20 files) | addressed in M0.3; re-review requested |
+| M0 re-review | Source baseline (M0.3 revision) | pending | pending | — | — | requested | — | — |
 | M1 | Blood and hardware feasibility / Blood-ESP32 target | — | — | — | — | not yet requested | — | — |
 | M2 | Core semantics | — | — | — | — | not yet requested | — | — |
 | M3 | Identity, storage, interface contracts | — | — | — | — | not yet requested | — | — |
@@ -24,13 +25,13 @@ production firmware and cannot substitute for real physical hardware evidence.
 | M7 | Hardened public release | — | — | — | — | not yet requested | — | — |
 | M8 | Upstream maintenance installed and demonstrated | — | — | — | — | not yet requested | — | — |
 
-Non-blocking findings from the M0 review 2, tracked for completion before the affected work:
-ledger requirement fields still empty (M1: requirement decomposition and effective build-flag
-mapping before translating affected subsystems); ledger ids were positional and not durable across
-regeneration (fixed in M0.2: ids and populated fields are preserved); Blood-ESP32 workspace paths
-in `UPSTREAM.md` (fixed in M0.2); architecture wording on packet encryption and variant/env counts
-(fixed in M0.2); validator now checks the full field schema, duplicate paths and per-file line
-counts.
+Non-blocking findings carried across the M0 reviews, tracked for completion before the affected
+work: ledger requirement fields are still empty (requirement decomposition and effective
+build-flag mapping are gate work before translating affected subsystems). Fixed in M0.2:
+positional ledger ids, Blood-ESP32 workspace paths, architecture packet/variant wording. Fixed in
+M0.3: validator required-type and status-consistency checks, regeneration limits (verification
+reset when an upstream file's blob changes, persistent `id_counters`, computed coverage snapshot),
+and the Blood-ESP32 toolchain/licence wording (`3ff731d`).
 
 ## Required review inputs
 

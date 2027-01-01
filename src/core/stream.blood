@@ -1,0 +1,31 @@
+// MeshBlood Stream port: the slice of Arduino Stream/Print that MeshCore's
+// Identity, LocalIdentity and Utils::printHex call through.
+// Upstream: src/Identity.cpp (Stream&, readBytes/write/print/println) and
+// src/Utils.cpp (Utils::printHex) at 0ec908371c9e3e6c9244edff323990cfcf794a88.
+// Contract: docs/core-translation.md, "Slice 6 — Stream port: src/core/stream.blood".
+//
+// Upstream includes the whole Arduino Stream/Print hierarchy; only the five
+// operations those callers use are modelled here. A platform binding implements
+// this trait over USB serial, a file or a buffer; the unit tests use an
+// in-memory mock (tests/unit/stream_tests.blood).
+namespace meshblood.core;
+
+pub trait Stream {
+    /// Reads up to buf.len() bytes into the start of buf (upstream
+    /// Stream::readBytes). Returns the number of bytes actually read:
+    /// 0..=buf.len(); a short or empty read leaves the rest of buf untouched.
+    fn read_bytes(mut s: Self, mut buf: [u8]) -> u64;
+
+    /// Writes data to the stream (upstream Stream::write). Returns the number
+    /// of bytes actually written: 0..=data.len().
+    fn write_bytes(mut s: Self, data: [u8]) -> u64;
+
+    /// Writes one character byte (upstream Print::print(char)).
+    fn print_byte(mut s: Self, b: u8);
+
+    /// Writes every byte of t (upstream Print::print(const char*)).
+    fn print_str(mut s: Self, t: str);
+
+    /// Writes the end-of-line sequence, CR then LF (upstream Print::println()).
+    fn println(mut s: Self);
+}

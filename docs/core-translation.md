@@ -575,3 +575,61 @@ replays.
 `tests/unit/identity_golden_tests.blood` replays all 29. Evidence:
 `docs/evidence/m2-slice5-tests.log`. `blood check` and `lint` are clean on
 `src/core/ed25519_expanded.blood` and `src/core/identity.blood`.
+
+### Slice 6 — Stream port: `src/core/stream.blood`
+
+`NAMESPACE meshblood.core`
+
+Upstream `Identity`/`LocalIdentity` persist through Arduino `Stream&` (`readBytes`, `write`,
+`print`, `println`) and `Utils::printHex(Stream&, …)` drives `Stream::print(char)`. Blood models
+the little of `Stream`/`Print` those callers use as one trait; a platform binding implements it
+over USB serial, a file or a buffer, and tests use an in-memory mock:
+
+    pub trait Stream {
+        fn read_bytes(mut s: Self, mut buf: [u8]) -> u64;   // bytes actually read (0..=buf.len())
+        fn write_bytes(mut s: Self, data: [u8]) -> u64;     // bytes written (0..=data.len())
+        fn print_byte(mut s: Self, b: u8);                  // one character, Arduino print(char)
+        fn print_str(mut s: Self, t: str);
+        fn println(mut s: Self);                            // Arduino println(): CR LF
+    }
+
+Added functions (all generic over `S: Stream`, names carry the `_stream` suffix where the
+byte-array overload already exists):
+
+- `utils.blood`: `pub fn print_hex<S: Stream>(mut s: S, src: [u8])` — uppercase hex, two
+  `print_byte` calls per byte, no terminator (upstream `Utils::printHex`).
+- `identity.blood`:
+  - `pub fn Identity.read_from<S: Stream>(mut s: S) -> bool` — `read_bytes(32) == 32`.
+  - `pub fn Identity.write_to<S: Stream>(i: Identity, mut s: S) -> bool` — `write_bytes(32) == 32`.
+  - `pub fn Identity.print_to<S: Stream>(i: Identity, mut s: S)` — `print_hex` of the 32-byte key.
+  - `pub fn LocalIdentity.read_from_stream<S: Stream>(mut l: LocalIdentity, mut s: S) -> bool` —
+    `read_bytes(pub 32) == 32` then `read_bytes(prv 64) == 64`; on the first failure the second read
+    is not attempted and `l` keeps what was read (upstream `success && (...)` short-circuits).
+  - `pub fn LocalIdentity.write_to_stream<S: Stream>(l: LocalIdentity, mut s: S) -> bool` —
+    `write_bytes(pub 32) == 32` then `write_bytes(prv 64) == 64`.
+  - `pub fn LocalIdentity.print_to_stream<S: Stream>(l: LocalIdentity, mut s: S)` — upstream:
+    `"pub_key: "` + hex(pub) + `println()`, `"prv_key: "` + hex(prv) + `println()`.
+
+Tests (`tests/unit/stream_tests.blood`, `namespace meshblood.tests`): a `MockStream` holding a read
+buffer + position and a write buffer, implementing `Stream`; cover `print_hex` (`[0xAB,0x00,0xFF] ->
+"AB00FF"`), the Identity round trip (32 bytes), LocalIdentity round trip (96 bytes, pub then prv),
+`print_to_stream` exact text (`"pub_key: <64 hex>\r\nprv_key: <128 hex>\r\n"`), and a short read
+(`read_bytes` returning 10) making `read_from` false.
+
+#### Slice 6 amendment and result (2027-01-01)
+
+- Contract correction: `Identity.read_from` takes the identity to fill:
+  `pub fn Identity.read_from<S: Stream>(mut i: Identity, mut s: S) -> bool` (upstream mutates `this`).
+- Short reads/writes short-circuit exactly as upstream's `success && (...)`: a failed 32-byte
+  public-key read skips the private-key read, and a failed public-key write skips the private-key
+  write.
+- `LocalIdentity.print_to_stream` text is `"pub_key: <64 hex>\r\nprv_key: <128 hex>\r\n"` (Arduino
+  `println()` is CR LF).
+
+    BLOOD_STD_STORE=/tmp/stdstore-cb blood test tests/unit/stream_tests.blood   -> 7/7 pass
+    BLOOD_STD_STORE=/tmp/stdstore-cb blood test tests/unit/                   -> 154/154 pass
+
+Evidence: `docs/evidence/m2-slice6-tests.log`. `blood check` and `lint` clean on `stream.blood`,
+`utils.blood` and `identity.blood`. Ledger: `CORE-0003` (Identity.cpp) and `CORE-0004` (Identity.h)
+now host verified (the `RNG*` constructor maps to `LocalIdentity.from_seed` with the RNG supplied by
+the caller); `CORE-0010`/`CORE-0011` remain partial for `RNG::nextInt` only.

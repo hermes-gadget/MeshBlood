@@ -10,10 +10,8 @@
 // ed25519_key_exchange). Verification needs only the public key and uses
 // std.crypto.ed25519_verify_bytes.
 //
-// Not translated here: Identity::readFrom/writeTo/printTo(Stream&) and
-// LocalIdentity's Stream overloads (they wait for the Stream port slice,
-// src/core/stream.blood). The byte-array overloads below are the same
-// serialisation.
+// The byte-array overloads below are the same serialisation as the Stream
+// overloads at the end of this file (src/core/stream.blood, Slice 6).
 namespace meshblood.core;
 
 // Upstream Identity (Identity.h): a party whose Ed25519 signatures can be
@@ -266,4 +264,68 @@ pub fn LocalIdentity.read_from_bytes(mut l: LocalIdentity, src: [u8]) {
             j += 1u64
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Stream overloads (Identity.cpp: Identity::readFrom/writeTo/printTo(Stream&),
+// LocalIdentity::readFrom/writeTo/printTo(Stream&)). Contract: Slice 6.
+//
+// Contract note: the slice-6 signature list writes Identity.read_from<S>(mut s)
+// without an Identity parameter, which cannot hold the 32 bytes it reads. The
+// receiver `mut i: Identity` here is the direct analogue of upstream
+// Identity::readFrom(Stream&) mutating `this` and of
+// LocalIdentity.read_from_stream(mut l, mut s) below.
+// ---------------------------------------------------------------------------
+
+// Upstream Identity::readFrom(Stream& s): readBytes(pub_key, PUB_KEY_SIZE) ==
+// PUB_KEY_SIZE. The bytes actually read go straight into pub_key (upstream
+// reads into the field), so a short read returns false and leaves the partially
+// read key in place.
+pub fn Identity.read_from<S: Stream>(mut i: Identity, mut s: S) -> bool {
+    s.read_bytes(mut i.pub_key) == PUB_KEY_SIZE
+}
+
+// Upstream Identity::writeTo(Stream& s): write(pub_key, PUB_KEY_SIZE) ==
+// PUB_KEY_SIZE.
+pub fn Identity.write_to<S: Stream>(i: Identity, mut s: S) -> bool {
+    s.write_bytes(i.pub_key) == PUB_KEY_SIZE
+}
+
+// Upstream Identity::printTo(Stream& s): Utils::printHex(s, pub_key,
+// PUB_KEY_SIZE) - the bare 64 hex characters, no prefix and no newline.
+pub fn Identity.print_to<S: Stream>(i: Identity, mut s: S) {
+    print_hex(mut s, i.pub_key)
+}
+
+// Upstream LocalIdentity::readFrom(Stream& s):
+//   bool success = (s.readBytes(pub_key, PUB_KEY_SIZE) == PUB_KEY_SIZE);
+//   success = success && (s.readBytes(prv_key, PRV_KEY_SIZE) == PRV_KEY_SIZE);
+// The `&&` short-circuits, so a failed public-key read skips the private-key
+// read entirely; each key keeps whatever bytes its read returned.
+pub fn LocalIdentity.read_from_stream<S: Stream>(mut l: LocalIdentity, mut s: S) -> bool {
+    let ok: bool = s.read_bytes(mut l.pub_key) == PUB_KEY_SIZE
+    if !ok { return false }
+    s.read_bytes(mut l.prv_key) == PRV_KEY_SIZE
+}
+
+// Upstream LocalIdentity::writeTo(Stream& s): pub_key (32 bytes) then prv_key
+// (64 bytes), each write required to be complete. The `&&` short-circuits, so a
+// short public-key write returns false without attempting the private-key write.
+pub fn LocalIdentity.write_to_stream<S: Stream>(l: LocalIdentity, mut s: S) -> bool {
+    let ok: bool = s.write_bytes(l.pub_key) == PUB_KEY_SIZE
+    if !ok { return false }
+    s.write_bytes(l.prv_key) == PRV_KEY_SIZE
+}
+
+// Upstream LocalIdentity::printTo(Stream& s):
+//   s.print("pub_key: "); Utils::printHex(s, pub_key, PUB_KEY_SIZE); s.println();
+//   s.print("prv_key: "); Utils::printHex(s, prv_key, PRV_KEY_SIZE); s.println();
+// println() is CR LF, so the text is "pub_key: <64 hex>\r\nprv_key: <128 hex>\r\n".
+pub fn LocalIdentity.print_to_stream<S: Stream>(l: LocalIdentity, mut s: S) {
+    s.print_str("pub_key: ")
+    print_hex(mut s, l.pub_key)
+    s.println()
+    s.print_str("prv_key: ")
+    print_hex(mut s, l.prv_key)
+    s.println()
 }

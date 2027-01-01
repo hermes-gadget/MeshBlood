@@ -1,0 +1,11 @@
+# Slice 6 test record (controller run)
+# date: 2027-01-01T18:19:07Z
+# compiler: /tmp/blood-cb (Blood-ESP32 6cad219c3-derived, pinned in UPSTREAM.md)
+# ---
+# command: BLOOD_STD_STORE=/tmp/stdstore-cb blood test tests/unit/stream_tests.blood
+ok listed=0 picked=7 executed=0 passed=7 failed=0 skipped=0 refused=0 cached=7
+# ---
+# whole unit suite: BLOOD_STD_STORE=/tmp/stdstore-cb blood test tests/unit/
+ok listed=0 picked=154 executed=0 passed=154 failed=0 skipped=0 refused=0 cached=154
+# ---
+# blood check / lint on stream.blood, utils.blood, identity.blood: ok, 0 lint findings

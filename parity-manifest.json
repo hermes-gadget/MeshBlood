@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T18:11:45Z",
+  "generated_at": "2027-01-01T18:19:20Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T18:11:45Z"
+    "latest_observed_checked_at": "2027-01-01T18:19:20Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -133,8 +133,8 @@
     "entries": 988,
     "lines": 128411,
     "by_status": {
-      "inventoried": 983,
-      "host verified": 5
+      "inventoried": 981,
+      "host verified": 7
     },
     "by_subsystem": {
       "arch:esp32": {
@@ -2346,18 +2346,24 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 169,
-      "status": "inventoried",
-      "requirement": "Identity.cpp: Identity ctor/verify, LocalIdentity key generation/sign/calcSharedSecret/validatePrivateKey, byte-array writeTo/readFrom, Stream readFrom/writeTo/printTo.",
-      "behaviour": "All non-Stream behaviour preserved: Ed25519 verify via std.crypto on the public key; expanded-key derive/sign/key-exchange in src/core/ed25519_expanded.blood (upstream lib/ed25519 semantics: prv = clamped SHA-512(seed), scalar prv[0..32], prefix prv[32..64], key exchange = Montgomery ladder over u=(y+1)/(1-y) mod p); validate_private_key is upstream's exact test-client algorithm; write_to_bytes/read_from_bytes reproduce the upstream 64/96-byte layouts. Stream overloads and the RNG* constructor remain (Stream port slice). 29 upstream oracle vectors replayed.",
-      "destination": "src/core/identity.blood; src/core/ed25519_expanded.blood",
+      "status": "host verified",
+      "requirement": "Identity.cpp: Identity ctor/verify/Stream I/O, LocalIdentity key generation/sign/calcSharedSecret/validatePrivateKey, byte-array and Stream writeTo/readFrom/printTo.",
+      "behaviour": "Complete. Ed25519 verify via std.crypto on the public key; expanded-key derive/sign/key-exchange in src/core/ed25519_expanded.blood (upstream lib/ed25519 semantics); upstream validate_private_key test-client algorithm; 64/96-byte write_to_bytes/read_from_bytes; stream read_from/write_to/print_to over the Stream trait (short read/write short-circuits like upstream `&&`). RNG* ctor maps to LocalIdentity.from_seed with caller-supplied randomness. 29 upstream oracle vectors replayed.",
+      "destination": "src/core/identity.blood; src/core/ed25519_expanded.blood; src/core/stream.blood",
       "symbols": [
         "meshblood.core.Identity.verify",
+        "meshblood.core.Identity.read_from",
+        "meshblood.core.Identity.write_to",
+        "meshblood.core.Identity.print_to",
         "meshblood.core.LocalIdentity.from_seed",
         "meshblood.core.LocalIdentity.sign",
         "meshblood.core.LocalIdentity.calc_shared_secret",
         "meshblood.core.LocalIdentity.validate_private_key",
         "meshblood.core.LocalIdentity.write_to_bytes",
         "meshblood.core.LocalIdentity.read_from_bytes",
+        "meshblood.core.LocalIdentity.read_from_stream",
+        "meshblood.core.LocalIdentity.write_to_stream",
+        "meshblood.core.LocalIdentity.print_to_stream",
         "meshblood.core.ed25519_derive_public",
         "meshblood.core.ed25519_sign_expanded",
         "meshblood.core.ed25519_key_exchange"
@@ -2385,14 +2391,21 @@
         "meshblood.tests.identity: verify rejects a 63-byte signature",
         "meshblood.tests.identity: verify rejects a flipped signature byte",
         "meshblood.tests.identity: verify rejects a wrong message",
-        "meshblood.tests.identity: write_to_bytes fills 64 or 96 bytes depending on dest capacity"
+        "meshblood.tests.identity: write_to_bytes fills 64 or 96 bytes depending on dest capacity",
+        "meshblood.tests.stream: a short read fails read_from and read_from_stream without a second read",
+        "meshblood.tests.stream: a short write fails write_to and short-circuits write_to_stream",
+        "meshblood.tests.stream: identity print_to writes the bare hex key",
+        "meshblood.tests.stream: identity write_to and read_from round trip",
+        "meshblood.tests.stream: local identity print_to_stream writes exact labelled text",
+        "meshblood.tests.stream: local identity write_to_stream and read_from_stream round trip",
+        "meshblood.tests.stream: print_hex writes uppercase hex with no terminator"
       ],
       "evidence": [
-        "docs/evidence/m2-slice5-tests.log"
+        "docs/evidence/m2-slice6-tests.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "d2ef41ba9146516aaf9601745cc8ed522112f0c0",
-      "notes": "Partial at d2ef41b: identity crypto + byte serialisation host-tested (20 tests incl. 29 oracle vectors from tools/oracle/identity_oracle.cpp linking unmodified lib/ed25519). Stream readFrom/writeTo/printTo + RNG ctor wait for the Stream port slice.",
+      "last_verified_commit": "fe32b1e1aba943d6055be4386dcc9a6c1f9c1e02",
+      "notes": "Host-verified: 16 identity tests + 3 ed25519_expanded tests + 29-vector golden replay + 7 stream tests; full unit suite 154/154.",
       "upstream_blob": "045fe097b83724bce2827584110b67b3ffb90bda"
     },
     {
@@ -2403,13 +2416,14 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 98,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": "Identity.h interfaces: Identity (pub_key, copyHashTo, isHashMatch, verify, matches, Stream I/O) and LocalIdentity (prv_key, sign, calcSharedSecret, validatePrivateKey, Stream and byte-array I/O).",
-      "behaviour": "Identity and LocalIdentity structs translated; Stream I/O overloads pending (Stream port slice).",
-      "destination": "src/core/identity.blood; src/core/ed25519_expanded.blood",
+      "behaviour": "Complete: all Identity/LocalIdentity interfaces translated; Stream I/O through the Stream trait (src/core/stream.blood).",
+      "destination": "src/core/identity.blood; src/core/ed25519_expanded.blood; src/core/stream.blood",
       "symbols": [
         "meshblood.core.Identity",
-        "meshblood.core.LocalIdentity"
+        "meshblood.core.LocalIdentity",
+        "meshblood.core.Stream"
       ],
       "roles": [],
       "platforms": [],
@@ -2434,14 +2448,21 @@
         "meshblood.tests.identity: verify rejects a 63-byte signature",
         "meshblood.tests.identity: verify rejects a flipped signature byte",
         "meshblood.tests.identity: verify rejects a wrong message",
-        "meshblood.tests.identity: write_to_bytes fills 64 or 96 bytes depending on dest capacity"
+        "meshblood.tests.identity: write_to_bytes fills 64 or 96 bytes depending on dest capacity",
+        "meshblood.tests.stream: a short read fails read_from and read_from_stream without a second read",
+        "meshblood.tests.stream: a short write fails write_to and short-circuits write_to_stream",
+        "meshblood.tests.stream: identity print_to writes the bare hex key",
+        "meshblood.tests.stream: identity write_to and read_from round trip",
+        "meshblood.tests.stream: local identity print_to_stream writes exact labelled text",
+        "meshblood.tests.stream: local identity write_to_stream and read_from_stream round trip",
+        "meshblood.tests.stream: print_hex writes uppercase hex with no terminator"
       ],
       "evidence": [
-        "docs/evidence/m2-slice5-tests.log"
+        "docs/evidence/m2-slice6-tests.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "d2ef41ba9146516aaf9601745cc8ed522112f0c0",
-      "notes": "Partial at d2ef41b: interfaces translated except Stream overloads.",
+      "last_verified_commit": "fe32b1e1aba943d6055be4386dcc9a6c1f9c1e02",
+      "notes": "Host-verified at fe32b1e.",
       "upstream_blob": "008f7b5bf63293e2d1ef332cadbf9cc6ec51129e"
     },
     {
@@ -2686,7 +2707,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": "40453003f176ae7c5493ab1b1317e4a456c3c131",
-      "notes": "Partial at 4045300: hex/text (slice 1) + all crypto (slice 4) host-tested (19 + 11 tests, 22 KAT vectors from tools/oracle/crypto_kat.py); printHex (Stream sink) and RNG::nextInt (platform seam) remain.",
+      "notes": "Partial: hex/text (slice 1) + all crypto (slice 4) + printHex over the Stream trait (slice 6) host-tested; RNG::nextInt (platform random() seam) still to come.",
       "upstream_blob": "dc547bd2f05df9b11e503b99308d33baeb1c743d"
     },
     {
@@ -2730,7 +2751,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": "40453003f176ae7c5493ab1b1317e4a456c3c131",
-      "notes": "Partial at 4045300: crypto + text helpers done; RNG and printHex pending.",
+      "notes": "Partial: hex/text (slice 1) + all crypto (slice 4) + printHex over the Stream trait (slice 6) host-tested; RNG::nextInt (platform random() seam) still to come.",
       "upstream_blob": "0f1af39d8d97c977505f706614a2e975422b6ac8"
     },
     {

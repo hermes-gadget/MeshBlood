@@ -1,0 +1,106 @@
+// Golden replay of the 29 identity vectors from tools/oracle/identity_oracle.cpp
+// (unmodified upstream lib/ed25519 linked into the oracle).
+namespace meshblood.tests;
+
+priv fn ig_field(line: str, name: str) -> str {
+    let parts = line.split(" ")
+    let i: u64 = 0u64
+    while i < parts.len() {
+        let kv = parts[i].split("=")
+        if kv.len() == 2u64 && kv[0] == name {
+            return kv[1].clone()
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn ig_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn ig_hex_eq(got: [u8], want_hex: str) -> bool {
+    let want: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < want_hex.len() {
+        let c: u8 = want_hex.byte(i)
+        let v: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10u8 } else { 0u8 }
+        want.push(v)
+        i += 1u64
+    }
+    // want holds nibbles: compare with got bytes
+    let n: u64 = want.len() / 2u64
+    if n != got.len() { return false }
+    let j: u64 = 0u64
+    while j < n {
+        let hi: u8 = want[j * 2u64]
+        let lo: u8 = want[j * 2u64 + 1u64]
+        if got[j] != ((hi << 4u8) | lo) { return false }
+        j += 1u64
+    }
+    true
+}
+
+test "identity golden: replay 29 oracle vectors" {
+    let n: u64 = meshblood.golden.IDENTITY_VECTORS.len()
+    assert n == 29u64
+    let i: u64 = 0u64
+    while i < n {
+        let line: str = meshblood.golden.IDENTITY_VECTORS[i]
+        let kind: str = line.split(" ")[0].clone()
+        if kind == "KEY" {
+            let seed_h: str = ig_field(line, "seed")
+            let pub_h: str = ig_field(line, "pub")
+            let prv_h: str = ig_field(line, "prv")
+            let seed: [u8; 32] = [0u8; 32]
+            assert meshblood.core.from_hex(mut seed, seed_h)
+            let l = meshblood.core.LocalIdentity.from_seed(seed)
+            assert ig_hex_eq(l.prv_key, prv_h)
+            assert ig_hex_eq(l.pub_key, pub_h)
+        } else if kind == "PUB" {
+            let prv: [u8; 64] = [0u8; 64]
+            assert meshblood.core.from_hex(mut prv, ig_field(line, "prv"))
+            let pub32 = meshblood.core.ed25519_derive_public(prv)
+            assert ig_hex_eq(pub32, ig_field(line, "pub"))
+        } else if kind == "SIGN" {
+            let prv: [u8; 64] = [0u8; 64]
+            let pub: [u8; 32] = [0u8; 32]
+            assert meshblood.core.from_hex(mut prv, ig_field(line, "prv"))
+            assert meshblood.core.from_hex(mut pub, ig_field(line, "pub"))
+            let msg_h: str = ig_field(line, "msg")
+            let msg: Vec<u8> = []
+            let k: u64 = 0u64
+            while k < msg_h.len() {
+                let c: u8 = msg_h.byte(k)
+                let v: u8 = if c >= '0' && c <= '9' { c - '0' } else { c - 'a' + 10u8 }
+                msg.push(v)
+                k += 1u64
+            }
+            let mlen: u64 = msg.len() / 2u64
+            let m: Vec<u8> = []
+            let t: u64 = 0u64
+            while t < mlen {
+                m.push((msg[t * 2u64] << 4u8) | msg[t * 2u64 + 1u64])
+                t += 1u64
+            }
+            let sig = meshblood.core.ed25519_sign_expanded(prv, pub, m)
+            assert ig_hex_eq(sig, ig_field(line, "sig"))
+        } else if kind == "EXCH" {
+            let prv: [u8; 64] = [0u8; 64]
+            let peer: [u8; 32] = [0u8; 32]
+            assert meshblood.core.from_hex(mut prv, ig_field(line, "prv"))
+            assert meshblood.core.from_hex(mut peer, ig_field(line, "peer"))
+            let shared = meshblood.core.ed25519_key_exchange(prv, peer)
+            assert ig_hex_eq(shared, ig_field(line, "shared"))
+        } else {
+            assert false
+        }
+        i += 1u64
+    }
+}

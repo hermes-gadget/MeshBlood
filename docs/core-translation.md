@@ -483,3 +483,95 @@ synthetic secrets and message lengths 0, 1, 15, 16, 17, 31, 32 and 64.
 rejections); `tests/unit/utils_crypto_golden_tests.blood` replays all 22 against the Blood code.
 Evidence: `docs/evidence/m2-slice4-tests.log`. `blood check` and `lint` are clean on
 `src/core/aes128.blood` and `src/core/utils.blood`.
+
+### Slice 5 — `src/core/ed25519_expanded.blood` and `src/core/identity.blood` (`Identity.h`, `Identity.cpp`)
+
+`NAMESPACE meshblood.core`
+
+Why a second Ed25519 module: upstream stores the **expanded** private key — `lib/ed25519/keypair.c`
+computes `prv_key = SHA-512(seed)` (first 32 bytes clamped: `e[0]&=248; e[31]&=63; e[31]|=64`) and
+keeps those 64 bytes; `sign.c` uses `prv[0..32]` as the scalar and `prv[32..64]` as the nonce
+prefix, `ed25519_derive_pub` is `ge_scalarmult_base(prv[0..32])` and `ed25519_key_exchange` is the
+Montgomery ladder with scalar `prv[0..32]` on the Montgomery form of the peer's Ed25519 key
+(`u = (y + 1) / (1 - y) mod p`). `std.crypto.ed25519` only accepts a 32-byte *seed*, so signatures
+and public-key derivation over an imported 64-byte expanded key need this module. Verification
+(public key only) uses `std.crypto.ed25519_verify_bytes`. Key exchange uses
+`std.crypto.x25519(scalar, u)`; the Montgomery conversion and all field/scalar arithmetic use
+`std.bigint.BigInt` (`add/sub/mul`, `shl/shr`, `div_rem`, `bit_and/or/xor`, `from_u64`, `parse`,
+`to_str_radix`) — correctness first; a limb-specialised field is a later performance item
+(`MAX_LIMBS` is large, so BigInt has room for the 512-bit hashes).
+
+`src/core/ed25519_expanded.blood`:
+
+    pub fn ed25519_derive_public(prv: [u8; 64]) -> [u8; 32]
+    pub fn ed25519_sign_expanded(prv: [u8; 64], pub_key: [u8; 32], message: [u8]) -> [u8; 64]
+    pub fn ed25519_key_exchange(prv: [u8; 64], other_pub_key: [u8; 32]) -> [u8; 32]
+
+- `ed25519_derive_public`: Edwards base-point scalar multiplication by `prv[0..32]` (little-endian,
+  already clamped), compressed as `y` little-endian with the low bit of `x` in the top bit (RFC
+  8032 section 5.1.2).
+- `ed25519_sign_expanded`: `r = SHA-512(prv[32..64] || message) mod L`, `R = r·B` compressed,
+  `h = SHA-512(R || pub_key || message) mod L`, `S = (r + h·a) mod L` with `a = prv[0..32]` as an
+  integer; signature is `R || S` (both 32 bytes little-endian). `L = 2^252 + 27742317777372353535851937790883648493`.
+- `ed25519_key_exchange`: `u = (y + 1) * inv(1 - y) mod p` from `other_pub_key` (top bit of the last
+  byte ignored, as `fe_frombytes`), `p = 2^255 - 19`, then the X25519 ladder with scalar
+  `prv[0..32]` (clamp again: `e[0]&=248; e[31]&=63; e[31]|=64`, idempotent) and `u`, base point 9;
+  output 32 bytes little-endian. `std.crypto.x25519` is the ladder; verify the library clamps or
+  pre-clamp consistently.
+
+`src/core/identity.blood`:
+
+    pub struct Identity { pub pub_key: [u8; 32] }
+    pub fn Identity.new() -> Identity                       // zeroed (upstream default ctor)
+    pub fn Identity.from_hex(pub_hex: str) -> Identity      // Utils.from_hex over 64 hex chars
+    pub fn Identity.copy_hash_to(i: Identity, mut dest: [u8]) -> u64   // dest.len() bytes of pub_key (upstream copies len)
+    pub fn Identity.is_hash_match(i: Identity, hash: [u8]) -> bool     // first hash.len() bytes equal pub_key prefix
+    pub fn Identity.verify(i: Identity, sig: [u8], message: [u8]) -> bool  // false unless sig.len() == 64; std.crypto.ed25519_verify_bytes
+    pub fn Identity.matches(i: Identity, other: Identity) -> bool
+    pub fn Identity.matches_pub_key(i: Identity, other_pubkey: [u8; 32]) -> bool
+
+    pub struct LocalIdentity { pub pub_key: [u8; 32], pub prv_key: [u8; 64] }
+    pub fn LocalIdentity.new() -> LocalIdentity             // zeroed (upstream default ctor)
+    pub fn LocalIdentity.from_seed(seed: [u8; 32]) -> LocalIdentity   // prv = clamped SHA-512(seed); pub = derive (upstream `LocalIdentity(RNG*)` with the RNG seam external)
+    pub fn LocalIdentity.from_hex(prv_hex: str, pub_hex: str) -> LocalIdentity
+    pub fn LocalIdentity.sign(l: LocalIdentity, message: [u8]) -> [u8; 64]
+    pub fn LocalIdentity.calc_shared_secret(l: LocalIdentity, other_pub_key: [u8; 32]) -> [u8; 32]
+    pub fn LocalIdentity.validate_private_key(prv: [u8; 64]) -> bool
+    pub fn LocalIdentity.write_to_bytes(l: LocalIdentity, mut dest: [u8]) -> u64   // upstream writeTo(uint8_t* dest, size_t max_len): 64 bytes (prv) if 64 <= max_len < 96; prv||pub (96) if max_len >= 96; 0 when max_len < 64
+    pub fn LocalIdentity.read_from_bytes(mut l: LocalIdentity, src: [u8])        // upstream readFrom(const uint8_t*, len): 96 bytes -> prv||pub; 64 bytes -> prv, pub re-derived; other lengths unchanged
+
+`validate_private_key` is upstream's exact check: derive `pub` from `prv`, reject `pub[0] == 0x00`
+or `0xFF`; compute `ss1 = key_exchange(prv, test_client_pub)`, `ss2 = key_exchange(test_client_prv,
+pub)` with the two hard-coded test-client keys from `Identity.cpp`; return true iff the two secrets
+are equal and not all zero. `Identity.readFrom(Stream&)`/`writeTo(Stream&)`/`printTo(Stream&)` and
+`LocalIdentity`'s Stream overloads wait for the Stream port slice (`src/core/stream.blood`); the
+byte-array overloads above are the same serialisation.
+
+Cross-check: `tools/oracle/identity_oracle.cpp` compiles upstream `lib/ed25519/*.c` and prints
+`KEY`/`PUB`/`SIGN`/`EXCH` vectors (`prv` = SHA-512(seed) clamped) that the Blood golden test
+replays.
+
+#### Slice 5 notes and result (2027-01-01)
+
+- `copy_hash_to` and `is_hash_match` cap at 32 bytes: a longer destination gets the 32-byte key and
+  returns 32; a longer hash compares its first 32 bytes (upstream would read past `pub_key`).
+- `Identity.from_hex` with a wrong-length string leaves the zeroed key (upstream leaves the field
+  uninitialised); `Utils.from_hex`'s invalid-character quirk is preserved.
+- `Identity` is `@derive(Copy)` (32 bytes); `LocalIdentity` is not (96 bytes, moved by value).
+- `validate_private_key` is upstream's algorithm verbatim with the two test-client key tables; an
+  all-zero `prv` derives the identity point (`pub[0] == 0x01`, so the 00/FF check does not fire) and
+  the exchange check rejects it — asserted in the tests.
+- Stream overloads (`readFrom(Stream&)`, `writeTo(Stream&)`, `printTo(Stream&)`, the `RNG*`
+  constructor) are not translated yet; they wait for the Stream port slice (`src/core/stream.blood`).
+  `LocalIdentity.from_seed` is the RNG-constructor equivalent with the randomness supplied by the
+  caller.
+
+    BLOOD_STD_STORE=/tmp/stdstore-cb blood test tests/unit/ed25519_expanded_tests.blood \
+      tests/unit/identity_tests.blood tests/unit/identity_golden_tests.blood
+    ok listed=0 picked=20 executed=10 passed=20 failed=0 skipped=0 refused=0 cached=10
+
+`tests/golden/identity_vectors.blood` holds the 29 lines from
+`tools/oracle/identity_oracle.cpp` (4 KEY, 4 PUB, 16 SIGN over four messages, 5 EXCH pairs) and
+`tests/unit/identity_golden_tests.blood` replays all 29. Evidence:
+`docs/evidence/m2-slice5-tests.log`. `blood check` and `lint` are clean on
+`src/core/ed25519_expanded.blood` and `src/core/identity.blood`.

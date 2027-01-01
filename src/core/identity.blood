@@ -1,0 +1,269 @@
+// MeshBlood translation of upstream MeshCore src/Identity.h + src/Identity.cpp.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/core-translation.md, "Slice 5 — src/core/ed25519_expanded.blood
+// and src/core/identity.blood".
+//
+// The 64-byte "private key" upstream stores is the Ed25519 *expanded* key
+// (clamped SHA-512 of the 32-byte seed), not a seed. Derivation, signing and the
+// ECDH exchange over that expanded key live in src/core/ed25519_expanded.blood
+// (same namespace: ed25519_derive_public, ed25519_sign_expanded,
+// ed25519_key_exchange). Verification needs only the public key and uses
+// std.crypto.ed25519_verify_bytes.
+//
+// Not translated here: Identity::readFrom/writeTo/printTo(Stream&) and
+// LocalIdentity's Stream overloads (they wait for the Stream port slice,
+// src/core/stream.blood). The byte-array overloads below are the same
+// serialisation.
+namespace meshblood.core;
+
+// Upstream Identity (Identity.h): a party whose Ed25519 signatures can be
+// VERIFIED. `pub_key` is the 32-byte Ed25519 public key.
+@derive(Copy)
+pub struct Identity {
+    pub pub_key: [u8; 32],
+}
+
+// Upstream LocalIdentity : Identity (Identity.h): the key pair generated on THIS
+// device: the 32-byte public key plus the 64-byte expanded private key.
+pub struct LocalIdentity {
+    pub pub_key: [u8; 32],
+    pub prv_key: [u8; 64],
+}
+
+// Byte-wise equality, the replacement for upstream's memcmp(..) == 0. Blood does
+// not guarantee `==` on array values, so this explicit loop is used for every
+// key/secret comparison. Lengths must agree (the callers below always compare
+// fixed 32/64-byte keys or equal-length slices).
+priv fn identity_eq_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let n: u64 = a.len()
+    let i: u64 = 0u64
+    while i < n {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+// Upstream Identity::Identity(): zero-fills pub_key.
+pub fn Identity.new() -> Identity {
+    Identity { pub_key: [0u8; 32] }
+}
+
+// Upstream Identity::Identity(const char* pub_hex): Utils::fromHex(pub_key,
+// PUB_KEY_SIZE, pub_hex). The bool result is ignored upstream; a hex string of
+// the wrong length leaves the 32 zero bytes here (upstream would leave the
+// field uninitialised), any other character maps to nibble 0 via from_hex's
+// hexVal quirk.
+pub fn Identity.from_hex(pub_hex: str) -> Identity {
+    let key: [u8; 32] = [0u8; 32]
+    let _ = meshblood.core.from_hex(mut key, pub_hex)
+    Identity { pub_key: key }
+}
+
+// Upstream Identity::copyHashTo(uint8_t* dest[, uint8_t len]): the path hash is
+// just a prefix of pub_key, so this copies the first dest.len() bytes of
+// pub_key and returns the number of bytes copied. Upstream has a fixed
+// PATH_HASH_SIZE (1) overload and a `len` overload; the destination slice length
+// plays the role of both.
+//
+// Added bound (upstream trusts its caller): pub_key only has 32 bytes, so a
+// destination longer than 32 bytes receives the whole key and 32 is returned
+// (upstream would read past pub_key).
+pub fn Identity.copy_hash_to(i: Identity, mut dest: [u8]) -> u64 {
+    let n: u64 = if dest.len() > PUB_KEY_SIZE { PUB_KEY_SIZE } else { dest.len() }
+    let k: u64 = 0u64
+    while k < n {
+        dest[k] = i.pub_key[k]
+        k += 1u64
+    }
+    n
+}
+
+// Upstream Identity::isHashMatch(const uint8_t* hash[, uint8_t len]): true when
+// the first hash.len() bytes equal the pub_key prefix (upstream memcmp == 0).
+// An empty hash matches (memcmp of 0 bytes is 0), as upstream.
+//
+// Added bound: a hash longer than the 32-byte key is compared over its first 32
+// bytes only (upstream would read past pub_key).
+pub fn Identity.is_hash_match(i: Identity, hash: [u8]) -> bool {
+    let n: u64 = if hash.len() > PUB_KEY_SIZE { PUB_KEY_SIZE } else { hash.len() }
+    let k: u64 = 0u64
+    while k < n {
+        if hash[k] != i.pub_key[k] { return false }
+        k += 1u64
+    }
+    true
+}
+
+// Upstream Identity::verify: Ed25519 verification of `message` under pub_key.
+// `sig` must be a 64-byte signature (upstream requires a SIGNATURE_SIZE
+// buffer); any other length returns false without calling the verifier.
+pub fn Identity.verify(i: Identity, sig: [u8], message: [u8]) -> bool {
+    if sig.len() != SIGNATURE_SIZE { return false }
+    std.crypto.ed25519_verify_bytes(i.pub_key, message, sig) == std.crypto.SignatureCheck.Valid
+}
+
+// Upstream Identity::matches(const Identity& other): all 32 public-key bytes
+// equal.
+pub fn Identity.matches(i: Identity, other: Identity) -> bool {
+    identity_eq_bytes(i.pub_key, other.pub_key)
+}
+
+// Upstream Identity::matches(const uint8_t* other_pubkey): all 32 bytes equal.
+pub fn Identity.matches_pub_key(i: Identity, other_pubkey: [u8; 32]) -> bool {
+    identity_eq_bytes(i.pub_key, other_pubkey)
+}
+
+// Upstream LocalIdentity::LocalIdentity(): the base Identity() zeroes pub_key
+// and this constructor zeroes prv_key, so both keys start zeroed.
+pub fn LocalIdentity.new() -> LocalIdentity {
+    LocalIdentity { pub_key: [0u8; 32], prv_key: [0u8; 64] }
+}
+
+// Upstream LocalIdentity(RNG*): draws SEED_SIZE (32) random bytes and calls
+// ed25519_create_keypair(pub_key, prv_key, seed), i.e.
+//   prv_key = SHA-512(seed), with e[0] &= 248; e[31] &= 63; e[31] |= 64
+//   pub_key = ge_scalarmult_base(prv_key[0..32])
+// The RNG is the platform seam (M5), so this takes the 32-byte seed directly.
+pub fn LocalIdentity.from_seed(seed: [u8; 32]) -> LocalIdentity {
+    let prv: [u8; 64] = std.crypto.sha512(seed)
+    prv[0u64] = prv[0u64] & 248u8
+    prv[31u64] = (prv[31u64] & 63u8) | 64u8
+    let pub_key: [u8; 32] = ed25519_derive_public(prv)
+    LocalIdentity { pub_key: pub_key, prv_key: prv }
+}
+
+// Upstream LocalIdentity(const char* prv_hex, const char* pub_hex): Identity()
+// parses the 32-byte public key and the body parses the 64-byte private key,
+// both with Utils::fromHex (results ignored; malformed lengths leave the zeroed
+// key here).
+pub fn LocalIdentity.from_hex(prv_hex: str, pub_hex: str) -> LocalIdentity {
+    let prv: [u8; 64] = [0u8; 64]
+    let pub_key: [u8; 32] = [0u8; 32]
+    let _ = meshblood.core.from_hex(mut prv, prv_hex)
+    let _ = meshblood.core.from_hex(mut pub_key, pub_hex)
+    LocalIdentity { pub_key: pub_key, prv_key: prv }
+}
+
+// Upstream LocalIdentity::sign: ed25519_sign(sig, message, msg_len, pub_key,
+// prv_key) over the expanded private key, returning the 64-byte signature.
+pub fn LocalIdentity.sign(l: LocalIdentity, message: [u8]) -> [u8; 64] {
+    ed25519_sign_expanded(l.prv_key, l.pub_key, message)
+}
+
+// Upstream LocalIdentity::calcSharedSecret(secret, other_pub_key):
+// ed25519_key_exchange(secret, other_pub_key, prv_key) - the ECDH exchange with
+// the peer's Ed25519 public key transposed to Montgomery form.
+pub fn LocalIdentity.calc_shared_secret(l: LocalIdentity, other_pub_key: [u8; 32]) -> [u8; 32] {
+    ed25519_key_exchange(l.prv_key, other_pub_key)
+}
+
+// Upstream LocalIdentity::validatePrivateKey(const uint8_t prv[64]), exactly:
+//  1. derive pub from prv;
+//  2. reject pub[0] == 0x00 or 0xFF (disallowed public-key prefixes);
+//  3. ss1 = key_exchange(prv, TEST_CLIENT_PUB),
+//     ss2 = key_exchange(TEST_CLIENT_PRV, pub);
+//  4. true iff ss1 == ss2 and the shared secret is not all zero.
+// The check passes for a correctly clamped expanded key (the exchange clamps
+// the scalar, derivation does not) and rejects a public key whose Montgomery
+// u-coordinate degenerates (e.g. the identity point produced by an all-zero
+// prv, where ss2 is zero).
+pub fn LocalIdentity.validate_private_key(prv: [u8; 64]) -> bool {
+    let pub_key: [u8; 32] = ed25519_derive_public(prv)
+
+    // disallow 00 or FF prefixed public keys
+    if pub_key[0u64] == 0x00u8 || pub_key[0u64] == 0xFFu8 { return false }
+
+    // known good test client keypair (Identity.cpp, verbatim)
+    let test_client_prv: [u8; 64] = [
+        0x70u8, 0x65u8, 0xe1u8, 0x8fu8, 0xd9u8, 0xfau8, 0xbbu8, 0x70u8,
+        0xc1u8, 0xedu8, 0x90u8, 0xdcu8, 0xa1u8, 0x99u8, 0x07u8, 0xdeu8,
+        0x69u8, 0x8cu8, 0x88u8, 0xb7u8, 0x09u8, 0xeau8, 0x14u8, 0x6eu8,
+        0xafu8, 0xd9u8, 0x3du8, 0x9bu8, 0x83u8, 0x0cu8, 0x7bu8, 0x60u8,
+        0xc4u8, 0x68u8, 0x11u8, 0x93u8, 0xc7u8, 0x9bu8, 0xbcu8, 0x39u8,
+        0x94u8, 0x5bu8, 0xa8u8, 0x06u8, 0x41u8, 0x04u8, 0xbbu8, 0x61u8,
+        0x8fu8, 0x8fu8, 0xd7u8, 0xa8u8, 0x4au8, 0x0au8, 0xf6u8, 0xf5u8,
+        0x70u8, 0x33u8, 0xd6u8, 0xe8u8, 0xddu8, 0xcdu8, 0x64u8, 0x71u8
+    ]
+    let test_client_pub: [u8; 32] = [
+        0x1eu8, 0xc7u8, 0x71u8, 0x75u8, 0xb0u8, 0x91u8, 0x8eu8, 0xd2u8,
+        0x06u8, 0xf9u8, 0xaeu8, 0x04u8, 0xecu8, 0x13u8, 0x6du8, 0x6du8,
+        0x5du8, 0x43u8, 0x15u8, 0xbbu8, 0x26u8, 0x30u8, 0x54u8, 0x27u8,
+        0xf6u8, 0x45u8, 0xb4u8, 0x92u8, 0xe9u8, 0x35u8, 0x0cu8, 0x10u8
+    ]
+
+    // shared secret we calculate from the test client pubkey and the given prv
+    let ss1: [u8; 32] = ed25519_key_exchange(prv, test_client_pub)
+
+    // shared secret they calculate from our derived public key and the test
+    // client private key
+    let ss2: [u8; 32] = ed25519_key_exchange(test_client_prv, pub_key)
+
+    // check that both shared secrets match
+    if !identity_eq_bytes(ss1, ss2) { return false }
+
+    // reject an all-zero shared secret
+    let i: u64 = 0u64
+    while i < 32u64 {
+        if ss1[i] != 0u8 { return true }
+        i += 1u64
+    }
+    false
+}
+
+// Upstream LocalIdentity::writeTo(uint8_t* dest, size_t max_len): 0 when
+// max_len < 64; otherwise writes prv_key (64 bytes) and returns 64; when there
+// is also room for the public key (max_len >= 96) it writes prv_key || pub_key
+// and returns 96. dest.len() is upstream's max_len.
+pub fn LocalIdentity.write_to_bytes(l: LocalIdentity, mut dest: [u8]) -> u64 {
+    let max_len: u64 = dest.len()
+    if max_len < PRV_KEY_SIZE { return 0u64 }
+
+    let i: u64 = 0u64
+    while i < PRV_KEY_SIZE {
+        dest[i] = l.prv_key[i]
+        i += 1u64
+    }
+    if max_len < PRV_KEY_SIZE + PUB_KEY_SIZE { return PRV_KEY_SIZE }
+
+    let j: u64 = 0u64
+    while j < PUB_KEY_SIZE {
+        dest[PRV_KEY_SIZE + j] = l.pub_key[j]
+        j += 1u64
+    }
+    PRV_KEY_SIZE + PUB_KEY_SIZE
+}
+
+// Upstream LocalIdentity::readFrom(const uint8_t* src, size_t len):
+//  - len == 96: src[0..64] -> prv_key, src[64..96] -> pub_key;
+//  - len == 64: src[0..64] -> prv_key, pub_key re-derived with
+//    ed25519_derive_pub;
+//  - any other length: identity left unchanged.
+pub fn LocalIdentity.read_from_bytes(mut l: LocalIdentity, src: [u8]) {
+    let n: u64 = src.len()
+    if n == PRV_KEY_SIZE + PUB_KEY_SIZE {
+        let i: u64 = 0u64
+        while i < PRV_KEY_SIZE {
+            l.prv_key[i] = src[i]
+            i += 1u64
+        }
+        let j: u64 = 0u64
+        while j < PUB_KEY_SIZE {
+            l.pub_key[j] = src[PRV_KEY_SIZE + j]
+            j += 1u64
+        }
+    } else if n == PRV_KEY_SIZE {
+        let i: u64 = 0u64
+        while i < PRV_KEY_SIZE {
+            l.prv_key[i] = src[i]
+            i += 1u64
+        }
+        let derived: [u8; 32] = ed25519_derive_public(l.prv_key)
+        let j: u64 = 0u64
+        while j < PUB_KEY_SIZE {
+            l.pub_key[j] = derived[j]
+            j += 1u64
+        }
+    }
+}

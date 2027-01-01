@@ -1,0 +1,362 @@
+// Unit tests for slice 5 meshblood.core.Identity and meshblood.core.LocalIdentity
+// (upstream src/Identity.h + src/Identity.cpp).
+// Contract: docs/core-translation.md, "Slice 5 — src/core/ed25519_expanded.blood
+// and src/core/identity.blood".
+// Known answers: RFC 8032 section 7.1 TEST 1 (seed, public key, empty-message
+// signature), RFC 8032 TEST 2 public key for the shared-secret case, and the
+// upstream test-client key pair from Identity.cpp.
+// Authored against the contract; not compiled or run by the author.
+namespace meshblood.tests;
+
+// ---------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------
+
+// Hex string -> fixed-size byte array via meshblood.core.from_hex.
+priv fn idt_bytes32(hex: str) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    let _ = meshblood.core.from_hex(mut out, hex)
+    out
+}
+
+priv fn idt_bytes64(hex: str) -> [u8; 64] {
+    let out: [u8; 64] = [0u8; 64]
+    let _ = meshblood.core.from_hex(mut out, hex)
+    out
+}
+
+// Byte-wise equality for [u8] views (Blood does not guarantee `==` on arrays).
+priv fn idt_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+// RFC 8032 section 7.1 TEST 1 seed.
+priv fn idt_test1_seed_hex() -> str {
+    "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+}
+
+// RFC 8032 TEST 1 public key.
+priv fn idt_test1_pub_hex() -> str {
+    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+}
+
+// Clamped SHA-512 of the TEST 1 seed: the 64-byte expanded private key upstream
+// stores.
+priv fn idt_test1_prv_hex() -> str {
+    "307c83864f2833cb427a2ef1c00a013cfdff2768d980c0a3a520f006904de94f9b4f0afe280b746a778684e75442502057b7473a03f08f96f5a38e9287e01f8f"
+}
+
+// RFC 8032 TEST 1 signature over the empty message.
+priv fn idt_test1_sig_hex() -> str {
+    "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+}
+
+// RFC 8032 TEST 2 seed and public key (the second party of the shared-secret
+// case).
+priv fn idt_test2_seed_hex() -> str {
+    "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
+}
+
+// ---------------------------------------------------------------------------
+// Identity
+// ---------------------------------------------------------------------------
+
+test "identity: new zeroes every byte of both key types" {
+    let id: meshblood.core.Identity = meshblood.core.Identity.new()
+    let i: u64 = 0u64
+    while i < 32u64 {
+        assert id.pub_key[i] == 0u8
+        i += 1u64
+    }
+
+    let l: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+    i = 0u64
+    while i < 32u64 {
+        assert l.pub_key[i] == 0u8
+        i += 1u64
+    }
+    i = 0u64
+    while i < 64u64 {
+        assert l.prv_key[i] == 0u8
+        i += 1u64
+    }
+}
+
+test "identity: from_hex parses the RFC 8032 TEST 1 public key" {
+    let id: meshblood.core.Identity = meshblood.core.Identity.from_hex(idt_test1_pub_hex())
+    assert meshblood.core.to_hex(id.pub_key[0u64..32u64]) == "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A"
+    assert idt_eq(id.pub_key[0u64..32u64], idt_bytes32(idt_test1_pub_hex()))
+
+    // A hex string of the wrong length leaves the zeroed key (from_hex returns
+    // false without writing).
+    let bad: meshblood.core.Identity = meshblood.core.Identity.from_hex("D75A9801")
+    let i: u64 = 0u64
+    while i < 32u64 {
+        assert bad.pub_key[i] == 0u8
+        i += 1u64
+    }
+}
+
+test "identity: is_hash_match compares the pub_key prefix at the slice length" {
+    let id: meshblood.core.Identity = meshblood.core.Identity.from_hex(idt_test1_pub_hex())
+
+    // upstream's PATH_HASH_SIZE (1) prefix
+    let p1: [u8; 1] = [0xd7u8]
+    assert id.is_hash_match(p1)
+    let p1_bad: [u8; 1] = [0xd8u8]
+    assert !id.is_hash_match(p1_bad)
+
+    // a 4-byte prefix
+    let p4: [u8; 4] = [0xd7u8, 0x5au8, 0x98u8, 0x01u8]
+    assert id.is_hash_match(p4)
+    let p4_bad: [u8; 4] = [0xd7u8, 0x5au8, 0x98u8, 0x02u8]
+    assert !id.is_hash_match(p4_bad)
+
+    // the full key matches; one different last byte does not
+    let whole: [u8; 32] = idt_bytes32(idt_test1_pub_hex())
+    assert id.is_hash_match(whole)
+    let other: [u8; 32] = idt_bytes32("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511b")
+    assert !id.is_hash_match(other)
+}
+
+test "identity: copy_hash_to copies the prefix and returns dest.len()" {
+    let id: meshblood.core.Identity = meshblood.core.Identity.from_hex(idt_test1_pub_hex())
+
+    let d1: [u8; 1] = [0u8; 1]
+    let n1: u64 = id.copy_hash_to(mut d1)
+    assert n1 == 1u64
+    assert d1[0u64] == 0xd7u8
+
+    let d4: [u8; 4] = [0u8; 4]
+    let n4: u64 = id.copy_hash_to(mut d4)
+    assert n4 == 4u64
+    assert meshblood.core.to_hex(d4[0u64..4u64]) == "D75A9801"
+
+    let d32: [u8; 32] = [0u8; 32]
+    let n32: u64 = id.copy_hash_to(mut d32)
+    assert n32 == 32u64
+    assert idt_eq(d32[0u64..32u64], id.pub_key[0u64..32u64])
+    assert meshblood.core.to_hex(d32[0u64..32u64]) == "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A"
+}
+
+test "identity: matches and matches_pub_key compare the whole key" {
+    let id: meshblood.core.Identity = meshblood.core.Identity.from_hex(idt_test1_pub_hex())
+    let same: meshblood.core.Identity = meshblood.core.Identity.from_hex(idt_test1_pub_hex())
+    let other: meshblood.core.Identity = meshblood.core.Identity.from_hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511b")
+
+    assert id.matches(same)
+    assert !id.matches(other)
+    assert id.matches_pub_key(idt_bytes32(idt_test1_pub_hex()))
+    assert !id.matches_pub_key(idt_bytes32("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511b"))
+}
+
+test "identity: verify accepts the RFC 8032 TEST 1 signature over the empty message" {
+    let id: meshblood.core.Identity = meshblood.core.Identity.from_hex(idt_test1_pub_hex())
+    let sig: [u8; 64] = idt_bytes64(idt_test1_sig_hex())
+    let empty: [u8; 0] = []
+    assert id.verify(sig, empty)
+
+    // the same signature over a one-byte message must fail
+    let one: [u8; 1] = [0x00u8]
+    assert !id.verify(sig, one)
+}
+
+test "identity: verify rejects a flipped signature byte" {
+    let id: meshblood.core.Identity = meshblood.core.Identity.from_hex(idt_test1_pub_hex())
+    let empty: [u8; 0] = []
+
+    // flip a bit in R (first byte)
+    let bad_r: [u8; 64] = idt_bytes64(idt_test1_sig_hex())
+    bad_r[0u64] = bad_r[0u64] ^ 0x01u8
+    assert !id.verify(bad_r, empty)
+
+    // flip a bit in S (last byte)
+    let bad_s: [u8; 64] = idt_bytes64(idt_test1_sig_hex())
+    bad_s[63u64] = bad_s[63u64] ^ 0x01u8
+    assert !id.verify(bad_s, empty)
+}
+
+test "identity: verify rejects a wrong message" {
+    let id: meshblood.core.Identity = meshblood.core.Identity.from_hex(idt_test1_pub_hex())
+    let sig: [u8; 64] = idt_bytes64(idt_test1_sig_hex())
+    let msg: [u8; 3] = [0x61u8, 0x62u8, 0x63u8] // "abc"
+    assert !id.verify(sig, msg)
+}
+
+test "identity: verify rejects a 63-byte signature" {
+    let id: meshblood.core.Identity = meshblood.core.Identity.from_hex(idt_test1_pub_hex())
+    let sig: [u8; 64] = idt_bytes64(idt_test1_sig_hex())
+    let short: [u8] = sig[0u64..63u64]
+    let empty: [u8; 0] = []
+    assert !id.verify(short, empty)
+}
+
+// ---------------------------------------------------------------------------
+// LocalIdentity: key derivation, signing, key exchange
+// ---------------------------------------------------------------------------
+
+test "identity: from_seed reproduces the RFC 8032 TEST 1 expanded key and public key" {
+    let seed: [u8; 32] = idt_bytes32(idt_test1_seed_hex())
+    let l: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(seed)
+
+    // prv_key is SHA-512(seed) with e[0] &= 248; e[31] &= 63; e[31] |= 64
+    let h: [u8; 64] = std.crypto.sha512(seed[0u64..32u64])
+    h[0u64] = h[0u64] & 248u8
+    h[31u64] = (h[31u64] & 63u8) | 64u8
+    assert idt_eq(l.prv_key[0u64..64u64], h[0u64..64u64])
+    assert meshblood.core.to_hex(l.prv_key[0u64..64u64]) == "307C83864F2833CB427A2EF1C00A013CFDFF2768D980C0A3A520F006904DE94F9B4F0AFE280B746A778684E75442502057B7473A03F08F96F5A38E9287E01F8F"
+    assert meshblood.core.to_hex(l.pub_key[0u64..32u64]) == "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A"
+
+    // signature over the empty message
+    let empty: [u8; 0] = []
+    let sig: [u8; 64] = meshblood.core.LocalIdentity.sign(l, empty)
+    assert meshblood.core.to_hex(sig[0u64..64u64]) == "E5564300C360AC729086E2CC806E828A84877F1EB8E5D974D873E065224901555FB8821590A33BACC61E39701CF9B46BD25BF5F0595BBE24655141438E7A100B"
+}
+
+test "identity: LocalIdentity.from_hex parses an expanded key pair" {
+    let l: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_hex(idt_test1_prv_hex(), idt_test1_pub_hex())
+    assert meshblood.core.to_hex(l.prv_key[0u64..64u64]) == "307C83864F2833CB427A2EF1C00A013CFDFF2768D980C0A3A520F006904DE94F9B4F0AFE280B746A778684E75442502057B7473A03F08F96F5A38E9287E01F8F"
+    assert meshblood.core.to_hex(l.pub_key[0u64..32u64]) == "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A"
+
+    let empty: [u8; 0] = []
+    let sig: [u8; 64] = meshblood.core.LocalIdentity.sign(l, empty)
+    assert meshblood.core.to_hex(sig[0u64..64u64]) == "E5564300C360AC729086E2CC806E828A84877F1EB8E5D974D873E065224901555FB8821590A33BACC61E39701CF9B46BD25BF5F0595BBE24655141438E7A100B"
+
+    // A short prv_hex leaves the zeroed private key (from_hex returns false).
+    let bad: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_hex("00", idt_test1_pub_hex())
+    let i: u64 = 0u64
+    while i < 64u64 {
+        assert bad.prv_key[i] == 0u8
+        i += 1u64
+    }
+}
+
+test "identity: sign then verify round trips for a non-empty message" {
+    let l: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(idt_bytes32(idt_test1_seed_hex()))
+    let msg: [u8; 9] = [0x6du8, 0x65u8, 0x73u8, 0x68u8, 0x62u8, 0x6cu8, 0x6fu8, 0x6fu8, 0x64u8] // "meshblood"
+    let sig: [u8; 64] = meshblood.core.LocalIdentity.sign(l, msg)
+
+    let id: meshblood.core.Identity = meshblood.core.Identity.from_hex(idt_test1_pub_hex())
+    assert id.verify(sig, msg)
+
+    // a different message with the same signature must not verify
+    let other: [u8; 9] = [0x6du8, 0x65u8, 0x73u8, 0x68u8, 0x62u8, 0x6cu8, 0x6fu8, 0x6fu8, 0x65u8] // "meshblooe"
+    assert !id.verify(sig, other)
+}
+
+test "identity: calc_shared_secret agrees in both directions" {
+    let a: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(idt_bytes32(idt_test1_seed_hex()))
+    let b: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(idt_bytes32(idt_test2_seed_hex()))
+
+    // RFC 8032 TEST 2 public key: cross-check that from_seed matches the vector
+    assert meshblood.core.to_hex(b.pub_key[0u64..32u64]) == "3D4017C3E843895A92B70AA74D1B7EBC9C982CCF2EC4968CC0CD55F12AF4660C"
+
+    let ab: [u8; 32] = a.calc_shared_secret(b.pub_key)
+    let ba: [u8; 32] = b.calc_shared_secret(a.pub_key)
+    assert idt_eq(ab, ba)
+    assert meshblood.core.to_hex(ab[0u64..32u64]) == "5166F24A6918368E2AF831A4AFFADD97AF0AC326BDF143596C045967CC00230E"
+    assert !meshblood.core.is_zeroes(ab)
+}
+
+// ---------------------------------------------------------------------------
+// LocalIdentity: byte-array serialisation
+// ---------------------------------------------------------------------------
+
+test "identity: write_to_bytes fills 64 or 96 bytes depending on dest capacity" {
+    let l: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(idt_bytes32(idt_test1_seed_hex()))
+
+    let d0: [u8; 0] = []
+    assert meshblood.core.LocalIdentity.write_to_bytes(l, mut d0) == 0u64
+
+    let d63: [u8; 63] = [0u8; 63]
+    let k: u64 = 0u64
+    while k < 63u64 {
+        d63[k] = 0xAAu8
+        k += 1u64
+    }
+    assert meshblood.core.LocalIdentity.write_to_bytes(l, mut d63) == 0u64
+    assert d63[0u64] == 0xAAu8
+
+    let d64: [u8; 64] = [0u8; 64]
+    assert meshblood.core.LocalIdentity.write_to_bytes(l, mut d64) == 64u64
+    assert meshblood.core.to_hex(d64[0u64..64u64]) == "307C83864F2833CB427A2EF1C00A013CFDFF2768D980C0A3A520F006904DE94F9B4F0AFE280B746A778684E75442502057B7473A03F08F96F5A38E9287E01F8F"
+    assert idt_eq(d64[0u64..64u64], l.prv_key[0u64..64u64])
+
+    let d95: [u8; 95] = [0u8; 95]
+    assert meshblood.core.LocalIdentity.write_to_bytes(l, mut d95) == 64u64
+    assert meshblood.core.to_hex(d95[0u64..64u64]) == "307C83864F2833CB427A2EF1C00A013CFDFF2768D980C0A3A520F006904DE94F9B4F0AFE280B746A778684E75442502057B7473A03F08F96F5A38E9287E01F8F"
+    assert d95[64u64] == 0u8
+
+    let d96: [u8; 96] = [0u8; 96]
+    assert meshblood.core.LocalIdentity.write_to_bytes(l, mut d96) == 96u64
+    assert meshblood.core.to_hex(d96[0u64..64u64]) == "307C83864F2833CB427A2EF1C00A013CFDFF2768D980C0A3A520F006904DE94F9B4F0AFE280B746A778684E75442502057B7473A03F08F96F5A38E9287E01F8F"
+    assert meshblood.core.to_hex(d96[64u64..96u64]) == "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A"
+}
+
+test "identity: read_from_bytes reads 96 or 64 bytes and ignores other lengths" {
+    let l: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(idt_bytes32(idt_test1_seed_hex()))
+    let buf: [u8; 96] = [0u8; 96]
+    assert meshblood.core.LocalIdentity.write_to_bytes(l, mut buf) == 96u64
+
+    // 96 bytes: prv || pub loaded verbatim
+    let full: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+    meshblood.core.LocalIdentity.read_from_bytes(mut full, buf)
+    assert idt_eq(full.prv_key[0u64..64u64], l.prv_key[0u64..64u64])
+    assert idt_eq(full.pub_key[0u64..32u64], l.pub_key[0u64..32u64])
+
+    // 64 bytes: prv only, pub re-derived
+    let short: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+    meshblood.core.LocalIdentity.read_from_bytes(mut short, buf[0u64..64u64])
+    assert idt_eq(short.prv_key[0u64..64u64], l.prv_key[0u64..64u64])
+    assert idt_eq(short.pub_key[0u64..32u64], l.pub_key[0u64..32u64])
+    assert meshblood.core.to_hex(short.pub_key[0u64..32u64]) == "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A"
+
+    // other lengths leave the identity unchanged
+    let keep: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(idt_bytes32(idt_test2_seed_hex()))
+    let pub_before: [u8; 32] = keep.pub_key
+    let prv_before: [u8; 64] = keep.prv_key
+    meshblood.core.LocalIdentity.read_from_bytes(mut keep, buf[0u64..95u64])
+    assert idt_eq(keep.pub_key[0u64..32u64], pub_before[0u64..32u64])
+    assert idt_eq(keep.prv_key[0u64..64u64], prv_before[0u64..64u64])
+    assert meshblood.core.to_hex(keep.pub_key[0u64..32u64]) == "3D4017C3E843895A92B70AA74D1B7EBC9C982CCF2EC4968CC0CD55F12AF4660C"
+}
+
+// ---------------------------------------------------------------------------
+// LocalIdentity: validate_private_key
+// ---------------------------------------------------------------------------
+
+test "identity: validate_private_key accepts the upstream test client key" {
+    // Identity.cpp's known good test client keypair (prv side; the pub side is
+    // inside validate_private_key).
+    let tc_prv: [u8; 64] = [
+        0x70u8, 0x65u8, 0xe1u8, 0x8fu8, 0xd9u8, 0xfau8, 0xbbu8, 0x70u8,
+        0xc1u8, 0xedu8, 0x90u8, 0xdcu8, 0xa1u8, 0x99u8, 0x07u8, 0xdeu8,
+        0x69u8, 0x8cu8, 0x88u8, 0xb7u8, 0x09u8, 0xeau8, 0x14u8, 0x6eu8,
+        0xafu8, 0xd9u8, 0x3du8, 0x9bu8, 0x83u8, 0x0cu8, 0x7bu8, 0x60u8,
+        0xc4u8, 0x68u8, 0x11u8, 0x93u8, 0xc7u8, 0x9bu8, 0xbcu8, 0x39u8,
+        0x94u8, 0x5bu8, 0xa8u8, 0x06u8, 0x41u8, 0x04u8, 0xbbu8, 0x61u8,
+        0x8fu8, 0x8fu8, 0xd7u8, 0xa8u8, 0x4au8, 0x0au8, 0xf6u8, 0xf5u8,
+        0x70u8, 0x33u8, 0xd6u8, 0xe8u8, 0xddu8, 0xcdu8, 0x64u8, 0x71u8
+    ]
+    assert meshblood.core.LocalIdentity.validate_private_key(tc_prv)
+
+    // An all-zero expanded key derives the identity point (pub[0] == 0x01, so
+    // the 00/FF prefix test does not fire); the second key exchange sees u = 0
+    // and yields an all-zero secret, so the two secrets disagree and the key is
+    // rejected.
+    let zero: [u8; 64] = [0u8; 64]
+    assert !meshblood.core.LocalIdentity.validate_private_key(zero)
+
+    // A key whose first scalar byte is not clamped (0x70 -> 0x71) derives one
+    // public key but the exchange clamps its scalar, so the two shared secrets
+    // no longer agree and the key is rejected.
+    let unclamped: [u8; 64] = tc_prv
+    unclamped[0u64] = unclamped[0u64] ^ 0x01u8
+    assert !meshblood.core.LocalIdentity.validate_private_key(unclamped)
+}

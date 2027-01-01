@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.9 — 2027-01-01 (Blood-ESP32 Phase D pin)
+
+- Pinned Blood-ESP32 `ecd949451` (Phase D): non-trivial `@export` functions compile, link into an
+  ESP-IDF v6.1.1 app and run on the Heltec V4 after a chip reset (`blood_sum(100) = 5050`,
+  `blood_fact(10) = 3628800`, timer ticks, software-triggered second boot).
+- docs/toolchain-feasibility.md: Phase D measurements and the `std.buf` `--opt 0` caveat.
+- UPSTREAM.md: pin and status wording updated.
+
 ## 0.0.8 — 2027-01-01 (M1 review corrections)
 
 - docs/platform-support.md: per-family architecture, ABI and toolchain assessment for the 97

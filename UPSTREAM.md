@@ -61,9 +61,8 @@ trees, and `examples/` holds the six roles: `companion_radio`, `simple_repeater`
   was run with this binary; a local study copy of the v0.0.25 tree on a private Forge branch (not an
   upstream commit) was read alongside it. Neither is an upstream baseline for pinning.
 
-MeshBlood pins **Blood-ESP32** commit `04de073dcc474ee8741ee1d41c3b77ba1d11dde0` (a development
-pin, not a release); later Blood-ESP32 commits up to `1341627524f477c56111f68073862d636739f452`
-are documentation only and do not change the compiler.
+MeshBlood pins **Blood-ESP32** commit `ecd949451` (Phase D; a development pin, not a release),
+after `04de073` (Phase C) and the documentation-only commits between them.
 
 ## Toolchain (to pin in M1)
 
@@ -97,10 +96,9 @@ MeshBlood is a fresh standalone repository, not a fork. This fork is not modifie
 ## Known limitations at baseline
 
 - No Blood source exists in this repository yet (M0).
-- Upstream Blood has no ESP32-S3 target; Blood-ESP32 adds `esp32s3` (pinned above). Three tiny
-  Blood programs have printed their scalar results from the Heltec V4 after a chip reset
-  (docs/toolchain-feasibility.md); that is reset-boot evidence only — no cold power-on boot, no
-  loop/heap/timer exercise and no radio code yet.
+- Upstream Blood has no ESP32-S3 target; Blood-ESP32 adds `esp32s3` (pinned above). After a chip reset the Heltec V4 runs Blood loops from runtime arguments, a timer callback and
+  a software-triggered second boot (docs/toolchain-feasibility.md); that is still reset-boot
+  evidence only — no cold power-on, no heap allocation and no radio code yet.
 - The designated lab board is the Heltec WiFi LoRa 32 V4 attached to the Raspberry Pi (see
   [docs/legacy-rf-test-policy.md](docs/legacy-rf-test-policy.md)).
 
@@ -117,6 +115,4 @@ public heads of MeshCore `main`, Blood `dev` and Blood-ESP32 `main` through the 
 exits non-zero when a newer head is observed. It never fetches into the tree or moves a pin.
 
 Latest run (2027-01-01): MeshCore `main` is the pin; Blood `dev` has a newer head
-`3399ca87435428073cce844229d14c20bdd4ac9c` (observed only — the pin stays at `f7d9eb3e`); Blood-ESP32
-`main` is `1341627524f477c56111f68073862d636739f452`, which is documentation-only work after the
-pinned `04de073`.
+`3399ca87435428073cce844229d14c20bdd4ac9c` (observed only — the pin stays at `f7d9eb3e`); Blood-ESP32 `main` is the pinned `ecd949451`.

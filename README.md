@@ -1,5 +1,52 @@
 # MeshBlood
 
-MeshCore-based code, written in Blood.
+> ## ⚠️ EXPERIMENTAL MESHCORE-COMPATIBLE FIRMWARE — NOT FOR DAILY USE
+>
+> MeshBlood is an experiment in translating [MeshCore](https://github.com/meshcore-dev/MeshCore) into the
+> [Blood](https://blood-lang.org) programming language and in developing embedded compiler support.
+> Expect bugs, incompatibilities, instability and potentially data loss. Use it only on a dedicated,
+> recoverable test device. Do not use it for essential, production, unattended, daily-driver or
+> emergency communication — for ordinary use, install the official MeshCore firmware.
 
-<img src="assets/meshblood.png" width="520" alt="MESHBLOOD glowing on the Heltec V3's OLED display">
+<img src="assets/meshblood.png" width="520" alt="MESHBLOOD glowing on the Heltec V3 OLED display">
+
+MeshBlood is an independent, open-source, faithful translation of the upstream MeshCore C++
+implementation into Blood. It is not a GitHub fork, and it is not affiliated with, endorsed by or part
+of the MeshCore project. The pinned upstream tree
+(`0ec908371c9e3e6c9244edff323990cfcf794a88`) is the behavioural reference and the source of the
+protocol, the feature set and the tests that define parity.
+
+**Status: M0 baseline — no translated runtime code yet.** This repository currently holds the pinned
+upstream inventory, the parity ledger and the documentation skeleton. See
+[docs/PARITY.md](docs/PARITY.md) for the ledger and [UPSTREAM.md](UPSTREAM.md) for the exact
+revisions.
+
+## What will be here
+
+- `src/` — the Blood translation of the MeshCore core, protocol, identity, routing, storage,
+  transports, radio and roles (`companion_radio`, `simple_repeater`, `simple_room_server`,
+  `kiss_modem`, `simple_secure_chat`, `simple_sensor`).
+- `boards/` — the Heltec V4 first, then the other upstream board variants.
+- `tests/` — unit, golden-vector, differential, simulated and hardware evidence.
+- `docs/` — parity, platform support, toolchain feasibility, build/flash and RF test policy.
+
+## Documents
+
+- [UPSTREAM.md](UPSTREAM.md) — pinned MeshCore and Blood revisions, licences, sync state.
+- [docs/PARITY.md](docs/PARITY.md) — the parity ledger (`parity-manifest.json` is the machine copy).
+- [docs/platform-support.md](docs/platform-support.md) — target and feature support matrix.
+- [docs/toolchain-feasibility.md](docs/toolchain-feasibility.md) — Blood ESP32-S3 toolchain work.
+- [docs/legacy-rf-test-policy.md](docs/legacy-rf-test-policy.md) — the authorised RF testing policy.
+- [docs/ASTRA-SIGNOFFS.md](docs/ASTRA-SIGNOFFS.md) — the independent review ledger.
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — upstream licences and attribution.
+
+## Related repositories
+
+- [hermes-gadget/Blood-ESP32](https://github.com/hermes-gadget/Blood-ESP32) — the Blood compiler and
+  embedded runtime work that provides the ESP32-S3 target MeshBlood will build on.
+
+## Licence
+
+MeshBlood is MIT licensed — see [LICENSE](LICENSE). Upstream MeshCore is MIT licensed; its notice and
+the notices of other bundled third-party components are reproduced in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

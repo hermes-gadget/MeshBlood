@@ -6,12 +6,23 @@
 *.a
 *.so
 *.dylib
+*.elf
+*.bin
+*.map
+
+# Blood local stores
+.blood/
+.blood-db/
 
 # Local state
 .env
 .env.*
 *.db
 *.db-*
+
+# Scratch
+/scratch/
+/upstream/
 
 # Editor / OS noise
 .DS_Store

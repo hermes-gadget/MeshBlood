@@ -1,0 +1,101 @@
+# Upstream baseline
+
+Recorded 2027-01-01 (UTC). This file records the pinned upstream revisions, the release mapping,
+the Blood toolchain baseline and the sync state. The parity ledger (`parity-manifest.json`) carries
+the same pinned revision on every entry.
+
+## MeshCore — the behavioural oracle
+
+- Repository: <https://github.com/meshcore-dev/MeshCore>
+- Documentation: <https://docs.meshcore.io/> · flasher list: <https://meshcore.io/flasher>
+- Licence: MIT — Copyright (c) 2025 Scott Powell / rippleradios.com
+  (full text in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md))
+
+### Pinned reference revision
+
+| Field | Value |
+| --- | --- |
+| Ref | `main` |
+| Commit | `0ec908371c9e3e6c9244edff323990cfcf794a88` |
+| Commit date | 2026-12-10 12:44:40 +1100 |
+| Subject | Merge pull request #4057 from DaveMeade/docs/meshage-data-type |
+| Recorded | 2027-01-01 |
+| Latest observed | `0ec908371c9e3e6c9244edff323990cfcf794a88` (checked 2027-01-01) |
+
+### Release mapping
+
+| Release tag | Commit | Date |
+| --- | --- | --- |
+| `companion-v1.19.0` | `a2921870ce519bc05db29e1a8aa6d717ba19624c` | 2026-12-03 |
+| `repeater-v1.19.0` | `a2921870ce519bc05db29e1a8aa6d717ba19624c` | 2026-12-03 |
+| `room-server-v1.19.0` | `a2921870ce519bc05db29e1a8aa6d717ba19624c` | 2026-12-03 |
+
+The pinned reference is `main` at `0ec90837…`, which is ahead of the v1.19.0 release tags. Upstream
+`dev` and feature branches are not part of the baseline.
+
+### Tree inventory
+
+978 inventoried paths / 128,070 lines at the pinned commit. Every path has a ledger entry in
+`parity-manifest.json` (`status: inventoried`); the per-subsystem counts are in
+[docs/PARITY.md](docs/PARITY.md).
+
+`arch/esp32` and `arch/stm32` are upstream architecture layers. `variants/` holds 97 per-board
+environment directories (575 files), `boards/` holds 55 board JSON definitions, `lib/` holds the
+bundled ed25519 and nrf52 SDK trees, and `examples/` holds the six roles:
+`companion_radio`, `simple_repeater`, `simple_room_server`, `kiss_modem`, `simple_secure_chat`,
+`simple_sensor`.
+
+## Blood compiler baseline
+
+- Project: <https://github.com/anomalyco/blood> (compiler, standard library and skills in one repo)
+- Working clone read for this baseline: `/home/ben/projects/blood-lastlight`
+  — remote `origin` = anomalyco/blood, commit `a5a438647aedce9064a4f4d42701370b54ed0644`,
+  branch `lastlight/gpu`
+- Installed compiler: `blood 0.0.25 (store vintage #e480e909)`
+- Supported-target table at this revision (`docs/targets.md`): macOS (arm64/x64), Linux
+  (x86_64/arm64, glibc and musl), Windows (x64/arm64), wasm32 (unknown/wasi), Apple app targets,
+  Android arm64. **No ESP32 / Xtensa target exists.** Blood describes itself as early pre-alpha.
+
+The exact Blood revision MeshBlood builds with will be a pinned **Blood-ESP32** release or commit;
+it is not selected yet. Until then no MeshBlood build claims a supported toolchain.
+
+## Toolchain (to pin in M1)
+
+| Component | Version / revision | Status |
+| --- | --- | --- |
+| ESP-IDF | — | not pinned |
+| Espressif LLVM/Clang | — | not pinned |
+| Blood-ESP32 | — | not pinned |
+| Blood (host, for reading/compiler work) | 0.0.25, source `a5a43864…` | provisional |
+
+## Build environment
+
+- Linux x86_64 (hermes VM), 12 vCPU, 20 GB RAM, Ubuntu 24.04 userland.
+- gcc 13.3.0, clang 18.1.3, python 3.14.9, platformio installed at `~/.local/bin/pio`.
+- Reference builds and probes live outside the repository at `/home/ben/meshblood-work/` (upstream
+  checkout) so the repo stays source-only.
+
+## Existing MeshCore fork (must remain untouched)
+
+| Field | Value |
+| --- | --- |
+| Fork | `hermes-gadget/MeshCore-SignatureFreeZone` |
+| Parent | `meshcore-dev/MeshCore` |
+| Default branch | `signature-free-zone` |
+| Head at baseline | `cf9c365ba17b707553e73a83182d38f6fe373c0d` |
+| Last push | 2026-10-13 |
+
+MeshBlood is a fresh standalone repository, not a fork. This fork is not modified by MeshBlood work.
+
+## Known limitations at baseline
+
+- No Blood source exists in this repository yet (M0).
+- No ESP32-S3 target exists in the pinned Blood compiler (M1 work, tracked in Blood-ESP32).
+- No physical verification has been done; the designated lab board is the Heltec WiFi LoRa 32 V4
+  attached to the Raspberry Pi (see [docs/legacy-rf-test-policy.md](docs/legacy-rf-test-policy.md)).
+
+## Sync state
+
+- Last sync check: 2027-01-01 — initial baseline recorded; upstream `main` equals the pin.
+- Sync procedure is specified in the execution brief §11 and will be documented in
+  `docs/maintenance.md` in M8.

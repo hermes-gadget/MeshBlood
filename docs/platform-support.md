@@ -1,0 +1,36 @@
+# Platform support
+
+Status at the M0 baseline (2027-01-01). Every cell is `not started` until there is evidence for
+it. A build-only result is never recorded as a device result, and simulation is never recorded as
+RF interoperability.
+
+| Board / target | compile-link | host simulation | device boot | peripherals | real functionality | RF interoperability | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Heltec WiFi LoRa 32 V4 (ESP32-S3) — priority target | not started | not started | not started | not started | not started | not started | Lab board on the Raspberry Pi; RF disabled by default |
+| Other upstream ESP32 variants (96 variant directories) | not started | not started | not started | not started | not started | not started | No hardware allocated |
+| STM32 variants | not started | not started | not started | not started | not started | not started | No hardware allocated |
+| nRF52 variants | not started | not started | not started | not started | not started | not started | No hardware allocated |
+| rp2040 variants | not started | not started | not started | not started | not started | not started | No hardware allocated |
+| Host simulation (deterministic virtual radio) | — | not started | — | — | not started | — | Simulator results are labelled simulator results |
+| Linux host build of translated core/tests | not started | — | — | — | not started | — | Host tests only; not firmware evidence |
+
+## Upstream target families
+
+The pinned upstream tree contains 97 variant directories under `variants/` and 55 board
+definitions under `boards/`, spanning ESP32, STM32, nRF52 and RP2040 families (see
+`parity-manifest.json` entries `VAR-*` and `BOARD-*`). Which of those are in scope for each role is
+recorded there per entry.
+
+## Evidence rules
+
+- `compile-link`: the pinned Blood-ESP32 compiler produced an object/firmware for this target from
+  Blood source, with the exact revisions recorded.
+- `host simulation`: translated logic runs under the deterministic simulator on the host.
+- `device boot`: the physical board boots a Blood-authored firmware image and produces its
+  expected serial output after a cold boot.
+- `peripherals`: the named peripheral (display, radio, storage, buttons, sensors) is exercised on
+  the board.
+- `real functionality`: the role's actual behaviour passes its role-level acceptance checks.
+- `RF interoperability`: an independently authorised peer exchange on a verified lawful legacy
+  profile (never the current UK main/narrow profile — see
+  [legacy-rf-test-policy.md](legacy-rf-test-policy.md)).

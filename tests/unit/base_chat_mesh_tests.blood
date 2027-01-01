@@ -98,12 +98,193 @@ impl meshblood.core.AirtimeEstimator for MockAirtime {
     }
 }
 
-priv fn bcm_new_role(seed: u8) -> meshblood.core.BaseChatMesh<MockRng, MockClock, MockManager, MockAirtime> {
-    let id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(bcm_seed_of(seed))
-    meshblood.core.BaseChatMesh.new(move id, MockRng.new(1u32), MockClock.new(1000u64), MockManager.new(), MockAirtime { per_byte: 2u32 })
+// Configurable UI/storage double; callback records own their byte snapshots.
+priv struct MockApp {
+    auto_add_enabled: bool,
+    auto_add_chat: bool,
+    overwrite_when_full: bool,
+    max_hops: u8,
+    overwrites: Vec<[u8; 32]>,
+    full_calls: u64,
+    discover_calls: u64,
+    discover_idx: i64,
+    discover_new: bool,
+    discover_key: [u8; 32],
+    discover_path_len: u8,
+    path_updates: u64,
+    path_override: Option<bool>,
+    handled_retry: bool,
+    retry_calls: u64,
+    ack_calls: u64,
+    ack_crc: u32,
+    expected_ack: u32,
+    expected_idx: i64,
+    message_calls: u64,
+    message_idx: i64,
+    message_ts: u32,
+    text: Vec<u8>,
+    command_data_calls: u64,
+    cli_calls: u64,
+    cli_reply: Vec<u8>,
+    signed_calls: u64,
+    signed_prefix: [u8; 4],
+    channel_calls: u64,
+    channel_hash: u8,
+    channel_ts: u32,
+    channel_data_calls: u64,
+    channel_data_type: u16,
+    channel_text: Vec<u8>,
+    channel_data: Vec<u8>,
+    request_calls: u64,
+    request_idx: i64,
+    request_ts: u32,
+    request_data: Vec<u8>,
+    request_reply: Vec<u8>,
+    response_calls: u64,
+    response_data: Vec<u8>,
+    timeout_calls: u64,
+    blob_key: [u8; 32],
+    blob: Vec<u8>,
+    blob_writes: u64,
+    timeouts: meshblood.core.ChatSendTimeouts,
+    flood_scope: meshblood.core.ChatFloodScope
 }
 
-priv fn bcm_make_node(move role: meshblood.core.BaseChatMesh<MockRng, MockClock, MockManager, MockAirtime>) -> meshblood.core.MeshNode<meshblood.core.BaseChatMesh<MockRng, MockClock, MockManager, MockAirtime>, meshblood.routing.SimpleMeshTables, MockRadio> {
+priv fn bcm_new_app() -> MockApp {
+    MockApp {
+        auto_add_enabled: true, auto_add_chat: true, overwrite_when_full: false, max_hops: 0u8,
+        overwrites: [], full_calls: 0u64, discover_calls: 0u64, discover_idx: -1i64,
+        discover_new: false, discover_key: [0u8; 32], discover_path_len: 0u8,
+        path_updates: 0u64, path_override: Option.None, handled_retry: false, retry_calls: 0u64,
+        ack_calls: 0u64, ack_crc: 0u32, expected_ack: 0u32, expected_idx: -1i64,
+        message_calls: 0u64, message_idx: -1i64, message_ts: 0u32, text: [],
+        command_data_calls: 0u64, cli_calls: 0u64, cli_reply: [], signed_calls: 0u64,
+        signed_prefix: [0u8; 4], channel_calls: 0u64, channel_hash: 0u8, channel_ts: 0u32,
+        channel_data_calls: 0u64, channel_data_type: 0u16, channel_text: [], channel_data: [],
+        request_calls: 0u64, request_idx: -1i64, request_ts: 0u32, request_data: [], request_reply: [],
+        response_calls: 0u64, response_data: [], timeout_calls: 0u64,
+        blob_key: [0u8; 32], blob: [], blob_writes: 0u64,
+        timeouts: meshblood.core.ChatSendTimeouts.new(), flood_scope: meshblood.core.ChatFloodScope.new()
+    }
+}
+
+priv fn bcm_record_bytes(mut dest: Vec<u8>, src: [u8]) {
+    dest.truncate(0u64)
+    let i: u64 = 0u64
+    while i < src.len() {
+        dest.push(src[i])
+        i += 1u64
+    }
+}
+
+priv fn bcm_copy_reply(mut dest: [u8], src: [u8]) -> u64 {
+    if src.len() > dest.len() { return 0u64 }
+    let i: u64 = 0u64
+    while i < src.len() {
+        dest[i] = src[i]
+        i += 1u64
+    }
+    i
+}
+
+impl meshblood.core.ChatMeshApp for MockApp {
+    fn is_auto_add_enabled(a: Self) -> bool { a.auto_add_enabled }
+    fn should_auto_add_contact_type(a: Self, typ: u8) -> bool { a.auto_add_chat && typ == meshblood.core.ADV_TYPE_CHAT }
+    fn on_contacts_full(mut a: Self) { a.full_calls += 1u64 }
+    fn should_overwrite_when_full(a: Self) -> bool { a.overwrite_when_full }
+    fn get_auto_add_max_hops(a: Self) -> u8 { a.max_hops }
+    fn on_contact_overwrite(mut a: Self, pub_key: [u8; 32]) { a.overwrites.push(pub_key) }
+    fn on_discovered_contact(mut a: Self, contact_idx: i64, mut contact: meshblood.core.ContactInfo, is_new: bool, path_len: u8, path: [u8]) {
+        a.discover_calls += 1u64
+        a.discover_idx = contact_idx
+        a.discover_new = is_new
+        a.discover_key = contact.id.pub_key
+        a.discover_path_len = path_len
+    }
+    fn process_ack(mut a: Self, data: [u8]) -> i64 {
+        a.ack_calls += 1u64
+        a.ack_crc = bcm_read_le32(data)
+        if a.ack_crc == a.expected_ack { a.expected_idx } else { -1i64 }
+    }
+    fn on_contact_path_updated(mut a: Self, contact_idx: i64) { a.path_updates += 1u64 }
+    fn on_contact_path_recv(mut a: Self, contact_idx: i64, in_path: [u8], in_path_len: u8, out_path: [u8], out_path_len: u8, extra_type: u8, extra: [u8]) -> Option<bool> {
+        a.path_override
+    }
+    fn on_message_recv(mut a: Self, contact_idx: i64, mut pkt: meshblood.core.Packet, sender_timestamp: u32, text: [u8]) {
+        a.message_calls += 1u64
+        a.message_idx = contact_idx
+        a.message_ts = sender_timestamp
+        bcm_record_bytes(mut a.text, text)
+    }
+    fn on_command_data_recv(mut a: Self, contact_idx: i64, mut pkt: meshblood.core.Packet, sender_timestamp: u32, text: [u8]) {
+        a.command_data_calls += 1u64
+        bcm_record_bytes(mut a.text, text)
+    }
+    fn on_cli_command_recv(mut a: Self, contact_idx: i64, mut pkt: meshblood.core.Packet, sender_timestamp: u32, text: [u8], mut reply: [u8]) -> u64 {
+        a.cli_calls += 1u64
+        bcm_record_bytes(mut a.text, text)
+        bcm_copy_reply(mut reply, a.cli_reply)
+    }
+    fn on_signed_message_recv(mut a: Self, contact_idx: i64, mut pkt: meshblood.core.Packet, sender_timestamp: u32, sender_prefix: [u8], text: [u8]) {
+        a.signed_calls += 1u64
+        let _ = bcm_copy_reply(mut a.signed_prefix, sender_prefix)
+        bcm_record_bytes(mut a.text, text)
+    }
+    fn calc_flood_timeout_millis_for(a: Self, pkt_airtime_millis: u32) -> u32 {
+        a.timeouts.calc_flood_timeout_millis_for(pkt_airtime_millis)
+    }
+    fn calc_direct_timeout_millis_for(a: Self, pkt_airtime_millis: u32, path_len: u8) -> u32 {
+        a.timeouts.calc_direct_timeout_millis_for(pkt_airtime_millis, path_len)
+    }
+    fn on_send_timeout(mut a: Self) { a.timeout_calls += 1u64 }
+    fn on_channel_message_recv(mut a: Self, channel: meshblood.core.GroupChannel, mut pkt: meshblood.core.Packet, timestamp: u32, text: [u8]) {
+        a.channel_calls += 1u64
+        a.channel_hash = channel.hash[0u64]
+        a.channel_ts = timestamp
+        bcm_record_bytes(mut a.channel_text, text)
+    }
+    fn on_channel_data_recv(mut a: Self, channel: meshblood.core.GroupChannel, mut pkt: meshblood.core.Packet, data_type: u16, data: [u8]) {
+        a.channel_data_calls += 1u64
+        a.channel_data_type = data_type
+        bcm_record_bytes(mut a.channel_data, data)
+    }
+    fn on_contact_request(mut a: Self, contact_idx: i64, sender_timestamp: u32, data: [u8], mut reply: [u8]) -> u8 {
+        a.request_calls += 1u64
+        a.request_idx = contact_idx
+        a.request_ts = sender_timestamp
+        bcm_record_bytes(mut a.request_data, data)
+        bcm_copy_reply(mut reply, a.request_reply).to_u8()
+    }
+    fn on_contact_response(mut a: Self, contact_idx: i64, data: [u8]) {
+        a.response_calls += 1u64
+        bcm_record_bytes(mut a.response_data, data)
+    }
+    fn handle_return_path_retry(mut a: Self, contact_idx: i64, path: [u8], path_len: u8) -> bool {
+        a.retry_calls += 1u64
+        a.handled_retry
+    }
+    fn send_flood_scoped(mut a: Self, recipient_idx: i64, mut pkt: meshblood.core.Packet, delay_millis: u32) -> meshblood.core.ChatFloodScope { a.flood_scope }
+    fn send_flood_scoped_channel(mut a: Self, channel: meshblood.core.GroupChannel, mut pkt: meshblood.core.Packet, delay_millis: u32) -> meshblood.core.ChatFloodScope { a.flood_scope }
+    fn get_blob_by_key(mut a: Self, pub_key: [u8; 32], mut dest: [u8]) -> u8 {
+        if !bcm_bytes_eq(a.blob_key, pub_key) { return 0u8 }
+        bcm_copy_reply(mut dest, a.blob).to_u8()
+    }
+    fn put_blob_by_key(mut a: Self, pub_key: [u8; 32], src: [u8]) -> bool {
+        a.blob_key = pub_key
+        a.blob_writes += 1u64
+        bcm_record_bytes(mut a.blob, src)
+        true
+    }
+    fn save_prefs(mut a: Self) {}
+    fn enter_cli_rescue(mut a: Self) {}
+}
+
+priv fn bcm_new_role(seed: u8) -> meshblood.core.BaseChatMesh<MockRng, MockClock, MockManager, MockAirtime, MockApp> {
+    let id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(bcm_seed_of(seed))
+    meshblood.core.BaseChatMesh.new(move id, MockRng.new(1u32), MockClock.new(1000u64), MockManager.new(), MockAirtime { per_byte: 2u32 }, bcm_new_app())
+}
+
+priv fn bcm_make_node(move role: meshblood.core.BaseChatMesh<MockRng, MockClock, MockManager, MockAirtime, MockApp>) -> meshblood.core.MeshNode<meshblood.core.BaseChatMesh<MockRng, MockClock, MockManager, MockAirtime, MockApp>, meshblood.routing.SimpleMeshTables, MockRadio> {
     let mesh = meshblood.core.Mesh.new(meshblood.routing.SimpleMeshTables.new())
     mesh.self_id = meshblood.core.LocalIdentity { pub_key: role.self_id.pub_key, prv_key: role.self_id.prv_key }
     let per_byte: u32 = role.airtime.per_byte
@@ -291,17 +472,14 @@ test "base_chat_mesh: allocate_contact_slot fills anon slots first and then sequ
     }
     assert role.allocate_contact_slot(true) == -1i64
     // transient allocation never reports an overwrite
-    match role.last_overwrite {
-        .Some(v) => { assert false }
-        .None => {}
-    }
+    assert role.app.overwrites.len() == 0u64
     assert role.allocate_contact_slot(false) == 8i64
     assert role.num_contacts == 9i64
 }
 
 test "base_chat_mesh: allocate_contact_slot overwrites the oldest non-favourite only when full" {
     let role = bcm_new_role(1u8)
-    role.overwrite_when_full = true
+    role.app.overwrite_when_full = true
     role.num_contacts = 40i64
 
     let i: u64 = 8u64
@@ -325,12 +503,10 @@ test "base_chat_mesh: allocate_contact_slot overwrites the oldest non-favourite 
     // slot 8 is skipped (favourite); slots 9 and 10 tie at lastmod 10 -> slot 9
     assert role.allocate_contact_slot(false) == 9i64
     assert role.num_contacts == 40i64
-    match role.last_overwrite {
-        .Some(k) => { assert k[0u64] == 9u8 }
-        .None => { assert false }
-    }
+    assert role.app.overwrites.len() == 1u64
+    assert role.app.overwrites[0u64][0u64] == 9u8
 
-    // all permanent contacts favourites: no overwrite, last_overwrite cleared
+    // all permanent contacts favourites: no new overwrite callback
     let j: u64 = 8u64
     while j < 40u64 {
         let c: meshblood.core.ContactInfo = role.contacts[j]
@@ -339,10 +515,7 @@ test "base_chat_mesh: allocate_contact_slot overwrites the oldest non-favourite 
         j += 1u64
     }
     assert role.allocate_contact_slot(false) == -1i64
-    match role.last_overwrite {
-        .Some(v) => { assert false }
-        .None => {}
-    }
+    assert role.app.overwrites.len() == 1u64
 }
 
 test "base_chat_mesh: add_contact uses a transient slot for ADV_TYPE_NONE and clears shared_secret_valid" {
@@ -603,7 +776,7 @@ priv fn bcm_require_packet(move out: Option<meshblood.core.Packet>) -> meshblood
     }
 }
 
-priv fn bcm_add_peer(mut role: meshblood.core.BaseChatMesh<MockRng, MockClock, MockManager, MockAirtime>, typ: u8) -> i64 {
+priv fn bcm_add_peer(mut role: meshblood.core.BaseChatMesh<MockRng, MockClock, MockManager, MockAirtime, MockApp>, typ: u8) -> i64 {
     let peer = bcm_contact_named(typ, 1u32, "Peer")
     let id = meshblood.core.LocalIdentity.from_seed(bcm_seed_of(7u8))
     peer.id = meshblood.core.Identity.from_bytes(id.pub_key)
@@ -923,7 +1096,7 @@ test "base_chat_mesh: channel add/find, sparse set, bounded hash matches, and no
     assert wide.channel.hash[0u64] == 174u8 && wide.channel.secret[31u64] == 32u8
     assert role.find_channel_idx(wide.channel) == 1i64
 
-    let no_channels = meshblood.core.BaseChatMesh.new_with_channel_capacity(meshblood.core.LocalIdentity.new(), MockRng.new(1u32), MockClock.new(0u64), MockManager.new(), MockAirtime { per_byte: 0u32 }, 0u64)
+    let no_channels = meshblood.core.BaseChatMesh.new_with_channel_capacity(meshblood.core.LocalIdentity.new(), MockRng.new(1u32), MockClock.new(0u64), MockManager.new(), MockAirtime { per_byte: 0u32 }, bcm_new_app(), 0u64)
     assert no_channels.add_channel("Off", "AQIDBAUGBwgJCgsMDQ4PEA==") == -1i64
     assert !no_channels.get_channel(0i64, mut c) && !no_channels.set_channel(0i64, c)
     assert no_channels.find_channel_idx(c.channel) == -1i64
@@ -963,4 +1136,360 @@ test "base_chat_mesh: retransmit jitter uses role airtime and the HostServices R
     pkt.payload_len = 10u16
     assert role.get_retransmit_delay(pkt) == 72u32 // (((12 * 3) * 52 / 50) / 2) * 4
     assert role.rng.next == 6u32
+}
+
+// ── Slice 12c: receive, callbacks and deferred replies ────────────────────────
+
+priv fn bcm_receive_peer(mut role: meshblood.core.BaseChatMesh<MockRng, MockClock, MockManager, MockAirtime, MockApp>) -> [u8; 32] {
+    let idx: i64 = bcm_add_peer(mut role, meshblood.core.ADV_TYPE_CHAT)
+    let hash: [u8; 1] = [role.contacts[idx.to_u64()].id.pub_key[0u64]]
+    assert role.search_peers_by_hash(hash) == 1i64
+    let secret: [u8; 32] = [0u8; 32]
+    role.get_peer_shared_secret(mut secret, 0i64)
+    secret
+}
+
+test "base_chat_mesh: signed radio advert stores a normalized blob and discovers a chat contact" {
+    let remote = bcm_make_node(bcm_new_role(7u8))
+    let n = bcm_make_node(bcm_new_role(1u8))
+    n.radio.est_airtime_per_byte = 0u32
+    n.host.role.rtc_now = 110u32
+    let rtc: MockRtc = MockRtc.new(55u32)
+    let p = bcm_require_packet(meshblood.core.BaseChatMesh.create_self_advert_at(mut remote.host.role, remote.host.mesh, mut remote.d, mut rtc, "Peer", 12.5f64, 0.0f64 - 1.25f64))
+    p.header = (p.header & 0xFCu8) | meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD
+    p.transport_codes[0u64] = 77u16
+    p.path_len = 65u16
+    p.path[0u64] = 11u8
+    p.path[1u64] = 12u8
+    bcm_load_frame(mut n.radio, p)
+    n.begin()
+    n.r#loop()
+    assert n.d.n_recv_flood == 1u32 && n.host.role.advert_calls == 1u64
+    assert n.host.role.num_contacts == 9i64
+    let c = n.host.role.contacts[8u64]
+    assert c.name_is("Peer") && c.typ == meshblood.core.ADV_TYPE_CHAT
+    assert c.id.matches_pub_key(remote.host.role.self_id.pub_key)
+    assert c.gps_lat == 12500000i32 && c.gps_lon == -1250000i32
+    assert c.last_advert_timestamp == 55u32 && c.lastmod == 110u32
+    assert c.out_path_len == meshblood.core.OUT_PATH_UNKNOWN && !c.shared_secret_valid
+    assert n.host.role.app.discover_calls == 1u64 && n.host.role.app.discover_idx == 8i64
+    assert !n.host.role.app.discover_new && n.host.role.app.discover_path_len == 65u8
+    assert n.host.role.pending_sends.len() == 0u64 && n.host.role.app.blob_writes == 1u64
+    let buf: [u8; 255] = [0u8; 255]
+    let len: u8 = n.host.role.export_contact_from_app(8i64, mut buf)
+    let stored = meshblood.core.Packet.new()
+    assert stored.read_from(buf[0u64..len.to_u64()])
+    assert stored.route_type() == meshblood.core.ROUTE_TYPE_FLOOD && stored.path_len == 65u16
+    assert stored.path[1u64] == 12u8 && stored.payload_len == p.payload_len
+    assert bcm_bytes_eq(stored.payload[0u64..p.payload_len.to_u64()], p.payload[0u64..p.payload_len.to_u64()])
+    assert n.host.role.queue_share_contact_zero_hop(8i64)
+    meshblood.core.BaseChatMesh.flush_pending(mut n.host.role, mut n.host.mesh, mut n.d)
+    assert n.host.role.mgr.out_packets.len() == 1u64
+    let shared = copy_packet(n.host.role.mgr.out_packets[0u64])
+    assert shared.route_type() == meshblood.core.ROUTE_TYPE_TRANSPORT_DIRECT && shared.path_len == 0u16
+    assert shared.transport_codes[0u64] == 0u16 && shared.transport_codes[1u64] == 0u16
+}
+
+test "base_chat_mesh: newer adverts promote anon slots and later updates preserve learned state" {
+    let b = bcm_new_role(1u8)
+    let id = meshblood.core.Identity.from_bytes(bcm_pubkey_first(77u8))
+    let anon = bcm_contact_named(meshblood.core.ADV_TYPE_NONE, 1u32, "Anon")
+    anon.id = id
+    anon.last_advert_timestamp = 20u32
+    assert b.add_contact(anon)
+    let pkt = meshblood.core.Packet.new()
+    let app: [u8; 2] = [129u8, 65u8]
+    let shorter: [u8; 2] = [129u8, 66u8]
+    b.on_advert_recv(mut pkt, id, 20u32, app)
+    assert b.num_contacts == 8i64 && !b.contacts[0u64].is_empty_slot() && b.app.blob_writes == 0u64
+    b.on_advert_recv(mut pkt, id, 21u32, app)
+    assert b.num_contacts == 9i64 && b.contacts[0u64].is_empty_slot()
+    assert b.contacts[8u64].name_is("A")
+    b.contacts[8u64].out_path_len = 1u8
+    b.contacts[8u64].out_path[0u64] = 31u8
+    b.contacts[8u64].gps_lat = 42i32
+    b.contacts[8u64].sync_since = 10u32
+    b.contacts[8u64].shared_secret_valid = true
+    b.on_advert_recv(mut pkt, id, 22u32, shorter)
+    assert b.num_contacts == 9i64 && b.contacts[8u64].name_is("B")
+    assert b.contacts[8u64].gps_lat == 42i32 && b.contacts[8u64].sync_since == 10u32
+    assert b.contacts[8u64].out_path_len == 1u8 && b.contacts[8u64].out_path[0u64] == 31u8
+    assert b.contacts[8u64].shared_secret_valid
+    assert b.app.blob_writes == 2u64 && b.app.discover_calls == 2u64
+}
+
+test "base_chat_mesh: type and hop gates report discoveries without storing contacts" {
+    let b = bcm_new_role(1u8)
+    let id = meshblood.core.Identity.from_bytes(bcm_pubkey_first(77u8))
+    let pkt = meshblood.core.Packet.new()
+    let unnamed: [u8; 1] = [1u8]
+    let app: [u8; 2] = [129u8, 65u8]
+    b.on_advert_recv(mut pkt, id, 9u32, unnamed)
+    assert b.app.discover_calls == 0u64
+    b.app.auto_add_chat = false
+    b.on_advert_recv(mut pkt, id, 9u32, app)
+    assert b.app.discover_calls == 1u64 && b.app.discover_idx == -1i64 && b.app.discover_new
+    assert bcm_bytes_eq(b.app.discover_key, id.pub_key)
+    b.app.auto_add_chat = true
+    b.app.max_hops = 1u8
+    pkt.path_len = 65u16 // one two-byte hash is still one hop
+    b.on_advert_recv(mut pkt, id, 9u32, app)
+    assert b.app.discover_calls == 2u64 && b.app.discover_path_len == 65u8
+    assert b.num_contacts == 8i64 && b.app.blob_writes == 0u64 && b.app.full_calls == 0u64
+    b.app.auto_add_enabled = false // pinned receive path uses the type policy, not this hook
+    pkt.path_len = 64u16 // two-byte hash encoding, zero hops
+    b.on_advert_recv(mut pkt, id, 9u32, app)
+    assert b.num_contacts == 9i64 && b.app.discover_idx == 8i64
+}
+
+test "base_chat_mesh: full advert table notifies and later calls the overwrite hook before storing" {
+    let b = bcm_new_role(1u8)
+    b.num_contacts = 40i64
+    let victim = meshblood.core.Identity.from_bytes(bcm_pubkey_first(55u8))
+    b.contacts[8u64].id = victim
+    let id = meshblood.core.Identity.from_bytes(bcm_pubkey_first(77u8))
+    let pkt = meshblood.core.Packet.new()
+    let app: [u8; 2] = [129u8, 65u8]
+    b.on_advert_recv(mut pkt, id, 9u32, app)
+    assert b.app.full_calls == 1u64 && b.app.discover_idx == -1i64 && b.app.blob_writes == 0u64
+    b.app.overwrite_when_full = true
+    b.on_advert_recv(mut pkt, id, 9u32, app)
+    assert b.app.full_calls == 1u64 && b.app.discover_idx == 8i64 && b.app.blob_writes == 1u64
+    assert b.app.overwrites.len() == 1u64 && bcm_bytes_eq(b.app.overwrites[0u64], victim.pub_key)
+    assert b.contacts[8u64].id.matches(id) && b.num_contacts == 40i64
+}
+
+test "base_chat_mesh: encrypted flood text delivers through MeshNode then flushes a path ACK" {
+    let remote = bcm_make_node(bcm_new_role(7u8))
+    let n = bcm_make_node(bcm_new_role(1u8))
+    n.radio.est_airtime_per_byte = 0u32
+    n.host.role.rtc_now = 88u32
+    let idx: i64 = bcm_add_peer(mut n.host.role, meshblood.core.ADV_TYPE_CHAT)
+    let dest = meshblood.core.Identity.from_bytes(n.host.role.self_id.pub_key)
+    let secret: [u8; 32] = remote.host.role.self_id.calc_shared_secret(dest.pub_key)
+    let data: [u8; 9] = [11u8, 0u8, 0u8, 0u8, 1u8, 72u8, 105u8, 0u8, 5u8]
+    let p = bcm_require_packet(meshblood.core.Mesh.create_datagram(remote.host.mesh, mut remote.host.role, mut remote.d, meshblood.core.PAYLOAD_TYPE_TXT_MSG, dest, secret, data))
+    p.header = p.header | meshblood.core.ROUTE_TYPE_FLOOD
+    p.path_len = 1u16
+    p.path[0u64] = 31u8
+    bcm_load_frame(mut n.radio, p)
+    n.begin()
+    n.r#loop()
+    assert n.host.role.peer_data_calls == 1u64 && n.host.role.app.message_calls == 1u64
+    assert n.host.role.app.message_idx == idx && n.host.role.app.message_ts == 11u32
+    assert bcm_bytes_eq(n.host.role.app.text, data[5u64..7u64]) && n.host.role.contacts[8u64].lastmod == 88u32
+    assert n.host.role.pending_sends.len() == 1u64 && n.host.role.mgr.out_packets.len() == 0u64
+    meshblood.core.BaseChatMesh.flush_pending(mut n.host.role, mut n.host.mesh, mut n.d)
+    assert n.host.role.pending_sends.len() == 0u64 && n.host.role.mgr.out_packets.len() == 1u64
+    let ret = copy_packet(n.host.role.mgr.out_packets[0u64])
+    assert ret.payload_type() == meshblood.core.PAYLOAD_TYPE_PATH && ret.is_route_flood()
+    assert n.host.role.mgr.out_priority[0u64] == 2u8 && n.host.role.mgr.out_sched[0u64] == 1200u64
+    let plain: [u8; 16] = [0u8; 16]
+    assert meshblood.core.mac_then_decrypt(secret, mut plain, ret.payload[2u64..ret.payload_len.to_u64()]) == 16u64
+    let expected: [u8; 4] = [0u8; 4]
+    meshblood.core.sha256_two(mut expected, data[0u64..7u64], remote.host.role.self_id.pub_key)
+    assert plain[0u64] == 1u8 && plain[1u64] == 31u8 && plain[2u64] == meshblood.core.PAYLOAD_TYPE_ACK
+    assert bcm_bytes_eq(plain[3u64..7u64], expected) && plain[7u64] == 5u8 && plain[8u64] == 1u8
+    meshblood.core.BaseChatMesh.flush_pending(mut n.host.role, mut n.host.mesh, mut n.d)
+    assert n.host.role.mgr.out_packets.len() == 1u64
+}
+
+test "base_chat_mesh: invalid peer text is dropped and signed text sends a four-byte direct ACK" {
+    let n = bcm_make_node(bcm_new_role(1u8))
+    let secret: [u8; 32] = bcm_receive_peer(mut n.host.role)
+    n.host.role.contacts[8u64].out_path_len = 0u8
+    n.host.role.rtc_now = 50u32
+    let pkt = meshblood.core.Packet.new()
+    pkt.header = meshblood.core.ROUTE_TYPE_DIRECT
+    let bad: [u8; 7] = [9u8, 0u8, 0u8, 0u8, 0u8, 1u8, 65u8]
+    n.host.role.on_peer_data_recv(mut pkt, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0i64, secret, bad)
+    assert n.host.role.app.message_calls == 0u64 && n.host.role.pending_sends.len() == 0u64
+    let signed: [u8; 11] = [9u8, 0u8, 0u8, 0u8, 8u8, 1u8, 2u8, 3u8, 4u8, 65u8, 0u8]
+    n.host.role.on_peer_data_recv(mut pkt, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0i64, secret, signed)
+    assert n.host.role.app.signed_calls == 1u64 && n.host.role.contacts[8u64].sync_since == 9u32
+    assert n.host.role.contacts[8u64].lastmod == 50u32
+    assert bcm_bytes_eq(n.host.role.app.signed_prefix, signed[5u64..9u64])
+    assert bcm_bytes_eq(n.host.role.app.text, signed[9u64..10u64])
+    meshblood.core.BaseChatMesh.flush_pending(mut n.host.role, mut n.host.mesh, mut n.d)
+    let ack = copy_packet(n.host.role.mgr.out_packets[0u64])
+    let expected: [u8; 4] = [0u8; 4]
+    meshblood.core.sha256_two(mut expected, signed[0u64..10u64], n.host.role.self_id.pub_key)
+    assert ack.is_route_direct() && ack.payload_type() == meshblood.core.PAYLOAD_TYPE_ACK
+    assert ack.payload_len == 4u16 && bcm_bytes_eq(ack.payload[0u64..4u64], expected)
+}
+
+test "base_chat_mesh: CLI command replies use a distinct timestamp and app flood scope" {
+    let n = bcm_make_node(bcm_new_role(1u8))
+    let secret: [u8; 32] = bcm_receive_peer(mut n.host.role)
+    n.host.role.rtc_now = 42u32
+    n.host.role.app.cli_reply.push(79u8)
+    n.host.role.app.cli_reply.push(75u8)
+    n.host.role.app.flood_scope.codes = Option.Some([77u16, 78u16])
+    n.host.role.app.flood_scope.hash_size = 2u8
+    let pkt = meshblood.core.Packet.new()
+    pkt.header = meshblood.core.ROUTE_TYPE_DIRECT
+    let cmd: [u8; 7] = [42u8, 0u8, 0u8, 0u8, 12u8, 120u8, 0u8]
+    n.host.role.on_peer_data_recv(mut pkt, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0i64, secret, cmd)
+    assert n.host.role.app.cli_calls == 1u64 && bcm_bytes_eq(n.host.role.app.text, cmd[5u64..6u64])
+    assert n.host.role.last_unique_ts == 42u32 && n.host.role.pending_sends.len() == 1u64
+    let reply: [u8; 7] = [43u8, 0u8, 0u8, 0u8, 4u8, 79u8, 75u8]
+    n.host.role.on_peer_data_recv(mut pkt, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0i64, secret, reply)
+    assert n.host.role.app.command_data_calls == 1u64 && n.host.role.pending_sends.len() == 1u64
+    meshblood.core.BaseChatMesh.flush_pending(mut n.host.role, mut n.host.mesh, mut n.d)
+    let sent = copy_packet(n.host.role.mgr.out_packets[0u64])
+    assert sent.payload_type() == meshblood.core.PAYLOAD_TYPE_TXT_MSG
+    assert sent.route_type() == meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD && sent.path_len == 64u16
+    assert sent.transport_codes[0u64] == 77u16 && n.host.role.mgr.out_sched[0u64] == 1600u64
+    let plain: [u8; 16] = [0u8; 16]
+    assert meshblood.core.mac_then_decrypt(secret, mut plain, sent.payload[2u64..sent.payload_len.to_u64()]) == 16u64
+    assert bcm_bytes_eq(plain[0u64..7u64], reply)
+}
+
+test "base_chat_mesh: contact requests flush in order and keep the receive-time direct path" {
+    let n = bcm_make_node(bcm_new_role(1u8))
+    let secret: [u8; 32] = bcm_receive_peer(mut n.host.role)
+    n.host.role.app.request_reply.push(99u8)
+    let pkt = meshblood.core.Packet.new()
+    pkt.header = meshblood.core.ROUTE_TYPE_FLOOD
+    let req: [u8; 5] = [14u8, 0u8, 0u8, 0u8, 25u8]
+    n.host.role.on_peer_data_recv(mut pkt, meshblood.core.PAYLOAD_TYPE_REQ, 0i64, secret, req)
+    n.host.role.contacts[8u64].out_path_len = 1u8
+    n.host.role.contacts[8u64].out_path[0u64] = 66u8
+    pkt.header = meshblood.core.ROUTE_TYPE_DIRECT
+    n.host.role.on_peer_data_recv(mut pkt, meshblood.core.PAYLOAD_TYPE_REQ, 0i64, secret, req)
+    n.host.role.contacts[8u64].out_path[0u64] = 77u8
+    assert n.host.role.app.request_calls == 2u64 && n.host.role.app.request_idx == 8i64
+    assert n.host.role.app.request_ts == 14u32 && bcm_bytes_eq(n.host.role.app.request_data, req[4u64..5u64])
+    assert n.host.role.pending_sends.len() == 2u64 && n.host.role.mgr.out_packets.len() == 0u64
+    meshblood.core.BaseChatMesh.flush_pending(mut n.host.role, mut n.host.mesh, mut n.d)
+    let first = copy_packet(n.host.role.mgr.out_packets[0u64])
+    let second = copy_packet(n.host.role.mgr.out_packets[1u64])
+    assert first.payload_type() == meshblood.core.PAYLOAD_TYPE_PATH && first.is_route_flood()
+    assert second.payload_type() == meshblood.core.PAYLOAD_TYPE_RESPONSE && second.is_route_direct()
+    assert second.path_len == 1u16 && second.path[0u64] == 66u8
+    assert n.host.role.mgr.out_sched[0u64] == 1300u64 && n.host.role.mgr.out_sched[1u64] == 1300u64
+    let plain: [u8; 16] = [0u8; 16]
+    assert meshblood.core.mac_then_decrypt(secret, mut plain, first.payload[2u64..first.payload_len.to_u64()]) == 16u64
+    assert plain[0u64] == 0u8 && plain[1u64] == meshblood.core.PAYLOAD_TYPE_RESPONSE && plain[2u64] == 99u8
+}
+
+test "base_chat_mesh: path callback can override learning and default consumes an embedded ACK" {
+    let b = bcm_new_role(1u8)
+    let secret: [u8; 32] = bcm_receive_peer(mut b)
+    let pkt = meshblood.core.Packet.new()
+    pkt.header = meshblood.core.ROUTE_TYPE_FLOOD
+    let path: [u8; 2] = [52u8, 53u8]
+    let ack: [u8; 4] = [10u8, 0u8, 0u8, 0u8]
+    b.app.expected_ack = 10u32
+    b.app.expected_idx = 8i64
+    b.txt_send_timeout = 1000u64
+    b.rtc_now = 123u32
+    b.app.path_override = Option.Some(false)
+    assert !b.on_peer_path_recv(mut pkt, 0i64, secret, path, 65u8, meshblood.core.PAYLOAD_TYPE_ACK, ack)
+    assert b.contacts[8u64].out_path_len == meshblood.core.OUT_PATH_UNKNOWN && b.app.ack_calls == 0u64
+    b.app.path_override = Option.None
+    assert b.on_peer_path_recv(mut pkt, 0i64, secret, path, 65u8, meshblood.core.PAYLOAD_TYPE_ACK, ack)
+    assert b.contacts[8u64].out_path_len == 65u8 && bcm_bytes_eq(b.contacts[8u64].out_path[0u64..2u64], path)
+    assert b.contacts[8u64].lastmod == 123u32 && b.app.path_updates == 1u64
+    assert b.app.ack_calls == 1u64 && b.txt_send_timeout == 0u64
+    assert b.pending_sends.len() == 0u64 // Mesh owns immediate reciprocal PATH
+}
+
+test "base_chat_mesh: matching flooded ACK marks the input and queues a direct return-path retry" {
+    let n = bcm_make_node(bcm_new_role(1u8))
+    let idx: i64 = bcm_add_peer(mut n.host.role, meshblood.core.ADV_TYPE_CHAT)
+    let pkt = meshblood.core.Packet.new()
+    pkt.header = meshblood.core.ROUTE_TYPE_FLOOD
+    pkt.path_len = 1u16
+    pkt.path[0u64] = 43u8
+    n.host.role.txt_send_timeout = 1011u64
+    n.host.role.contacts[8u64].out_path_len = 1u8
+    n.host.role.contacts[8u64].out_path[0u64] = 44u8
+    n.host.role.app.expected_ack = 10u32
+    n.host.role.app.expected_idx = idx
+    n.host.role.on_ack_recv(mut pkt, 9u32)
+    assert pkt.is_route_flood() && n.host.role.txt_send_timeout == 1011u64
+    assert n.host.role.pending_sends.len() == 0u64
+    n.host.role.on_ack_recv(mut pkt, 10u32)
+    assert pkt.is_marked_do_not_retransmit() && n.host.role.txt_send_timeout == 0u64
+    assert n.host.role.app.ack_calls == 2u64 && n.host.role.app.retry_calls == 1u64
+    assert n.host.role.pending_sends.len() == 1u64
+    meshblood.core.BaseChatMesh.flush_pending(mut n.host.role, mut n.host.mesh, mut n.d)
+    let retry = copy_packet(n.host.role.mgr.out_packets[0u64])
+    assert retry.is_route_direct() && retry.payload_type() == meshblood.core.PAYLOAD_TYPE_PATH
+    assert retry.path_len == 1u16 && retry.path[0u64] == 44u8 && n.host.role.mgr.out_sched[0u64] == 4000u64
+    let plain: [u8; 16] = [0u8; 16]
+    let secret: [u8; 32] = n.host.role.contacts[8u64].shared_secret
+    assert meshblood.core.mac_then_decrypt(secret, mut plain, retry.payload[2u64..retry.payload_len.to_u64()]) == 16u64
+    assert plain[0u64] == 1u8 && plain[1u64] == 43u8 && plain[2u64] == 0xFFu8
+}
+
+test "base_chat_mesh: a flooded response notifies the app and its retry override suppresses the default" {
+    let b = bcm_new_role(1u8)
+    let secret: [u8; 32] = bcm_receive_peer(mut b)
+    let pkt = meshblood.core.Packet.new()
+    pkt.header = meshblood.core.ROUTE_TYPE_FLOOD
+    let resp: [u8; 2] = [64u8, 65u8]
+    b.on_peer_data_recv(mut pkt, meshblood.core.PAYLOAD_TYPE_RESPONSE, 0i64, secret, resp)
+    assert b.app.response_calls == 1u64 && b.app.retry_calls == 0u64
+    b.contacts[8u64].out_path_len = 0u8
+    b.app.handled_retry = true
+    b.on_peer_data_recv(mut pkt, meshblood.core.PAYLOAD_TYPE_RESPONSE, 0i64, secret, resp)
+    assert b.app.response_calls == 2u64 && b.app.retry_calls == 1u64
+    assert bcm_bytes_eq(b.app.response_data, resp) && b.pending_sends.len() == 0u64
+}
+
+test "base_chat_mesh: group text is C-string bounded and group binary uses declared length" {
+    let b = bcm_new_role(1u8)
+    let pkt = meshblood.core.Packet.new()
+    let ch = meshblood.core.GroupChannel { hash: [78u8], secret: [7u8; 32] }
+    let text: [u8; 8] = [7u8, 0u8, 0u8, 0u8, 3u8, 65u8, 0u8, 66u8]
+    b.on_group_data_recv(mut pkt, meshblood.core.PAYLOAD_TYPE_GRP_TXT, ch, text[0u64..4u64])
+    assert b.app.channel_calls == 0u64
+    b.on_group_data_recv(mut pkt, meshblood.core.PAYLOAD_TYPE_GRP_TXT, ch, text)
+    assert b.app.channel_calls == 1u64 && b.app.channel_ts == 7u32 && b.app.channel_hash == 78u8
+    assert bcm_bytes_eq(b.app.channel_text, text[5u64..6u64])
+    text[4u64] = 4u8
+    b.on_group_data_recv(mut pkt, meshblood.core.PAYLOAD_TYPE_GRP_TXT, ch, text)
+    assert b.app.channel_calls == 1u64
+    let data: [u8; 6] = [52u8, 18u8, 2u8, 42u8, 0u8, 55u8]
+    b.on_group_data_recv(mut pkt, meshblood.core.PAYLOAD_TYPE_GRP_DATA, ch, data[0u64..4u64])
+    assert b.app.channel_data_calls == 0u64
+    b.on_group_data_recv(mut pkt, meshblood.core.PAYLOAD_TYPE_GRP_DATA, ch, data)
+    assert b.app.channel_data_calls == 1u64 && b.app.channel_data_type == 0x1234u16
+    assert bcm_bytes_eq(b.app.channel_data, data[3u64..5u64]) && b.pending_sends.len() == 0u64
+}
+
+test "base_chat_mesh: loop timeout fires once strictly after the deadline across wrap" {
+    let b = bcm_new_role(1u8)
+    b.txt_send_timeout = 0xFFFFFFFEu64
+    b.clock.now = b.txt_send_timeout
+    b.check_loop()
+    assert b.app.timeout_calls == 0u64 && b.txt_send_timeout == 0xFFFFFFFEu64
+    b.clock.now = 1u64
+    b.check_loop()
+    assert b.app.timeout_calls == 1u64 && b.txt_send_timeout == 0u64
+    b.check_loop()
+    assert b.app.timeout_calls == 1u64
+}
+
+
+test "base_chat_mesh: a pending direct ACK does not retry after the packet pool refuses allocation" {
+    let n = bcm_make_node(bcm_new_role(1u8))
+    let secret: [u8; 32] = bcm_receive_peer(mut n.host.role)
+    n.host.role.contacts[8u64].out_path_len = 0u8
+    let pkt = meshblood.core.Packet.new()
+    pkt.header = meshblood.core.ROUTE_TYPE_DIRECT
+    let text: [u8; 6] = [7u8, 0u8, 0u8, 0u8, 0u8, 65u8]
+    n.host.role.on_peer_data_recv(mut pkt, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0i64, secret, text)
+    assert n.host.role.app.message_calls == 1u64 && n.host.role.pending_sends.len() == 1u64
+    assert n.host.role.pending_sends[0u64].data.len() == 6u64
+    assert n.host.role.pending_sends[0u64].data[4u64] == 0u8
+    n.host.role.mgr.alloc_ok = false
+    meshblood.core.BaseChatMesh.flush_pending(mut n.host.role, mut n.host.mesh, mut n.d)
+    assert n.host.role.pending_sends.len() == 0u64 && n.host.role.mgr.out_packets.len() == 0u64
+    assert (n.d.err_flags & meshblood.core.ERR_EVENT_FULL) != 0u16
+    n.host.role.mgr.alloc_ok = true
+    meshblood.core.BaseChatMesh.flush_pending(mut n.host.role, mut n.host.mesh, mut n.d)
+    assert n.host.role.mgr.out_packets.len() == 0u64
 }

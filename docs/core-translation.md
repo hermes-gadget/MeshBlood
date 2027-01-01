@@ -1277,3 +1277,172 @@ All remaining slice 11 role methods and free `has_next` now take the generic rol
 - **Login and requests:** `send_login` returns `(status, login_key, est_timeout)` with a successful key equal to the first four recipient key bytes, little-endian; this is the companion's `pending_login` response match key (`MyMesh.cpp:1568–1585`), **not an ACK**. Pinned `BaseChatMesh::sendLogin` does not set `expected_ack` or a text timeout (`:620–653`). Room logins include `sync_since` after the unique timestamp, and the password is limited to 15 C-string bytes (no terminator on the wire). `send_anon_req`, `send_request`, and `send_request_data` return `(status, tag, est_timeout)`; tag is the little-endian unique timestamp. The typed request carries one type byte, four zero reserved bytes, then four RNG bytes. Raw request length is bounded as upstream; anon input exceeding its temporary buffer is rejected before composing (`:655–732`). C-string lengths stop at the first NUL; group text and other byte slices use all supplied bytes within the relevant limit.
 - **Connections:** Scan order and deadlines follow `BaseChatMesh.cpp:734–849`: prefer an existing active match, otherwise use the last free slot. Stopping/expiry clears activity/timer/ACK but leaves the server ID, and stopping searches even inactive retained IDs. A four-byte ACK match clears the expected ACK and updates activity before contact lookup; result is the contact index or `-1`. Matches and reschedules are separate from text tracking. `check_connections` expires at 2.5× the keep-alive interval (integer seconds); a strictly passed millis deadline sends only via a known path, storing the keep-alive ACK before allocation and rescheduling even if allocation fails. Unknown contact/path simply waits for a later scan. No new periodic driver is added.
 - **Slice 12c:** `on_advert_recv`, `on_peer_data_recv`, `on_peer_path_recv`, `on_ack_recv`, and `on_group_data_recv` retain the counters (peer-path returns false). `onContactPathRecv`, `handleReturnPathRetry`, receive-side storage/discovery, UI hooks, pending-send intents/flush and `loop()` including import loopback and timeout handling remain deferred. Inherited no-op hooks are unchanged.
+
+### Slice 12c — BaseChatMesh receive path, app callbacks, pending sends, loop
+
+Completes `helpers/BaseChatMesh.{h,cpp}`. Three pieces, one structural departure already announced
+in 12b:
+
+1. **App callbacks (`ChatMeshApp`).** Upstream `BaseChatMesh` is abstract: its receive functions
+   call protected virtuals that the concrete app (`examples/companion_radio/MyMesh.cpp`, the
+   repeater, room server, sensor) overrides. Blood has no inheritance, so the app is a trait
+   implemented by a value stored on the role:
+
+       pub trait ChatMeshApp {
+           // one method per upstream BaseChatMesh virtual, upstream spelling in snake_case:
+           // is_auto_add_enabled, should_auto_add_contact_type, on_contacts_full,
+           // should_overwrite_when_full, get_auto_add_max_hops, on_contact_overwrite,
+           // on_discovered_contact, process_ack, on_contact_path_updated, on_contact_path_recv,
+           // on_message_recv, on_command_data_recv, on_cli_command_recv, on_signed_message_recv,
+           // on_channel_message_recv, on_channel_data_recv, on_contact_request,
+           // on_contact_response, on_send_timeout, handle_return_path_retry
+           // (signatures: upstream arguments; ContactInfo&/const ContactInfo& become the
+           // absolute contact index i64; char* reply buffers become mut reply: [u8] with a
+           // returned length where upstream returns one; text as str or [u8]).
+       }
+
+   `BaseChatMesh<G, C, M, A, P: ChatMeshApp>` gains `pub app: P`;
+   `new(move self_id, move rng, move clock, move mgr, move airtime, move app)`. Config virtuals
+   that 12b had turned into fields (`overwrite_when_full`, `last_overwrite`) move to the trait
+   (`should_overwrite_when_full`, `on_contact_overwrite`) so `allocate_contact_slot` takes the
+   role and calls `b.app`. App callbacks receive only their own `mut a: Self` and value/slice
+   arguments — they cannot borrow the chat state (Blood aliasing); anything the app wants to send
+   from a callback is queued in app state and sent by the driver after the hook returns, and the
+   protocol replies upstream builds from callback outputs (CLI reply text, contact-request reply
+   bytes) are returned through the reply buffer as upstream does.
+
+2. **Receive functions** (upstream bodies, verbatim semantics): `on_advert_recv`, `on_peer_data_recv`
+   (TXT_MSG plain/CLI_DATA/CLI_COMMAND/SIGNED_PLAIN, REQ, RESPONSE, ANON_REQ handling, path
+   returns, acks, CLI reply), `on_peer_path_recv`, `on_contact_path_recv`, `on_ack_recv`,
+   `handle_return_path_retry`, `on_group_data_recv`, `search_channels_by_hash` (already real). The
+   `impl MeshHooks for BaseChatMesh` hooks call them with `h` (the role) and `h.app`.
+
+3. **Sends from hooks → `pending_sends` + `flush_pending`** (as announced in 12b): hooks cannot
+   reach `Mesh<T>`/`Dispatcher`, so the receive functions push a `PendingSend` for every upstream
+   `createPathReturn`/`createDatagram`/`createAck`/`sendAckTo`/`sendFloodScoped`/`sendDirect`
+   issued inside them; `BaseChatMesh.flush_pending(mut b, mut m: Mesh<T>, mut d: Dispatcher)`
+   (called by the driver right after `Mesh.on_recv_packet`, same loop pass) builds each packet
+   with the upstream `Mesh.create_*`/`send_*` function (role as hook host) and clears the queue.
+   `PendingSend` carries exactly the upstream call arguments.
+
+4. **`loop()`** becomes the role-side step `BaseChatMesh.check_loop(mut b)`: the `txt_send_timeout`
+   expiry calls `app.on_send_timeout()` and clears the timer; upstream `_pendingLoopback`
+   (the packet returned by `import_contact`) is the driver's business (`Mesh.on_recv_packet`
+   then `Dispatcher.release_packet`), as is `Mesh.loop()` itself.
+
+Deviation note for the ledger: the receive path is synchronous like upstream except that packets
+the role originates inside a hook are queued and sent by `flush_pending` at the end of the same
+loop pass (upstream sends them immediately inside the hook).
+
+#### Slice 12c contract (folded from the worker draft, 2027-01-01)
+
+# Slice 12c — BaseChatMesh receive path
+
+Status: **ported, unverified**. Source: MeshCore pin `0ec908371c9e3e6c9244edff323990cfcf794a88`, `src/helpers/BaseChatMesh.cpp:123–462,1005–1019` and `BaseChatMesh.h:104–134,185–186`. The controller owns compilation and test execution. This draft supersedes the slice 12b receive placeholders; it does not port `examples/companion_radio/MyMesh.cpp`.
+
+## Role and app API
+
+`B = BaseChatMesh<G, C, M, A, P>` with `G: Rng`, `C: MillisecondClock`, `M: PacketManager`, `A: AirtimeEstimator`, `P: ChatMeshApp`. The role owns `pub app: P` and `pub pending_sends: Vec<PendingSend>`, initially empty. `MeshHooks` and `HostServices` retain their signatures. The five old hook counters still count calls through `MeshHooks`; direct calls to the inherent receive functions bypass those counters.
+
+```text
+BaseChatMesh.new(move self_id: LocalIdentity, move rng: G, move clock: C, move mgr: M,
+                 move airtime: A, move app: P) -> B
+BaseChatMesh.new_with_channel_capacity(move self_id: LocalIdentity, move rng: G, move clock: C,
+                                       move mgr: M, move airtime: A, move app: P,
+                                       channel_capacity: u64) -> B
+```
+
+Every previous role method and the free `has_next` now refers to the five-parameter role and requires `P: ChatMeshApp`; apart from the two constructors, existing public argument and return lists are unchanged. `overwrite_when_full` and `last_overwrite` are replaced by app policy and notification. `send_timeouts` moves out of the role: timeout wrappers call the app, which can use `ChatSendTimeouts.new()` and its `calc_flood_timeout_millis_for(s: ChatSendTimeouts, pkt_airtime_millis: u32) -> u32` and `calc_direct_timeout_millis_for(s: ChatSendTimeouts, pkt_airtime_millis: u32, path_len: u8) -> u32` helpers for the 12b coefficients and wrapping arithmetic. Explicit `AdvertBlobStore`, `export_contact`, `share_contact_zero_hop`, and `import_contact` keep their prior APIs. Scope wrappers now obtain framing from the app; `ChatFloodScope.new()` preserves the 12b plain flood, one-byte hash default.
+
+All methods below are required; the receiver is read-only where shown. App callbacks cannot borrow `B`, its contact table, or the sibling Mesh/Dispatcher. A contact argument becomes its absolute index, including anon slots. Discovery also passes a short-lived `mut contact: ContactInfo` snapshot so a detached discovery (`idx == -1`) can be inspected. Mutations to a stored contact snapshot are committed on return. `process_ack` returns the live contact index on a match, `-1` otherwise. `on_contact_path_recv` returns `None` to delegate to base, or `Some(decision)` to replace base logic and return that reciprocal-path decision. `handle_return_path_retry` returns `true` to replace/suppress base retry, `false` to use it. `is_auto_add_enabled` is not consulted by the pinned receive code; `should_auto_add_contact_type` decides type policy. `save_prefs` and `enter_cli_rescue` are exposed but not called by this slice.
+
+```blood
+pub trait ChatMeshApp {
+    fn is_auto_add_enabled(a: Self) -> bool;
+    fn should_auto_add_contact_type(a: Self, typ: u8) -> bool;
+    fn on_contacts_full(mut a: Self);
+    fn should_overwrite_when_full(a: Self) -> bool;
+    fn get_auto_add_max_hops(a: Self) -> u8;
+    fn on_contact_overwrite(mut a: Self, pub_key: [u8; 32]);
+    fn on_discovered_contact(mut a: Self, contact_idx: i64, mut contact: ContactInfo, is_new: bool, path_len: u8, path: [u8]);
+    fn process_ack(mut a: Self, data: [u8]) -> i64;
+    fn on_contact_path_updated(mut a: Self, contact_idx: i64);
+    fn on_contact_path_recv(mut a: Self, contact_idx: i64, in_path: [u8], in_path_len: u8, out_path: [u8], out_path_len: u8, extra_type: u8, extra: [u8]) -> Option<bool>;
+    fn on_message_recv(mut a: Self, contact_idx: i64, mut pkt: Packet, sender_timestamp: u32, text: [u8]);
+    fn on_command_data_recv(mut a: Self, contact_idx: i64, mut pkt: Packet, sender_timestamp: u32, text: [u8]);
+    fn on_cli_command_recv(mut a: Self, contact_idx: i64, mut pkt: Packet, sender_timestamp: u32, text: [u8], mut reply: [u8]) -> u64;
+    fn on_signed_message_recv(mut a: Self, contact_idx: i64, mut pkt: Packet, sender_timestamp: u32, sender_prefix: [u8], text: [u8]);
+    fn calc_flood_timeout_millis_for(a: Self, pkt_airtime_millis: u32) -> u32;
+    fn calc_direct_timeout_millis_for(a: Self, pkt_airtime_millis: u32, path_len: u8) -> u32;
+    fn on_send_timeout(mut a: Self);
+    fn on_channel_message_recv(mut a: Self, channel: GroupChannel, mut pkt: Packet, timestamp: u32, text: [u8]);
+    fn on_channel_data_recv(mut a: Self, channel: GroupChannel, mut pkt: Packet, data_type: u16, data: [u8]);
+    fn on_contact_request(mut a: Self, contact_idx: i64, sender_timestamp: u32, data: [u8], mut reply: [u8]) -> u8;
+    fn on_contact_response(mut a: Self, contact_idx: i64, data: [u8]);
+    fn handle_return_path_retry(mut a: Self, contact_idx: i64, path: [u8], path_len: u8) -> bool;
+    fn send_flood_scoped(mut a: Self, recipient_idx: i64, mut pkt: Packet, delay_millis: u32) -> ChatFloodScope;
+    fn send_flood_scoped_channel(mut a: Self, channel: GroupChannel, mut pkt: Packet, delay_millis: u32) -> ChatFloodScope;
+    fn get_blob_by_key(mut a: Self, pub_key: [u8; 32], mut dest: [u8]) -> u8;
+    fn put_blob_by_key(mut a: Self, pub_key: [u8; 32], src: [u8]) -> bool;
+    fn save_prefs(mut a: Self);
+    fn enter_cli_rescue(mut a: Self);
+}
+```
+
+`ChatFloodScope { codes: Option<[u16; 2]>, hash_size: u8 }` lets an app choose plain/transport flood (including packet-derived transport codes) and a hash width of 1–3. A scope callback sees the built, mutable packet and the requested delay. Mesh and the role perform the actual send; invalid widths release the allocated packet. Text callbacks get bytes before the first NUL (the slice is bounded, not itself NUL-terminated); peer text must first pass the pinned UTF-8/padding helper. CLI replies return the number of bytes written to a buffer of up to 163 text bytes; the first embedded NUL ends the reply, and zero/oversized lengths send nothing. Contact requests return the byte length written to a 255-byte reply buffer. Blob keys are always full public keys; read returns zero on missing/insufficient space and the stored bytes otherwise. A failed blob write does not block the contact update.
+
+## Receive and driver API
+
+The following are `pub fn BaseChatMesh.<name>` with the role bounds above and `T: MeshTables` where applicable. Parameters `sender_idx` refer to `matching_peer_indexes`, **not** absolute contact indexes.
+
+```text
+on_advert_recv(mut b: B, mut pkt: Packet, id: Identity, timestamp: u32, app_data: [u8])
+on_peer_data_recv(mut b: B, mut pkt: Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8])
+on_peer_path_recv(mut b: B, mut pkt: Packet, sender_idx: i64, secret: [u8], path: [u8], path_len: u8,
+                  extra_type: u8, extra: [u8]) -> bool
+on_contact_path_recv(mut b: B, idx: i64, in_path: [u8], in_path_len: u8, out_path: [u8], out_path_len: u8,
+                     extra_type: u8, extra: [u8]) -> bool
+on_ack_recv(mut b: B, mut pkt: Packet, ack_crc: u32)
+handle_return_path_retry(mut b: B, idx: i64, path: [u8], path_len: u8)
+on_group_data_recv(mut b: B, mut pkt: Packet, typ: u8, channel: GroupChannel, data: [u8])
+export_contact_from_app(mut b: B, contact_idx: i64, mut dest: [u8]) -> u8
+queue_share_contact_zero_hop(mut b: B, contact_idx: i64) -> bool
+flush_pending(mut b: B, mut m: Mesh<T>, mut d: Dispatcher)
+check_loop(mut b: B)
+```
+
+- **Advert:** Mesh authenticates and handles packet-level duplicates; the role drops invalid/nameless app data and replays (`timestamp <= last_advert_timestamp` for an existing key). A newer advert clears a matching transient `ADV_TYPE_NONE` slot and runs the new-contact flow. Type and hop policy gate only new contacts; a hop limit of `N` rejects `N` or more hops, independent of the path's hash width. A full table invokes detached discovery then `on_contacts_full`; permitted overwrite still picks the oldest non-favourite permanent contact, first on ties, and notifies with the victim key before replacing it. Only retained contacts cause blob storage. The blob is the raw signed packet with a plain-flood header (transport codes omitted) and its inbound path. The input header is restored. Existing outbound path/flags/sync/cache and omitted location stay intact. A new retained contact starts with `OUT_PATH_UNKNOWN`; the inbound path is passed to discovery, not installed as the outbound route. Pinned `is_new` is `true` only for a detached discovery and `false` for every stored slot, even immediately after insertion.
+- **Text:** Plain text updates `lastmod`, notifies the app, then hashes the header and C-string text with the sender public key. Its six-byte ACK is the four-byte hash, extended attempt byte (zero if out of bounds), and one RNG byte. Signed text starts after a four-byte sender prefix, updates `sync_since` only to a greater timestamp, updates `lastmod`, and uses the local public key and the entire nine-byte header for a four-byte ACK. Neither CLI subtype gets an ACK from the role. A command's non-empty reply is a CLI-data TXT_MSG at a unique RTC timestamp; equality with the command timestamp increments only the wire value. Flood-received plain/signed text returns PATH with the ACK at `TXT_ACK_DELAY` (200 ms). Other text ACKs follow the stored outbound path or flood if unknown. CLI replies follow the stored outbound path or flood at `CLI_REPLY_DELAY_MILLIS` (600 ms), regardless of the incoming route.
+- **Requests:** REQ with at least one byte after the LE timestamp invokes the app. Nonzero reply length yields PATH/RESPONSE on a received flood, otherwise a RESPONSE datagram via the stored route or flood; `SERVER_RESPONSE_DELAY` is 300 ms. RESPONSE notifies the app before a possible return-path retry. The pin has no base ANON_REQ receive handler (`on_anon_data_recv` is inherited empty). There is no contact-sharing branch in `onPeerDataRecv` at this pin. The new app-backed export and queue-share entry points let the driver share an advert produced by receive-side storage without calling an app callback with the role borrowed. `queue_share_contact_zero_hop` returns whether a blob was staged, not whether it reached the Dispatcher.
+- **Path and ACK:** Default path handling copies the byte count implied by the encoded outbound path, updates `lastmod`, calls `on_contact_path_updated`, then dispatches an embedded ACK (at least four bytes) or nonempty RESPONSE. A recognized embedded ACK clears the text timer. Default returns `true`; Mesh already creates and sends the immediate reciprocal PATH for a flood that receives `true` (500 ms, not staged a second time). A recognized standalone ACK clears the timer and, if flooded and a stored outbound path is known, requests a retry *before* overwriting the header to mark do-not-retransmit. The default retry stages a direct PATH with no extra, embedding the received path and sending along the stored outbound path at 3000 ms. Matching is app policy; the 12b `check_connections_ack`/`mark_connection_active` helpers remain available to the driver.
+- **Group:** Group text requires five bytes, accepts only subtype zero, and reads through the first NUL without applying peer UTF-8/padding validation (pinned behavior). Group binary parses LE16 type and u8 length and rejects a short header or oversized declared length. Only the declared bytes reach the app, not AES padding. Neither group subtype sends a reply at this layer.
+- **Loop:** Driver syncs `rtc_now`, runs the Mesh/Dispatcher step, flushes pending sends in the same pass and calls `check_loop`. The role checks a nonzero 32-bit millis deadline with `signed(now - deadline) > 0`, invokes `on_send_timeout`, then clears the timer. The driver owns the packet returned by `import_contact`: dispatch through `Mesh.on_recv_packet`, release it through `Dispatcher.release_packet`, and flush any resulting intents. There is no role-owned `_pendingLoopback` and no automatic flush in generic `MeshNode`.
+
+## Pending records and flush
+
+```text
+PendingSend {
+    kind: PendingPacketKind, contact_idx: i64, dest: Identity, secret: [u8; 32],
+    typ: u8, data: Vec<u8>, return_path: [u8; 64], return_path_len: u8,
+    route: PendingRoute, delay_millis: u32
+}
+PendingRoute { mode: PendingRouteMode, path: [u8; 64], path_len: u8 }
+```
+
+All fields are public. `PendingPacketKind` variants:
+
+| Kind | Builder and inputs |
+| --- | --- |
+| `PathReturn` | `Mesh.create_path_return` with captured `dest`, `secret`, inbound `return_path` + encoded length, extra type `typ`, and `data` |
+| `Datagram` | `Mesh.create_datagram` with `typ`, `dest`, `secret`, and `data` |
+| `Ack` | `Mesh.create_ack` with `data` as the four/six-byte ACK |
+| `MultiAck` | `Mesh.create_multi_ack` with ACK bytes and remaining count `1` (extra precedes the normal ACK when configured; base count remains zero) |
+| `StoredAdvert` | Allocate with Dispatcher, restore `data` as an advert using `Packet.read_from`, release on decode/type failure |
+
+`PendingRouteMode` is `Flood` (app-selected `Mesh.send_flood`/`Mesh.send_flood_codes` with hash width), `Direct` (`Mesh.send_direct` with captured outbound `route.path`/`path_len`), or `ZeroHopCodes` (`Mesh.send_zero_hop_codes` with codes `[0, 0]`). The receive hook snapshots route choice, direct/return bytes, recipient identity, secret and payload; no contact lookup or ECDH is needed at flush. Flood codes/hash width are selected when the built packet exists. Flush takes the queue, processes it FIFO using `b` as hook/service host, and consumes every intent, including a refused build or pool allocation. Empty flush is a no-op. Mesh owns marking seen, prioritizing and handing packets to Dispatcher. Drivers should not leave pending work across loop passes.
+
+## Differences and test coverage
+
+- Allocation, construction, scoped-flood policy, duplicate marking and TX scheduling for role replies happen at flush rather than inside the callback. The receive packet may already have returned to the pool, so success on a saturated pool and the order of RNG draws for deferred PATH builders can differ. No RF transmission or app-specific send orchestration is added here.
+- Slice lengths replace C++ terminator writes, pointer/length pairs and mutable aliases. Empty/short slices and invalid indices/path encodings are guarded. The missing extended-attempt byte is zero instead of reading beyond plaintext. Path callbacks receive read-only paths/extra bytes; they can replace base behavior but cannot mutate Mesh's simultaneous view of those buffers. App callbacks cannot call inherited stateful helpers synchronously as in C++; an app must track state it needs or return/record decisions for the driver. Scope callbacks choose framing rather than directly own the packet. `MyMesh`, role-specific CLI permission decisions, listener/host forwarding, and connection event orchestration remain M4.
+- `tests/unit/base_chat_mesh_tests.blood`: 27 existing tests migrated to `MockApp`, plus 14 new tests. The signed advert and encrypted flood TXT_MSG fixtures run through `MockRadio` → `MeshNode.r#loop` → `Mesh` → the production BaseChatMesh hooks, and verify normalized storage/zero-hop sharing and the flushed encrypted PATH ACK respectively. Direct role tests cover transient promotion/replays, policy gates/full/overwrite, signed ACK and invalid TXT, both CLI subtypes with scoped flood, request FIFO/frozen path, path override and embedded ACK, standalone ACK retry, response override, group parsing, timer wrap, and failed allocation consuming the intent. Test fixtures use synthetic fixed seeds and mock services only. None was compiled or executed by the author.

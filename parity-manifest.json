@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T20:46:21Z",
+  "generated_at": "2027-01-01T21:03:04Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T20:46:21Z"
+    "latest_observed_checked_at": "2027-01-01T21:03:04Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -133,8 +133,8 @@
     "entries": 988,
     "lines": 128411,
     "by_status": {
-      "inventoried": 967,
-      "host verified": 21
+      "inventoried": 965,
+      "host verified": 23
     },
     "by_subsystem": {
       "arch:esp32": {
@@ -3541,16 +3541,29 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 1019,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": "src/core/base_chat_mesh.blood (partial)",
-      "symbols": [],
+      "behaviour": "Complete: ContactInfo, ChannelDetails, ContactsIterator, BaseChatMesh<G,C,M,A,P> (services rng/clock/mgr/airtime + app), contacts foundation, services/HostServices, outbound surface (adverts, compose/send message/command/group, ack, contact blob export/import/share, login, anon req, requests, connections, channels, timeouts), receive path (on_advert_recv, on_peer_data_recv, on_peer_path_recv, on_contact_path_recv, on_ack_recv, handle_return_path_retry, on_group_data_recv, search_channels_by_hash), ChatMeshApp trait for upstream protected virtuals, pending_sends + flush_pending, check_loop.",
+      "destination": "src/core/base_chat_mesh.blood",
+      "symbols": [
+        "meshblood.core.BaseChatMesh",
+        "meshblood.core.ContactInfo",
+        "meshblood.core.ChannelDetails",
+        "meshblood.core.ChatMeshApp",
+        "meshblood.core.PendingSend",
+        "meshblood.core.ChatFloodScope",
+        "meshblood.core.AdvertBlobStore",
+        "meshblood.core.ConnectionInfo",
+        "meshblood.core.ContactsIterator"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
       "tests": [
+        "meshblood.tests.base_chat_mesh: CLI command replies use a distinct timestamp and app flood scope",
+        "meshblood.tests.base_chat_mesh: a flooded response notifies the app and its retry override suppresses the default",
         "meshblood.tests.base_chat_mesh: a forged text packet under the zero secret is rejected when the anon slots are empty",
+        "meshblood.tests.base_chat_mesh: a pending direct ACK does not retry after the packet pool refuses allocation",
         "meshblood.tests.base_chat_mesh: a populated transient anon slot still matches even when lastmod is zero",
         "meshblood.tests.base_chat_mesh: a stored contact is shared with zero hops and zero transport codes",
         "meshblood.tests.base_chat_mesh: a zero pub key produces the all-zero shared secret for a seed-derived identity",
@@ -3564,8 +3577,17 @@
         "meshblood.tests.base_chat_mesh: connection keepalive sends on expiry of the millis timer and consumes its ACK",
         "meshblood.tests.base_chat_mesh: contact export and import preserve the raw signed advert and clear its seen hash",
         "meshblood.tests.base_chat_mesh: contact flag helpers report the documented bits",
+        "meshblood.tests.base_chat_mesh: contact requests flush in order and keep the receive-time direct path",
+        "meshblood.tests.base_chat_mesh: encrypted flood text delivers through MeshNode then flushes a path ACK",
+        "meshblood.tests.base_chat_mesh: full advert table notifies and later calls the overwrite hook before storing",
         "meshblood.tests.base_chat_mesh: get_peer_shared_secret uses matching_peer_indexes and ignores out-of-range peers",
         "meshblood.tests.base_chat_mesh: group text and group data queue with their respective plaintext layouts",
+        "meshblood.tests.base_chat_mesh: group text is C-string bounded and group binary uses declared length",
+        "meshblood.tests.base_chat_mesh: invalid peer text is dropped and signed text sends a four-byte direct ACK",
+        "meshblood.tests.base_chat_mesh: loop timeout fires once strictly after the deadline across wrap",
+        "meshblood.tests.base_chat_mesh: matching flooded ACK marks the input and queues a direct return-path retry",
+        "meshblood.tests.base_chat_mesh: newer adverts promote anon slots and later updates preserve learned state",
+        "meshblood.tests.base_chat_mesh: path callback can override learning and default consumes an embedded ACK",
         "meshblood.tests.base_chat_mesh: populate_contact_from_advert copies identity, name, type, lat/lon and timestamps",
         "meshblood.tests.base_chat_mesh: recent_contact_indexes orders by last_advert_timestamp with ascending-index ties",
         "meshblood.tests.base_chat_mesh: remove_contact shifts the following entries down and shrinks num_contacts",
@@ -3574,16 +3596,20 @@
         "meshblood.tests.base_chat_mesh: search_contacts_by_prefix skips empty slots and contacts with empty names",
         "meshblood.tests.base_chat_mesh: search_peers_by_hash skips empty anon slots and finds a real zero-prefix peer",
         "meshblood.tests.base_chat_mesh: self adverts carry signed chat app data with optional location",
+        "meshblood.tests.base_chat_mesh: signed radio advert stores a normalized blob and discovers a chat contact",
         "meshblood.tests.base_chat_mesh: text keeps the extended attempt out of the ACK hash and queues flood or direct",
         "meshblood.tests.base_chat_mesh: the contacts iterator starts after the anon slots and get_contact_by_idx reads slots",
+        "meshblood.tests.base_chat_mesh: type and hop gates report discoveries without storing contacts",
         "meshblood.tests.base_chat_mesh: typed, raw and anonymous requests use unique tags and their pinned layouts"
       ],
       "evidence": [
-        "docs/evidence/m3-slice12b-tests.log"
+        "docs/evidence/m3-slice12c-tests.log",
+        "docs/evidence/m3-slice12b-tests.log",
+        "docs/evidence/m3-slice11-tests.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "3be1f4b944292f9d5839972ced79b57f2646b8ee",
-      "notes": "Partial at 3be1f4b: services (rng/clock/mgr/AirtimeEstimator) + HostServices; outbound surface send_flood_scoped/create_self_advert(+_at)/compose_msg_packet/send_message/send_command_data/send_group_message/send_group_data/send_ack_to/share_contact_zero_hop/export_contact/import_contact/send_login/send_anon_req/send_request(+_data)/connections/channels/timeout calculators/searchChannelsByHash(now real)/contacts foundation \u2014 27 tests. STILL MISSING for slice 12c: onAdvertRecv, onPeerDataRecv, onPeerPathRecv, onContactPathRecv, onAckRecv, handleReturnPathRetry, onGroupDataRecv, pending-send intents + flush_pending, loop() (txt_send_timeout -> onSendTimeout, pendingLoopback), receive-side storage/discovery/UI hooks.",
+      "last_verified_commit": "8ac89c01e7b2cad865f1e42ab1952209ecefdcf3",
+      "notes": "Host-verified at 8ac89c0: 41 base_chat_mesh tests (two MeshNode end-to-end receive tests) + 266/266 suite. Structural deviations documented in docs/core-translation.md slices 11/12b/12c: ChatMeshApp + role-held app instead of inheritance; packets originated inside hooks are queued as PendingSend and sent by flush_pending at the end of the same loop pass; RTC cache (sync_rtc); airtime seam; app callbacks cannot borrow chat state (replies via buffers, sends via app state queued by the driver); upstream virtual overrides (sendFloodScoped transport scopes) are ChatFloodScope callbacks; timeouts default to the pinned companion formulas when the app uses ChatSendTimeouts.",
       "upstream_blob": "0e0b9bebc8464184f5777553ad210d56639027e4"
     },
     {
@@ -3594,16 +3620,29 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 189,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": "src/core/base_chat_mesh.blood (partial)",
-      "symbols": [],
+      "behaviour": "Complete: ContactInfo, ChannelDetails, ContactsIterator, BaseChatMesh<G,C,M,A,P> (services rng/clock/mgr/airtime + app), contacts foundation, services/HostServices, outbound surface (adverts, compose/send message/command/group, ack, contact blob export/import/share, login, anon req, requests, connections, channels, timeouts), receive path (on_advert_recv, on_peer_data_recv, on_peer_path_recv, on_contact_path_recv, on_ack_recv, handle_return_path_retry, on_group_data_recv, search_channels_by_hash), ChatMeshApp trait for upstream protected virtuals, pending_sends + flush_pending, check_loop.",
+      "destination": "src/core/base_chat_mesh.blood",
+      "symbols": [
+        "meshblood.core.BaseChatMesh",
+        "meshblood.core.ContactInfo",
+        "meshblood.core.ChannelDetails",
+        "meshblood.core.ChatMeshApp",
+        "meshblood.core.PendingSend",
+        "meshblood.core.ChatFloodScope",
+        "meshblood.core.AdvertBlobStore",
+        "meshblood.core.ConnectionInfo",
+        "meshblood.core.ContactsIterator"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
       "tests": [
+        "meshblood.tests.base_chat_mesh: CLI command replies use a distinct timestamp and app flood scope",
+        "meshblood.tests.base_chat_mesh: a flooded response notifies the app and its retry override suppresses the default",
         "meshblood.tests.base_chat_mesh: a forged text packet under the zero secret is rejected when the anon slots are empty",
+        "meshblood.tests.base_chat_mesh: a pending direct ACK does not retry after the packet pool refuses allocation",
         "meshblood.tests.base_chat_mesh: a populated transient anon slot still matches even when lastmod is zero",
         "meshblood.tests.base_chat_mesh: a stored contact is shared with zero hops and zero transport codes",
         "meshblood.tests.base_chat_mesh: a zero pub key produces the all-zero shared secret for a seed-derived identity",
@@ -3617,8 +3656,17 @@
         "meshblood.tests.base_chat_mesh: connection keepalive sends on expiry of the millis timer and consumes its ACK",
         "meshblood.tests.base_chat_mesh: contact export and import preserve the raw signed advert and clear its seen hash",
         "meshblood.tests.base_chat_mesh: contact flag helpers report the documented bits",
+        "meshblood.tests.base_chat_mesh: contact requests flush in order and keep the receive-time direct path",
+        "meshblood.tests.base_chat_mesh: encrypted flood text delivers through MeshNode then flushes a path ACK",
+        "meshblood.tests.base_chat_mesh: full advert table notifies and later calls the overwrite hook before storing",
         "meshblood.tests.base_chat_mesh: get_peer_shared_secret uses matching_peer_indexes and ignores out-of-range peers",
         "meshblood.tests.base_chat_mesh: group text and group data queue with their respective plaintext layouts",
+        "meshblood.tests.base_chat_mesh: group text is C-string bounded and group binary uses declared length",
+        "meshblood.tests.base_chat_mesh: invalid peer text is dropped and signed text sends a four-byte direct ACK",
+        "meshblood.tests.base_chat_mesh: loop timeout fires once strictly after the deadline across wrap",
+        "meshblood.tests.base_chat_mesh: matching flooded ACK marks the input and queues a direct return-path retry",
+        "meshblood.tests.base_chat_mesh: newer adverts promote anon slots and later updates preserve learned state",
+        "meshblood.tests.base_chat_mesh: path callback can override learning and default consumes an embedded ACK",
         "meshblood.tests.base_chat_mesh: populate_contact_from_advert copies identity, name, type, lat/lon and timestamps",
         "meshblood.tests.base_chat_mesh: recent_contact_indexes orders by last_advert_timestamp with ascending-index ties",
         "meshblood.tests.base_chat_mesh: remove_contact shifts the following entries down and shrinks num_contacts",
@@ -3627,16 +3675,20 @@
         "meshblood.tests.base_chat_mesh: search_contacts_by_prefix skips empty slots and contacts with empty names",
         "meshblood.tests.base_chat_mesh: search_peers_by_hash skips empty anon slots and finds a real zero-prefix peer",
         "meshblood.tests.base_chat_mesh: self adverts carry signed chat app data with optional location",
+        "meshblood.tests.base_chat_mesh: signed radio advert stores a normalized blob and discovers a chat contact",
         "meshblood.tests.base_chat_mesh: text keeps the extended attempt out of the ACK hash and queues flood or direct",
         "meshblood.tests.base_chat_mesh: the contacts iterator starts after the anon slots and get_contact_by_idx reads slots",
+        "meshblood.tests.base_chat_mesh: type and hop gates report discoveries without storing contacts",
         "meshblood.tests.base_chat_mesh: typed, raw and anonymous requests use unique tags and their pinned layouts"
       ],
       "evidence": [
-        "docs/evidence/m3-slice12b-tests.log"
+        "docs/evidence/m3-slice12c-tests.log",
+        "docs/evidence/m3-slice12b-tests.log",
+        "docs/evidence/m3-slice11-tests.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "3be1f4b944292f9d5839972ced79b57f2646b8ee",
-      "notes": "Partial at 3be1f4b: services (rng/clock/mgr/AirtimeEstimator) + HostServices; outbound surface send_flood_scoped/create_self_advert(+_at)/compose_msg_packet/send_message/send_command_data/send_group_message/send_group_data/send_ack_to/share_contact_zero_hop/export_contact/import_contact/send_login/send_anon_req/send_request(+_data)/connections/channels/timeout calculators/searchChannelsByHash(now real)/contacts foundation \u2014 27 tests. STILL MISSING for slice 12c: onAdvertRecv, onPeerDataRecv, onPeerPathRecv, onContactPathRecv, onAckRecv, handleReturnPathRetry, onGroupDataRecv, pending-send intents + flush_pending, loop() (txt_send_timeout -> onSendTimeout, pendingLoopback), receive-side storage/discovery/UI hooks.",
+      "last_verified_commit": "8ac89c01e7b2cad865f1e42ab1952209ecefdcf3",
+      "notes": "Host-verified at 8ac89c0: 41 base_chat_mesh tests (two MeshNode end-to-end receive tests) + 266/266 suite. Structural deviations documented in docs/core-translation.md slices 11/12b/12c: ChatMeshApp + role-held app instead of inheritance; packets originated inside hooks are queued as PendingSend and sent by flush_pending at the end of the same loop pass; RTC cache (sync_rtc); airtime seam; app callbacks cannot borrow chat state (replies via buffers, sends via app state queued by the driver); upstream virtual overrides (sendFloodScoped transport scopes) are ChatFloodScope callbacks; timeouts default to the pinned companion formulas when the app uses ChatSendTimeouts.",
       "upstream_blob": "b6aa79a8e5108083ae233dbd7ef96ce552d69d43"
     },
     {

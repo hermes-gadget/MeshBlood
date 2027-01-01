@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T21:35:14Z",
+  "generated_at": "2027-01-01T22:00:43Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T21:35:14Z"
+    "latest_observed_checked_at": "2027-01-01T22:00:43Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -133,8 +133,8 @@
     "entries": 988,
     "lines": 128411,
     "by_status": {
-      "inventoried": 950,
-      "host verified": 38
+      "inventoried": 944,
+      "host verified": 44
     },
     "by_subsystem": {
       "arch:esp32": {
@@ -3877,19 +3877,31 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 1040,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
+      "behaviour": "Complete: CommonCLI.cpp \u2014 loadPrefs/loadPrefsInt legacy migration, savePrefs, handleCommand, handleSetCmd, handleGetCmd, handleRegionCmd, buildAdvertData over CliNodePrefs and the CommonCliCallbacks/CliBoard/CliSensors/CliClock seams.",
+      "destination": "src/core/common_cli.blood",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.CommonCLI GPS, guard, RTC updates, sensor settings and advert data",
+        "meshblood.tests.CommonCLI general settings, password conflicts, and platform gating",
+        "meshblood.tests.CommonCLI migrates legacy offsets and leaves the old file alone",
+        "meshblood.tests.CommonCLI radio keys, immediate hooks, narrowing and persistence",
+        "meshblood.tests.CommonCLI region editing resolves prefixes and persists defaults",
+        "meshblood.tests.CommonCLI serialization round-trips nested prefs and custom uses the same FEM data",
+        "meshblood.tests.CommonCLI top-level routing, board hooks and local guards",
+        "meshblood.tests.TxtDataHelpers formatting matches the pinned C++ oracle",
+        "meshblood.tests.ftoa3 has a defined fallback for a C++ out-of-range conversion"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice16-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "e6d93cdb191e5741532a84e468cd8667a8eebd15",
+      "notes": "Host-verified at e6d93cd (slice 16; see docs/core-translation.md slice 16 contract for the trait seams and deviations).",
       "upstream_blob": "436dc5c946d6a843ee60312dcd84411f98a619f1"
     },
     {
@@ -3900,19 +3912,31 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 365,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
+      "behaviour": "Complete: CommonCLI.h \u2014 CliNodePrefs/BridgePrefs/GPSPrefs/PowerPrefs/RepeatPrefs/RoomPrefs structs (renamed with Cli prefix to avoid clashing with the companion NodePrefs of slice 14), CommonCliCallbacks trait, CommonCLI functions.",
+      "destination": "src/core/common_cli.blood",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.CommonCLI GPS, guard, RTC updates, sensor settings and advert data",
+        "meshblood.tests.CommonCLI general settings, password conflicts, and platform gating",
+        "meshblood.tests.CommonCLI migrates legacy offsets and leaves the old file alone",
+        "meshblood.tests.CommonCLI radio keys, immediate hooks, narrowing and persistence",
+        "meshblood.tests.CommonCLI region editing resolves prefixes and persists defaults",
+        "meshblood.tests.CommonCLI serialization round-trips nested prefs and custom uses the same FEM data",
+        "meshblood.tests.CommonCLI top-level routing, board hooks and local guards",
+        "meshblood.tests.TxtDataHelpers formatting matches the pinned C++ oracle",
+        "meshblood.tests.ftoa3 has a defined fallback for a C++ out-of-range conversion"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice16-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "e6d93cdb191e5741532a84e468cd8667a8eebd15",
+      "notes": "Host-verified at e6d93cd (slice 16; see docs/core-translation.md slice 16 contract for the trait seams and deviations).",
       "upstream_blob": "d05b12ac032424e234b8349b42b9a86297bed10a"
     },
     {
@@ -3923,19 +3947,31 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 319,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
+      "behaviour": "Complete: CommonGpsPrefs.cpp \u2014 set_gps_enabled/set_gps_period/apply_guard_reference/on_clock_set_manually/apply/handle_command over the CliSensors seam.",
+      "destination": "src/core/common_cli.blood",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.CommonCLI GPS, guard, RTC updates, sensor settings and advert data",
+        "meshblood.tests.CommonCLI general settings, password conflicts, and platform gating",
+        "meshblood.tests.CommonCLI migrates legacy offsets and leaves the old file alone",
+        "meshblood.tests.CommonCLI radio keys, immediate hooks, narrowing and persistence",
+        "meshblood.tests.CommonCLI region editing resolves prefixes and persists defaults",
+        "meshblood.tests.CommonCLI serialization round-trips nested prefs and custom uses the same FEM data",
+        "meshblood.tests.CommonCLI top-level routing, board hooks and local guards",
+        "meshblood.tests.TxtDataHelpers formatting matches the pinned C++ oracle",
+        "meshblood.tests.ftoa3 has a defined fallback for a C++ out-of-range conversion"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice16-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "Header counterpart host verified; the .cpp (handleCommand/setByKey/getByKey/apply/applyGuardReference/onClockSetManually/SensorManager setters) is still unported \u2014 CommonCLI/prefs .cpp slice.",
+      "last_verified_commit": "e6d93cdb191e5741532a84e468cd8667a8eebd15",
+      "notes": "Host-verified at e6d93cd (slice 16; see docs/core-translation.md slice 16 contract for the trait seams and deviations).",
       "upstream_blob": "d9768fe1eb144e0b7567f37406a223cac6242386"
     },
     {
@@ -3986,19 +4022,31 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 248,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
+      "behaviour": "Complete: CommonRadioPrefs.cpp \u2014 common_radio_get_by_key/set_by_key/handle_command.",
+      "destination": "src/core/common_cli.blood",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.CommonCLI GPS, guard, RTC updates, sensor settings and advert data",
+        "meshblood.tests.CommonCLI general settings, password conflicts, and platform gating",
+        "meshblood.tests.CommonCLI migrates legacy offsets and leaves the old file alone",
+        "meshblood.tests.CommonCLI radio keys, immediate hooks, narrowing and persistence",
+        "meshblood.tests.CommonCLI region editing resolves prefixes and persists defaults",
+        "meshblood.tests.CommonCLI serialization round-trips nested prefs and custom uses the same FEM data",
+        "meshblood.tests.CommonCLI top-level routing, board hooks and local guards",
+        "meshblood.tests.TxtDataHelpers formatting matches the pinned C++ oracle",
+        "meshblood.tests.ftoa3 has a defined fallback for a C++ out-of-range conversion"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice16-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "Header counterpart host verified; the .cpp (handleCommand/setByKey/getByKey/apply/applyGuardReference/onClockSetManually/SensorManager setters) is still unported \u2014 CommonCLI/prefs .cpp slice.",
+      "last_verified_commit": "e6d93cdb191e5741532a84e468cd8667a8eebd15",
+      "notes": "Host-verified at e6d93cd (slice 16; see docs/core-translation.md slice 16 contract for the trait seams and deviations).",
       "upstream_blob": "44e0eba3161268760b34602dbba9628594a5f0f4"
     },
     {
@@ -5254,29 +5302,31 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 179,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": "src/core/txt_data_helpers.blood (partial)",
+      "behaviour": "Complete: TxtDataHelpers.cpp \u2014 strncpy/strzcpy/is_blank/from_hex (slice 12a) + _ftoa/ftoa/ftoa3 (slice 16), golden oracle vectors in tests/golden/txtdata_vectors.blood.",
+      "destination": "src/core/txt_data_helpers.blood",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
       "tests": [
-        "meshblood.tests.txt_data_helpers: TXT_TYPE and DATA_TYPE constants match TxtDataHelpers.h",
-        "meshblood.tests.txt_data_helpers: from_hex parses upper and lower case, stops at non-hex, wraps at 32 bits",
-        "meshblood.tests.txt_data_helpers: is_blank is true for empty and spaces, false for anything else",
-        "meshblood.tests.txt_data_helpers: strncpy truncates to len-1 + NUL",
-        "meshblood.tests.txt_data_helpers: strncpy with an empty dest slice does nothing",
-        "meshblood.tests.txt_data_helpers: strzcpy pads the tail with zeros",
-        "meshblood.tests.txt_data_helpers: strzcpy truncation"
+        "meshblood.tests.CommonCLI GPS, guard, RTC updates, sensor settings and advert data",
+        "meshblood.tests.CommonCLI general settings, password conflicts, and platform gating",
+        "meshblood.tests.CommonCLI migrates legacy offsets and leaves the old file alone",
+        "meshblood.tests.CommonCLI radio keys, immediate hooks, narrowing and persistence",
+        "meshblood.tests.CommonCLI region editing resolves prefixes and persists defaults",
+        "meshblood.tests.CommonCLI serialization round-trips nested prefs and custom uses the same FEM data",
+        "meshblood.tests.CommonCLI top-level routing, board hooks and local guards",
+        "meshblood.tests.TxtDataHelpers formatting matches the pinned C++ oracle",
+        "meshblood.tests.ftoa3 has a defined fallback for a C++ out-of-range conversion"
       ],
       "evidence": [
-        "docs/evidence/m3-slice12a-tests.log"
+        "docs/evidence/m3-slice16-tests.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "818277706f8954d32653dde04b52f0dc7f0ae996",
-      "notes": "Partial at 8182777: TXT_TYPE_*/DATA_TYPE_* constants, StrHelper::strncpy/strzcpy/isBlank/fromHex translated and tested; ftoa/ftoa3 (custom STM32 float formatter) deferred to the CommonCLI slice.",
+      "last_verified_commit": "e6d93cdb191e5741532a84e468cd8667a8eebd15",
+      "notes": "Host-verified at e6d93cd (slice 16; see docs/core-translation.md slice 16 contract for the trait seams and deviations).",
       "upstream_blob": "4358c8b832697f7cd80406d64523b5b4d7cd9d3d"
     },
     {
@@ -5287,29 +5337,31 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 22,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": "src/core/txt_data_helpers.blood (partial)",
+      "behaviour": "Complete: TxtDataHelpers.h \u2014 TXT_TYPE_*/DATA_TYPE_* constants and StrHelper signatures.",
+      "destination": "src/core/txt_data_helpers.blood",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
       "tests": [
-        "meshblood.tests.txt_data_helpers: TXT_TYPE and DATA_TYPE constants match TxtDataHelpers.h",
-        "meshblood.tests.txt_data_helpers: from_hex parses upper and lower case, stops at non-hex, wraps at 32 bits",
-        "meshblood.tests.txt_data_helpers: is_blank is true for empty and spaces, false for anything else",
-        "meshblood.tests.txt_data_helpers: strncpy truncates to len-1 + NUL",
-        "meshblood.tests.txt_data_helpers: strncpy with an empty dest slice does nothing",
-        "meshblood.tests.txt_data_helpers: strzcpy pads the tail with zeros",
-        "meshblood.tests.txt_data_helpers: strzcpy truncation"
+        "meshblood.tests.CommonCLI GPS, guard, RTC updates, sensor settings and advert data",
+        "meshblood.tests.CommonCLI general settings, password conflicts, and platform gating",
+        "meshblood.tests.CommonCLI migrates legacy offsets and leaves the old file alone",
+        "meshblood.tests.CommonCLI radio keys, immediate hooks, narrowing and persistence",
+        "meshblood.tests.CommonCLI region editing resolves prefixes and persists defaults",
+        "meshblood.tests.CommonCLI serialization round-trips nested prefs and custom uses the same FEM data",
+        "meshblood.tests.CommonCLI top-level routing, board hooks and local guards",
+        "meshblood.tests.TxtDataHelpers formatting matches the pinned C++ oracle",
+        "meshblood.tests.ftoa3 has a defined fallback for a C++ out-of-range conversion"
       ],
       "evidence": [
-        "docs/evidence/m3-slice12a-tests.log"
+        "docs/evidence/m3-slice16-tests.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "818277706f8954d32653dde04b52f0dc7f0ae996",
-      "notes": "Partial at 8182777: TXT_TYPE_*/DATA_TYPE_* constants, StrHelper::strncpy/strzcpy/isBlank/fromHex translated and tested; ftoa/ftoa3 (custom STM32 float formatter) deferred to the CommonCLI slice.",
+      "last_verified_commit": "e6d93cdb191e5741532a84e468cd8667a8eebd15",
+      "notes": "Host-verified at e6d93cd (slice 16; see docs/core-translation.md slice 16 contract for the trait seams and deviations).",
       "upstream_blob": "693a47cadae85687e897bfba895bdcd38a69ca75"
     },
     {

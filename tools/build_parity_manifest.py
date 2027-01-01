@@ -114,15 +114,40 @@ def main() -> int:
 
     files = git(upstream, "ls-files").splitlines()
 
+    # Preserve ids and populated requirement fields from an existing manifest: ids are stable
+    # across regeneration and new paths take fresh numbers after the highest id seen so far.
+    previous: dict[str, dict] = {}
+    if os.path.exists(args.out):
+        with open(args.out, encoding="utf-8") as fh:
+            old = json.load(fh)
+        for e in old.get("entries", []):
+            if isinstance(e, dict) and e.get("upstream_path") and e.get("id"):
+                previous[e["upstream_path"]] = e
+
     counters: dict[str, int] = {}
+    for e in previous.values():
+        prefix, _, num = e["id"].rpartition("-")
+        if prefix and num.isdigit():
+            counters[prefix] = max(counters.get(prefix, 0), int(num))
+
     entries = []
 
     for rel in files:
         subsystem, area = classify(rel)
         prefix = PREFIX[subsystem]
-        counters[prefix] = counters.get(prefix, 0) + 1
-        entries.append(
-            {
+        old_e = previous.get(rel)
+        if old_e is not None:
+            entry = dict(old_e)
+            entry.update(
+                subsystem=subsystem,
+                area=area,
+                upstream_commit=commit,
+                kind=kind_for(rel),
+                lines=count_lines(os.path.join(upstream, rel)),
+            )
+        else:
+            counters[prefix] = counters.get(prefix, 0) + 1
+            entry = {
                 "id": f"{prefix}-{counters[prefix]:04d}",
                 "subsystem": subsystem,
                 "area": area,
@@ -144,7 +169,7 @@ def main() -> int:
                 "last_verified_commit": None,
                 "notes": "",
             }
-        )
+        entries.append(entry)
 
     entries.sort(key=lambda e: (e["subsystem"], e["upstream_path"]))
 
@@ -153,6 +178,11 @@ def main() -> int:
         s = by_subsystem.setdefault(e["subsystem"], {"entries": 0, "lines": 0})
         s["entries"] += 1
         s["lines"] += e["lines"]
+
+    by_status: dict[str, int] = {}
+    for e in entries:
+        st = e.get("status", "inventoried")
+        by_status[st] = by_status.get(st, 0) + 1
 
     tags = {}
     for tag in git(upstream, "tag", "--list").splitlines():
@@ -184,7 +214,7 @@ def main() -> int:
         "totals": {
             "entries": len(entries),
             "lines": sum(e["lines"] for e in entries),
-            "by_status": {"inventoried": len(entries)},
+            "by_status": by_status,
             "by_subsystem": by_subsystem,
         },
         "entries": entries,

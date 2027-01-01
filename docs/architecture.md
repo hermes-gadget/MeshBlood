@@ -12,7 +12,7 @@ upstream layers map into the MeshBlood layout so translation can start from a na
 | `examples/` | The six roles: `companion_radio`, `simple_repeater`, `simple_room_server`, `kiss_modem`, `simple_secure_chat`, `simple_sensor` | `role:*` |
 | `arch/` | Architecture layers: `esp32`, `stm32` | `arch:*` |
 | `boards/` | 51 board JSON definitions and 4 linker scripts | `boards` |
-| `variants/` | 97 per-board PlatformIO environments and board glue (`*Board.cpp/.h`, pin maps, RF front-end control) | `variants` |
+| `variants/` | 97 per-board variant configuration directories (647 PlatformIO `[env:…]` declarations across them) and board glue (`*Board.cpp/.h`, pin maps, RF front-end control) | `variants` |
 | `lib/` | Bundled third-party trees (`ed25519`, `nrf52` SoftDevice API) | `lib` |
 | `test/` | Upstream native unit tests and mocks | `tests` |
 | `.github/` | Upstream CI workflows and actions (inventoried, not translated) | `ci` |
@@ -22,7 +22,8 @@ upstream layers map into the MeshBlood layout so translation can start from a na
 1. A radio driver (for example `variants/heltec_v4` + `arch/esp32`, via RadioLib) receives and
    transmits raw LoRa frames.
 2. `src/Packet` is the fundamental unit: a header byte (route type, payload type, payload version),
-   a path array, and an encrypted payload; the payload-type table lives in `Packet.h`
+   a path array and a payload (encrypted where applicable); the payload-type table lives in
+   `Packet.h`
    (`PAYLOAD_TYPE_REQ`, `RESPONSE`, `TXT_MSG`, `ACK`, `ADVERT`, `GRP_TXT`, `GRP_DATA`, `ANON_REQ`,
    `PATH`, `TRACE`, `MULTIPART`, `CONTROL`, `RAW_CUSTOM`).
 3. `Dispatcher`/`Mesh` own routing state (seen-packet tables, path state, timeouts) and dispatch
@@ -52,9 +53,10 @@ tests/
   unit/  golden/  differential/  simulated/  hardware/
 ```
 
-The layout keeps a 1:1 correspondence with the upstream path recorded in each
-`parity-manifest.json` entry (`destination`). Interfaces around clock, random, storage, radio and
-host transports let deterministic tests substitute controlled services without changing real
+The planned layout keeps a 1:1 correspondence with the upstream path in each `parity-manifest.json`
+entry; that mapping will be recorded in the entry's `destination` field, which is **currently null
+for every entry** (no translation has happened yet). Interfaces around clock, random, storage, radio
+and host transports let deterministic tests substitute controlled services without changing real
 runtime behaviour; board code stays separate from simulation code.
 
 ## Boundaries

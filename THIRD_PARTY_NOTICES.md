@@ -188,6 +188,39 @@ the port lands.
   `SoulOfNoob/GxEPD2`,
   `todd-herbert/heltec-eink-modules#9207eb6ab2b96f66298e0488740218c17b006af7`
 
+## Source-header notices in the pinned upstream tree (audit)
+
+Audited 2027-01-01 by scanning the first 40 lines of every tracked file of the pinned commit for a
+copyright line: 92 files matched. The notices remain in the upstream source files; this inventory
+records them so translation keeps them. These components are inventory-only at M0 — no MeshBlood
+code is derived from them yet.
+
+| Notice (as written in the source) | Files | Where (example) |
+| --- | --- | --- |
+| `Copyright (c) 2014-2015 Arduino LLC.  All right reserved.` | 19 | `variants/gat562_30s_mesh_kit/variant.cpp` |
+| `Copyright (c) 2016 Sandeep Mistry All right reserved.` | 19 | `variants/gat562_30s_mesh_kit/variant.cpp` |
+| `Copyright (c) 2018, Adafruit Industries (adafruit.com)` | 19 | `variants/gat562_30s_mesh_kit/variant.cpp` |
+| `Copyright (C) 2023 Seeed K.K.` | 18 | `variants/heltec_mesh_solar/variant.h` |
+| `Copyright (c) Nordic Semiconductor ASA` (2011–2018 variants) | 36 | `lib/nrf52/include/ble.h` |
+| `Copyright (c) 2017, Arm Limited. All rights reserved.` | 5 | `arch/stm32/Adafruit_LittleFS_stm32/src/littlefs/LICENSE.md` |
+| `Copyright (c) 2019 Ha Thach for Adafruit Industries` | 4 | `arch/stm32/Adafruit_LittleFS_stm32/src/Adafruit_LittleFS.cpp` |
+| `Copyright (c) 2018 by ThingPulse, Daniel Eichhorn` | 3 | `src/helpers/ui/OLEDDisplay.cpp` |
+| `Copyright (c) 2018 by Fabrice Weinberg` | 3 | `src/helpers/ui/OLEDDisplay.cpp` |
+| `Copyright (c) 2019 hathach for Adafruit Industries` | 2 | `src/helpers/stm32/InternalFileSystem.cpp` |
+| `Copyright (c) 2019 by Helmut Tschemernjak - www.radioshuttle.de` | 2 | `src/helpers/ui/OLEDDisplay.cpp` |
+| `Copyright (c) 2019 Ayush Sharma` | 1 | `arch/esp32/AsyncElegantOTA/LICENSE` |
+| `Copyright (c) 2015 Markus Sattler. All rights reserved.` | 1 | `arch/esp32/AsyncElegantOTA/src/Hash.h` |
+| `Copyright (c) 2015 Orson Peters <orsonpeters@gmail.com>` | 1 | `lib/ed25519/license.txt` |
+| `Copyright (c) 2025 Scott Powell / rippleradios.com` | 1 | `license.txt` |
+| `Copyright (c) 2024 by Heltec AutoMation` | 1 | `src/helpers/ui/ST7789Spi.h` |
+| `@copyright Copyright (c) 2021` (author Bernd Giesecke, RAKwireless) | 1 | `src/helpers/sensors/RAK12035_SoilMoisture.h` |
+
+Licence text carried in the files themselves: the ThingPulse/Heltec `OLEDDisplay.*` and
+`ST7789Spi.h` headers and the Adafruit `Adafruit_LittleFS.cpp` / `InternalFileSystem.cpp` headers
+carry the MIT permission notice in full; the Nordic `lib/nrf52` headers carry the Nordic
+Semiconductor ASA 5-clause licence text (see `lib/nrf52/include/ble.h`); the Seeed/Arduino/Adafruit
+`variant.cpp` files carry the Arduino-style notices reproduced above.
+
 ## Blood
 
 Blood compiler and standard library: <https://github.com/anomalyco/blood> — MIT License,

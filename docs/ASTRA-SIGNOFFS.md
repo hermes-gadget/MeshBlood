@@ -13,7 +13,8 @@ production firmware and cannot substitute for real physical hardware evidence.
 
 | Gate | Scope | Revision(s) | Evidence inspected | Reviewer | Date (UTC) | Verdict | Blocking findings | Resolution |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| M0 | Source baseline, public repository, scope | MeshBlood `7f35310`, Blood-ESP32 `27793de` | repos, docs, ledger, CI, upstream checkouts | — | — | FAIL (independent review, not Astra — see below); fixed, Astra re-review requested | manifest missed 10 `.github/` paths; hero image unlabelled; Blood baseline record conflict | fixed in the follow-up commit listed in the table below |
+| M0 review 2 | Source baseline, public repository, scope | MeshBlood `af78634`, Blood-ESP32 `bd188ff` | repos, docs, ledger, CI runs, upstream checkouts, branch protection, concept art file | `gpt-6.3-astra` | 2027-01-01 | **FAIL** — sign-off withheld | B1 public docs claimed capabilities and mappings that do not exist; B2 source-header third-party notices incomplete | addressed in the M0.2 revision (0.0.2 changelog entries); re-review requested |
+| M0 re-review | Source baseline (M0.2 revision) | pending | pending | — | — | requested | — | — |
 | M1 | Blood and hardware feasibility / Blood-ESP32 target | — | — | — | — | not yet requested | — | — |
 | M2 | Core semantics | — | — | — | — | not yet requested | — | — |
 | M3 | Identity, storage, interface contracts | — | — | — | — | not yet requested | — | — |
@@ -22,6 +23,14 @@ production firmware and cannot substitute for real physical hardware evidence.
 | M6 | Remaining supported hardware | — | — | — | — | not yet requested | — | — |
 | M7 | Hardened public release | — | — | — | — | not yet requested | — | — |
 | M8 | Upstream maintenance installed and demonstrated | — | — | — | — | not yet requested | — | — |
+
+Non-blocking findings from the M0 review 2, tracked for completion before the affected work:
+ledger requirement fields still empty (M1: requirement decomposition and effective build-flag
+mapping before translating affected subsystems); ledger ids were positional and not durable across
+regeneration (fixed in M0.2: ids and populated fields are preserved); Blood-ESP32 workspace paths
+in `UPSTREAM.md` (fixed in M0.2); architecture wording on packet encryption and variant/env counts
+(fixed in M0.2); validator now checks the full field schema, duplicate paths and per-file line
+counts.
 
 ## Required review inputs
 
@@ -34,4 +43,4 @@ checks; the reviewer never compiles, flashes or touches the hardware itself.
 
 | Date (UTC) | Reviewer / route | Revision(s) | Verdict | Findings | Resolution |
 | --- | --- | --- | --- | --- | --- |
-| 2027-01-01 | DeepSeek (`delegate_task` default route — an Astra request was mis-routed to the default model; recorded as an independent review, NOT an Astra sign-off) | MeshBlood `7f35310`, Blood-ESP32 `27793de` | FAIL | 3 blocking (10 `.github/` paths missing from the manifest; hero image unlabelled; Blood baseline record not traceable upstream), 4 major, minor notes | All addressed in the M0 follow-up commit: 988-path manifest with path-coverage CI, labelled concept art, corrected Blood pin, corrected counts, expanded third-party notices, SHA-pinned actions, branch protection, architecture doc. Astra re-review requested on the fixed revision. |
+| 2027-01-01 | DeepSeek (`delegate_task` default route — an Astra request was mis-routed to the default model; recorded as an independent review, NOT an Astra sign-off) | MeshBlood `7f35310`, Blood-ESP32 `27793de` | FAIL | 3 blocking (10 `.github/` paths missing from the manifest; hero image unlabelled; Blood baseline record not traceable upstream), 4 major, minor notes | All addressed in the M0.1 revision: 988-path manifest with path-coverage CI, labelled concept art, corrected Blood pin, corrected counts, expanded third-party notices, SHA-pinned actions, branch protection, architecture doc. |

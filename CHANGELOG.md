@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.14 — 2027-01-01 (pin 76e75555; ABI scope wording)
+
+- Pinned Blood-ESP32 `76e75555`: by-value aggregate FFI is documented as unverified (the borrowed
+  SysV64 row compiles but its classification is untested); scalar/pointer exports are the
+  verified boundary.
+
 ## 0.0.13 — 2027-01-01 (M1 review 2 fixes: canonical pin, cold-boot record, honest limits)
 
 - UPSTREAM.md: full 40-char Blood-ESP32 pin everywhere (the short SHA broke

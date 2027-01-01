@@ -1,0 +1,34 @@
+// Observed from tools/oracle/txtdata_oracle.cpp (see its build command).
+namespace meshblood.golden;
+
+pub struct TxtDataVector {
+    pub bits: u32,
+    pub ftoa: str,
+    pub ftoa3: str,
+}
+
+// A dash means the C++ float-to-int32 conversion would be undefined.
+pub fn txtdata_vectors() -> Vec<TxtDataVector> {
+    [
+        TxtDataVector { bits: 0u32, ftoa: "0.0", ftoa3: "0" },
+        TxtDataVector { bits: 2147483648u32, ftoa: "0.0", ftoa3: "0" },
+        TxtDataVector { bits: 1069547520u32, ftoa: "1.5", ftoa3: "1.5" },
+        TxtDataVector { bits: 3222274048u32, ftoa: "-2.25", ftoa3: "-2.25" },
+        TxtDataVector { bits: 1036831949u32, ftoa: "0.0999999", ftoa3: "0.1" },
+        TxtDataVector { bits: 1178658486u32, ftoa: "12345.6777343", ftoa3: "12345.678" },
+        TxtDataVector { bits: 1325400063u32, ftoa: "2147483520.0", ftoa3: "-" },
+        TxtDataVector { bits: 841731191u32, ftoa: "0", ftoa3: "0" },
+        TxtDataVector { bits: 1079194419u32, ftoa: "3.2999999", ftoa3: "3.3" },
+        TxtDataVector { bits: 1082549862u32, ftoa: "4.1999998", ftoa3: "4.2" },
+        TxtDataVector { bits: 1325400064u32, ftoa: "0", ftoa3: "-" },
+        TxtDataVector { bits: 872415232u32, ftoa: "0.0000001", ftoa3: "0" },
+        TxtDataVector { bits: 3187671040u32, ftoa: "-0.125", ftoa3: "0.125" },
+        TxtDataVector { bits: 1067320345u32, ftoa: "1.2345", ftoa3: "1.235" },
+        TxtDataVector { bits: 3214803993u32, ftoa: "-1.2345", ftoa3: "-1.235" },
+        TxtDataVector { bits: 1092615773u32, ftoa: "9.9996004", ftoa3: "10" },
+        TxtDataVector { bits: 1090125824u32, ftoa: "7.8125", ftoa3: "7.813" },
+        TxtDataVector { bits: 1147453440u32, ftoa: "915.0", ftoa3: "915" },
+        TxtDataVector { bits: 2139095040u32, ftoa: "0", ftoa3: "-" },
+        TxtDataVector { bits: 2143289344u32, ftoa: "0", ftoa3: "-" },
+    ]
+}

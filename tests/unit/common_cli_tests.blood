@@ -1,0 +1,659 @@
+namespace meshblood.tests;
+
+@derive(Copy)
+priv struct CliTestClock { now: u32 }
+
+impl meshblood.core.RtcClock for CliTestClock {
+    fn get_current_time(mut k: Self) -> u32 { k.now }
+}
+impl meshblood.core.CliClock for CliTestClock {
+    fn set_current_time(mut k: Self, epoch: u32) { k.now = epoch }
+}
+
+@derive(Copy)
+priv struct CliTestBoard {
+    adc: f32,
+    stopped: u8,
+}
+
+impl meshblood.core.CliBoard for CliTestBoard {
+    fn handle_command(mut b: Self, command: str, sender_timestamp: u32, mut prefs: meshblood.core.CliNodePrefs) -> Option<str> {
+        let _ = b
+        let _ = sender_timestamp
+        if command == "variant" {
+            prefs.dirty = true
+            return Option.Some("variant reply")
+        }
+        Option.None
+    }
+    fn power_off(mut b: Self) { b.stopped = 1u8 }
+    fn reboot(mut b: Self) { b.stopped = 2u8 }
+    fn start_ota_update(mut b: Self, name: str) -> Option<str> {
+        let _ = b
+        let _ = name
+        Option.None
+    }
+    fn get_manufacturer_name(b: Self) -> str {
+        let _ = b
+        "Test board"
+    }
+    fn get_batt_millivolts(mut b: Self) -> u16 {
+        let _ = b
+        4200u16
+    }
+    fn usb_power(b: Self) -> Option<bool> {
+        let _ = b
+        Option.Some(true)
+    }
+    fn solar_charger(b: Self) -> Option<bool> {
+        let _ = b
+        Option.None
+    }
+    fn is_external_powered(mut b: Self) -> bool {
+        let _ = b
+        true
+    }
+    fn is_charger_active(mut b: Self) -> bool {
+        let _ = b
+        false
+    }
+    fn get_bootloader_version(mut b: Self) -> Option<str> {
+        let _ = b
+        Option.Some("test boot")
+    }
+    fn set_adc_multiplier(mut b: Self, multiplier: f32) -> bool {
+        b.adc = multiplier
+        true
+    }
+    fn get_adc_multiplier(b: Self) -> f32 { b.adc }
+    fn get_reset_reason_string(mut b: Self) -> str {
+        let _ = b
+        "reset"
+    }
+    fn get_shutdown_reason_string(mut b: Self) -> str {
+        let _ = b
+        "off"
+    }
+    fn get_boot_voltage(mut b: Self) -> u16 {
+        let _ = b
+        4000u16
+    }
+}
+
+@derive(Copy)
+priv struct CliTestCallbacks {
+    saves: u32,
+    saved_interval: u8,
+    timer: u8,
+    flood_timer: u8,
+    flood: bool,
+    delay: i32,
+    tx: i8,
+    removed: u64,
+    region_loads: u8,
+    region_saves: u8,
+    def: u16,
+    formatted: bool,
+    logging: bool,
+    log_erased: bool,
+    log_dumped: bool,
+    stats_reset: bool,
+    bridge_on: bool,
+    bridge_restarts: u8,
+    temp_timeout: i32,
+}
+
+impl meshblood.core.CommonCliCallbacks for CliTestCallbacks {
+    fn save_prefs(mut c: Self, mut prefs: meshblood.core.CliNodePrefs) {
+        c.saves += 1u32
+        c.saved_interval = prefs.advert_interval
+    }
+    fn get_firmware_ver(mut c: Self) -> str {
+        let _ = c
+        "v1-test"
+    }
+    fn get_build_date(mut c: Self) -> str {
+        let _ = c
+        "test date"
+    }
+    fn get_role(mut c: Self) -> str {
+        let _ = c
+        "repeater"
+    }
+    fn format_file_system(mut c: Self) -> bool {
+        c.formatted = true
+        true
+    }
+    fn send_self_advertisement(mut c: Self, delay_millis: i32, flood: bool) {
+        c.delay = delay_millis
+        c.flood = flood
+    }
+    fn update_advert_timer(mut c: Self, interval: u8) { c.timer = interval }
+    fn update_flood_advert_timer(mut c: Self, interval: u8) { c.flood_timer = interval }
+    fn set_logging_on(mut c: Self, enable: bool) { c.logging = enable }
+    fn erase_log_file(mut c: Self) { c.log_erased = true }
+    fn dump_log_file(mut c: Self) { c.log_dumped = true }
+    fn set_tx_power(mut c: Self, power_dbm: i8) { c.tx = power_dbm }
+    fn format_neighbors_reply(mut c: Self) -> str {
+        let _ = c
+        "no neighbors"
+    }
+    fn remove_neighbor(mut c: Self, pubkey: [u8]) { c.removed = pubkey.len() }
+    fn format_stats_reply(mut c: Self) -> str {
+        let _ = c
+        "test core"
+    }
+    fn format_radio_stats_reply(mut c: Self) -> str {
+        let _ = c
+        "test radio"
+    }
+    fn format_packet_stats_reply(mut c: Self) -> str {
+        let _ = c
+        "test packets"
+    }
+    fn get_self_id(mut c: Self) -> meshblood.core.LocalIdentity {
+        let _ = c
+        meshblood.core.LocalIdentity.new()
+    }
+    fn save_identity(mut c: Self, new_id: meshblood.core.LocalIdentity) {
+        let _ = c
+        let _ = new_id
+    }
+    fn clear_stats(mut c: Self) { c.stats_reset = true }
+    fn apply_temp_radio_params(mut c: Self, freq: f32, bw: f32, sf: u8, cr: u8, timeout_mins: i32) {
+        c.temp_timeout = if freq == 915.0f32 && bw == 125.0f32 && sf == 7u8 && cr == 5u8 { timeout_mins } else { -1i32 }
+    }
+    fn start_regions_load(mut c: Self) { c.region_loads += 1u8 }
+    fn save_regions(mut c: Self, regions: meshblood.core.RegionMap) -> bool {
+        let _ = regions
+        c.region_saves += 1u8
+        true
+    }
+    fn on_default_region_changed(mut c: Self, entry: Option<meshblood.core.RegionEntry>) {
+        c.def = if entry is .Some(e) { e.id } else { 0u16 }
+    }
+    fn set_bridge_state(mut c: Self, enable: bool) { c.bridge_on = enable }
+    fn restart_bridge(mut c: Self, bridge: meshblood.core.CliBridgePrefs) {
+        let _ = bridge
+        c.bridge_restarts += 1u8
+    }
+    fn set_rx_boosted_gain(mut c: Self, enable: bool) -> bool {
+        let _ = c
+        meshblood.core.default_set_rx_boosted_gain(enable)
+    }
+    fn config_side_detectors(mut c: Self, side_det_sfs: [u8], num: u8, bw: f32) -> bool {
+        let _ = c
+        let _ = bw
+        side_det_sfs[num.to_u64()] == 0u8
+    }
+}
+
+priv struct CliTestSensors {
+    has_gps: bool,
+    has_guard: bool,
+    on: bool,
+    period: u32,
+    first_fix: u32,
+    value: str,
+    syncs: u32,
+    manual: u32,
+    fence: u32,
+    guard_enabled: bool,
+    reference: meshblood.core.GuardReference,
+}
+
+impl meshblood.core.CliSensors for CliTestSensors {
+    fn location(s: Self) -> meshblood.core.GuardReference {
+        let _ = s
+        meshblood.core.GuardReference.new(1.5f64, -2.25f64)
+    }
+    fn get_num_settings(s: Self) -> i32 {
+        let _ = s
+        1i32
+    }
+    fn get_setting_name(s: Self, idx: i32) -> Option<str> {
+        let _ = s
+        if idx == 0i32 { Option.Some("test") } else { Option.None }
+    }
+    fn get_setting_value(s: Self, idx: i32) -> Option<str> {
+        if idx == 0i32 { Option.Some(s.value.clone()) } else { Option.None }
+    }
+    fn set_setting_value(mut s: Self, key: str, value: str) -> bool {
+        if key != "test" { return false }
+        s.value = value.clone()
+        true
+    }
+    fn has_gps(s: Self) -> bool { s.has_gps }
+    fn gps_status(mut s: Self) -> meshblood.core.CliGpsStatus {
+        meshblood.core.CliGpsStatus {
+            on: s.on, active: false, hardware_enabled: Option.Some(true), period: s.period,
+            has_valid_fix: true, current_fix_valid: false, lat_e6: 1500000i32, lon_e6: -2250000i32,
+            satellites: 4i32, last_fix_age: 90u32, acquisition_age: 5u32,
+        }
+    }
+    fn gps_set_on(mut s: Self, enabled: bool) { s.on = enabled }
+    fn gps_set_period(mut s: Self, seconds: u32) { s.period = seconds }
+    fn gps_get_first_fix_timeout(s: Self) -> u32 { s.first_fix }
+    fn gps_set_first_fix_timeout(mut s: Self, seconds: u32) { s.first_fix = seconds }
+    fn gps_sync_time(mut s: Self) { s.syncs += 1u32 }
+    fn gps_start_once(mut s: Self) -> bool {
+        s.on = true
+        true
+    }
+    fn gps_fix_stats(s: Self) -> meshblood.core.CliGpsFixStats {
+        let _ = s
+        meshblood.core.CliGpsFixStats { last_ttff_ms: 499u32, max_ttff_ms: 1500u32, consecutive_fixes: 3u32, consecutive_misses: 0u32 }
+    }
+    fn gps_diagnostics(mut s: Self) -> str {
+        let _ = s
+        "mock diag"
+    }
+    fn has_guard(s: Self) -> bool { s.has_guard }
+    fn gps_guard_set_reference(mut s: Self, reference: meshblood.core.GuardReference) { s.reference = reference }
+    fn gps_guard_set_fence(mut s: Self, metres: u32) { s.fence = metres }
+    fn gps_guard_set_enabled(mut s: Self, enabled: bool) { s.guard_enabled = enabled }
+    fn gps_guard_clock_set_manually(mut s: Self) { s.manual += 1u32 }
+    fn gps_guard_status(mut s: Self) -> str {
+        let _ = s
+        "mock guard"
+    }
+    fn gps_guard_has_time_alert(s: Self) -> bool { s.guard_enabled }
+    fn gps_clock_offset(mut s: Self) -> Option<i32> {
+        let _ = s
+        Option.Some(-4i32)
+    }
+    fn gps_timestamp(mut s: Self) -> u32 {
+        let _ = s
+        1715770351u32
+    }
+    fn gps_guard_accept_alerted_time(mut s: Self, offset: i32, timestamp: u32) -> bool {
+        let _ = s
+        offset == -4i32 && timestamp == 1715770351u32
+    }
+    fn gps_apply_time_now(mut s: Self) -> bool {
+        s.manual += 1u32
+        true
+    }
+    fn gps_guard_fence(s: Self) -> u32 { s.fence }
+    fn gps_guard_reference(s: Self) -> meshblood.core.GuardReference { s.reference }
+}
+
+priv struct CliTestRig {
+    options: meshblood.core.CommonCli,
+    c: CliTestCallbacks,
+    p: meshblood.core.CliNodePrefs,
+    b: CliTestBoard,
+    s: CliTestSensors,
+    regions: meshblood.core.RegionMap,
+    rtc: CliTestClock,
+}
+
+priv fn CliTestRig.new() -> CliTestRig {
+    CliTestRig {
+        options: meshblood.core.CommonCli.new(),
+        c: CliTestCallbacks {
+            saves: 0u32, saved_interval: 0u8, timer: 0u8, flood_timer: 0u8,
+            flood: false, delay: 0i32, tx: 0i8, removed: 0u64, region_loads: 0u8, region_saves: 0u8,
+            def: 0u16, formatted: false, logging: false, log_erased: false, log_dumped: false,
+            stats_reset: false, bridge_on: false, bridge_restarts: 0u8, temp_timeout: 0i32,
+        },
+        p: meshblood.core.CliNodePrefs.new(true),
+        b: CliTestBoard { adc: 0.0f32, stopped: 0u8 },
+        s: CliTestSensors {
+            has_gps: false, has_guard: false, on: false, period: 0u32, first_fix: 0u32,
+            value: "old", syncs: 0u32, manual: 0u32, fence: 100u32, guard_enabled: false,
+            reference: meshblood.core.GuardReference.new(0.0f64, 0.0f64),
+        },
+        regions: meshblood.core.RegionMap.new(meshblood.core.TransportKeyStore.new()),
+        rtc: CliTestClock { now: 1715770351u32 },
+    }
+}
+
+priv fn CliTestRig.cmd(mut r: CliTestRig, command: str, sender: u32 = 0u32) -> str {
+    let opts = r.options
+    meshblood.core.CommonCli.handle_command(opts, mut r.c, mut r.p, mut r.b, mut r.s, mut r.regions, mut r.rtc, sender, command)
+}
+
+priv struct CliTestFs {
+    json_exists: bool,
+    legacy_exists: bool,
+    json_bytes: Vec<u8>,
+    legacy_bytes: Vec<u8>,
+    writes: u32,
+}
+
+priv fn cli_test_copy(src: [u8], mut dest: [u8]) -> u64 {
+    let n = std.num.min(src.len(), dest.len())
+    for i in 0u64..n { dest[i] = src[i] }
+    n
+}
+
+impl meshblood.core.FileStore for CliTestFs {
+    fn mkdir(mut s: Self, path: str) -> bool {
+        let _ = s
+        let _ = path
+        true
+    }
+    fn exists(s: Self, path: str) -> bool {
+        (s.json_exists && path == "/prefs.json") || (s.legacy_exists && path == "/com_prefs")
+    }
+    fn read_file(mut s: Self, path: str, mut dest: [u8]) -> u64 {
+        if path == "/prefs.json" && s.json_exists { return cli_test_copy(s.json_bytes.view_of(), mut dest) }
+        if path == "/com_prefs" && s.legacy_exists { return cli_test_copy(s.legacy_bytes.view_of(), mut dest) }
+        0u64
+    }
+    fn write_file(mut s: Self, path: str, data: [u8]) -> bool {
+        if path != "/prefs.json" { return false }
+        s.json_exists = true
+        s.writes += 1u32
+        s.json_bytes.clear()
+        for i in 0u64..data.len() { s.json_bytes.push(data[i]) }
+        true
+    }
+}
+
+test "CommonCLI top-level routing, board hooks and local guards" {
+    let r = CliTestRig.new()
+    r.p.advert_interval = 12u8
+    assert(r.cmd("variant") == "variant reply")
+    assert(r.c.saves == 1u32 && r.c.saved_interval == 0u8 && !r.p.dirty)
+    assert(r.cmd("ver") == "v1-test (Build: test date)")
+    assert(r.cmd("board") == "Test board")
+    assert(r.cmd("get role") == "> repeater")
+    assert(r.cmd("get public.key") == "> 0000000000000000000000000000000000000000000000000000000000000000")
+    assert(r.cmd("get prv.key", 1u32) == "??: prv.key")
+    assert(r.cmd("get prv.key").len() == 130u64)
+    assert(r.cmd("prefs") == "Unknown command")
+    assert(r.cmd("acl") == "Unknown command")
+    assert(r.cmd("start ota") == "Error")
+    assert(r.cmd("power") == "batt:4200 mV usb:yes solar_chg:n/a ext:yes charger:no")
+    assert(r.cmd("erase", 1u32) == "Unknown command" && !r.c.formatted)
+    assert(r.cmd("erase") == "File system erase: OK" && r.c.formatted)
+    assert(r.cmd("stats-core", 1u32) == "Unknown command")
+    assert(r.cmd("stats-core junk") == "test core")
+    assert(r.cmd("stats-radio") == "test radio")
+    assert(r.cmd("stats-packets") == "test packets")
+    assert(r.cmd("stats-corex") == "Unknown command")
+    assert(r.cmd("clear stats") == "(OK - stats reset)" && r.c.stats_reset)
+    assert(r.cmd("log start") == "   logging on" && r.c.logging)
+    assert(r.cmd("log stop") == "   logging off" && !r.c.logging)
+    assert(r.cmd("log erase") == "   log erased" && r.c.log_erased)
+    assert(r.cmd("log", 1u32) == "Unknown command" && !r.c.log_dumped)
+    assert(r.cmd("log") == "   EOF" && r.c.log_dumped)
+    assert(r.cmd("advert.zerohop arg") == "OK - zerohop advert sent" && !r.c.flood && r.c.delay == 1500i32)
+    assert(r.cmd("advert.zerohopx") == "OK - Advert sent" && r.c.flood)
+    assert(r.cmd("neighbors") == "no neighbors")
+    assert(r.cmd("neighbor.remove 017") == "ERR: bad pubkey")
+    assert(r.cmd("neighbor.remove 01AC") == "OK" && r.c.removed == 2u64)
+    assert(r.cmd("tempradio 915,125,7,5,10") == "OK - temp params for 10 mins" && r.c.temp_timeout == 10i32)
+    assert(r.cmd("tempradio 915,6,7,5,10") == "Error, invalid params")
+    assert(r.cmd("poweroff") == "" && r.b.stopped == 1u8)
+    assert(r.cmd("shutdown") == "" && r.b.stopped == 1u8)
+    assert(r.cmd("reboot") == "" && r.b.stopped == 2u8)
+    r.rtc.now = 0u32
+    assert(r.cmd("clkreboot") == "" && r.rtc.now == 1715770351u32)
+}
+
+test "CommonCLI general settings, password conflicts, and platform gating" {
+    let r = CliTestRig.new()
+    assert(r.cmd("set name A[B") == "Error, bad chars")
+    assert(r.cmd("set name Café") == "OK")
+    assert(r.cmd("get nameSuffix") == "> Café")
+    assert(r.cmd("password mock-admin") == "password now: mock-admin")
+    assert(r.cmd("set guest.password mock-admin") == "Error, must differ from admin and ro passwords")
+    assert(r.cmd("set guest.password mock-guest") == "OK")
+    assert(r.cmd("set ro.password mock-guest") == "Error, must differ from admin and guest passwords")
+    assert(r.cmd("set ro.password mock-read") == "OK")
+    assert(r.cmd("password mock-read") == "Error, must differ from guest and ro passwords")
+    assert(r.cmd("get guest.password") == "> mock-guest")
+    assert(r.cmd("get ro.password") == "> mock-read")
+    assert(r.cmd("set ro.password") == "OK" && r.cmd("get ro.password") == "> ")
+    assert(r.cmd("set prv.key 01") == "Error, bad key")
+    assert(r.cmd("set flood.advert.interval 2") == "Error: interval range is 3-168 hours")
+    assert(r.cmd("set flood.advert.interval 3") == "OK" && r.c.flood_timer == 3u8)
+    assert(r.cmd("get flood.advert.interval") == "> 3")
+    assert(r.cmd("set advert.interval 59") == "Error: interval range is 60-240 minutes")
+    assert(r.cmd("set advert.interval 61") == "OK" && r.c.timer == 30u8)
+    assert(r.cmd("get advert.interval") == "> 60")
+    assert(r.cmd("set owner.info A|B") == "OK" && r.p.owner_info[1u64] == 10u8)
+    assert(r.cmd("get owner.info") == "> A|B")
+    assert(r.cmd("set allow.read.only on") == "OK" && r.cmd("get allow.read.only") == "> on")
+    assert(r.cmd("set repeat off") == "OK - repeat is now OFF" && r.cmd("get repeat") == "> off")
+    assert(r.cmd("set lat 1.5") == "OK" && r.cmd("get lat") == "> 1.5")
+    assert(r.cmd("set lon -2.25") == "OK" && r.cmd("get lon") == "> -2.25")
+    assert(r.cmd("set flood.max 65") == "Error, max 64")
+    assert(r.cmd("set flood.max 64") == "OK" && r.cmd("get flood.max") == "> 64")
+    assert(r.cmd("set flood.max.unscoped 9") == "OK" && r.cmd("get flood.max.unscoped") == "> 9")
+    assert(r.cmd("set flood.max.advert 4") == "OK" && r.cmd("get flood.max.advert") == "> 4")
+    assert(r.cmd("set loop.detect wrong") == "Error, must be: off, minimal, moderate, or strict")
+    assert(r.cmd("set loop.detect minimal") == "OK" && r.cmd("get loop.detect") == "> minimal")
+    assert(r.cmd("set adc.multiplier 1.25") == "OK - multiplier set to 1.250")
+    assert(r.cmd("get adc.multiplier") == "> 1.250")
+    assert(r.cmd("get not.real") == "??: not.real")
+    assert(r.cmd("set not.real x") == "unknown config: not.real x")
+    assert(r.cmd("get bridge.type") == "> none")
+    assert(r.cmd("powersaving on") == "Board not supported")
+    r.options.esp32 = true
+    assert(r.cmd("powersaving on") == "on - After 2 minutes")
+    assert(r.cmd("powersaving") == "on" && r.cmd("powersaving off") == "off")
+    r.options.rs232_bridge = true
+    assert(r.cmd("powersaving on") == "Bridge not supported")
+    assert(r.cmd("get bridge.type") == "> rs232")
+    assert(r.cmd("set bridge.enabled on") == "OK" && r.c.bridge_on && r.cmd("get bridge.enabled") == "> on")
+    assert(r.cmd("set bridge.delay 500") == "OK" && r.cmd("get bridge.delay") == "> 500")
+    assert(r.cmd("set bridge.baud 9600") == "OK" && r.c.bridge_restarts == 1u8 && r.cmd("get bridge.baud") == "> 9600")
+    assert(r.cmd("set bridge.source rx") == "OK" && r.cmd("get bridge.source") == "> logRx")
+    r.options.rs232_bridge = false
+    r.options.espnow_bridge = true
+    assert(r.cmd("get bridge.type") == "> espnow")
+    assert(r.cmd("set bridge.channel 15") == "Error: channel must be between 1-14")
+    assert(r.cmd("set bridge.channel 6") == "OK" && r.cmd("get bridge.channel") == "> 6")
+    assert(r.cmd("set bridge.secret mock") == "OK" && r.cmd("get bridge.secret") == "> mock")
+    assert(r.cmd("get bootloader.ver") == "Error: unsupported")
+    assert(r.cmd("get pwrmgt.source") == "ERROR: Power management not supported")
+    r.options.nrf52 = true
+    r.options.nrf52_power_management = true
+    assert(r.cmd("powersaving on") == "on - Immediate effect")
+    assert(r.cmd("get bootloader.ver") == "> test boot")
+    assert(r.cmd("get pwrmgt.support") == "> supported")
+    assert(r.cmd("get pwrmgt.source") == "> external")
+    assert(r.cmd("get pwrmgt.bootreason") == "> Reset: reset; Shutdown: off")
+    assert(r.cmd("get pwrmgt.bootmv") == "> 4000 mV")
+    assert(r.cmd("get extra.sf") == "No extra SF configured")
+    r.options.lr2021 = true
+    assert(r.cmd("set extra.sf 7,8,9,10") == "Invalid extra SF config")
+    assert(r.cmd("set extra.sf 7,8,9") == "OK - extra SFs set" && r.cmd("get extra.sf") == "7,8,9")
+}
+
+test "CommonCLI radio keys, immediate hooks, narrowing and persistence" {
+    let r = CliTestRig.new()
+    assert(r.cmd("set radio 915,125,7,5", 1u32) == "OK - reboot to apply")
+    assert(r.cmd("get radio") == "> 915.0,125,7,5")
+    assert(r.c.saves == 1u32 && !r.p.custom.fallback.values.dirty)
+    assert(r.cmd("set radio nan,125,7,5") == "Error, invalid radio params")
+    assert(r.cmd("set freq 916", 1u32) == "unknown config: freq 916")
+    assert(r.cmd("set freq 916") == "OK - reboot to apply" && r.cmd("get freq") == "> 916.0")
+    assert(r.cmd("set af NaN") == "ERROR: af must be 0-9")
+    assert(r.cmd("set af .") == "ERROR: af must be 0-9")
+    assert(r.cmd("set af 3.3suffix") == "OK" && r.cmd("get af") == "> 3.2999999")
+    assert(r.cmd("set dutycycle 0") == "ERROR: dutycycle must be 1-100")
+    assert(r.cmd("set dutycycle 25") == "OK - 25.0%" && r.cmd("get dutycycle") == "> 25.0%")
+    assert(r.cmd("set int.thresh -1") == "OK" && r.cmd("get int.thresh") == "> 255")
+    assert(r.cmd("set cad only") == "OK" && r.cmd("get cad") == "> on")
+    let before = r.c.saves
+    assert(r.cmd("set radio.rxgain on") == "Error: unsupported")
+    assert(r.cmd("get radio.rxgain") == "> on" && r.c.saves == before + 1u32)
+    assert(r.cmd("set tx -5") == "OK" && r.c.tx == -5i8 && r.cmd("get tx trailing") == "> -5")
+    assert(r.cmd("set rxdelay 20.125") == "Error, must be 0-20")
+    assert(r.cmd("set rxdelay 1.5") == "OK" && r.cmd("get rxdelay") == "> 1.5")
+    assert(r.cmd("set agc.reset.interval 17") == "OK - interval rounded to 16" && r.cmd("get agc.reset.interval") == "> 16")
+    assert(r.cmd("set path.hash.mode 3") == "Error, must be 0,1, or 2")
+    assert(r.cmd("set path.hash.mode 2") == "OK" && r.cmd("get path.hash.mode") == "> 2")
+    assert(r.cmd("set multi.acks 2") == "OK" && r.cmd("get multi.acks") == "> 2")
+    assert(r.cmd("set txdelay 2.1") == "Error, must be 0-2")
+    assert(r.cmd("set txdelay 1.25") == "OK" && r.cmd("get txdelay") == "> 1.25")
+    assert(r.cmd("set direct.txdelay 0.5") == "OK" && r.cmd("get direct.txdelay") == "> 0.5")
+}
+
+test "CommonCLI GPS, guard, RTC updates, sensor settings and advert data" {
+    let r = CliTestRig.new()
+    assert(r.cmd("clock") == "10:52 - 15/5/2024 UTC")
+    assert(r.cmd("clock sync", 1715770351u32) == "ERR: clock cannot go backwards")
+    assert(r.cmd("time 1709164800") == "(ERR: clock cannot go backwards)")
+    assert(r.cmd("sensor get missing") == "null")
+    assert(r.cmd("sensor set test new trailing") == "ok")
+    assert(r.cmd("sensor get test") == "> new")
+    assert(r.cmd("sensor list") == "1 vars\ntest=new")
+    assert(r.cmd("sensor list 1") == "no custom var")
+    assert(r.cmd("gps") == "Error, gps provider not found")
+    assert(r.cmd("gps on") == "Error, gps toggle not found")
+    assert(r.cmd("gps guard") == "Error, gps guard not supported")
+    r.s.has_gps = true
+    r.s.has_guard = true
+    r.rtc.now = 1709164799u32
+    assert(r.cmd("time 1709164800") == "OK - clock set: 00:00 - 29/2/2024 UTC")
+    assert(r.cmd("clock sync", 1709164859u32) == "OK - clock set: 00:01 - 29/2/2024 UTC")
+    assert(r.s.manual == 2u32)
+    assert(r.cmd("gps") == "> off, continuous")
+    assert(r.cmd("gps once -s") == "OK - turning on and acquiring" && r.s.syncs == 1u32)
+    assert(r.cmd("gps off") == "OK" && !r.s.on)
+    assert(r.cmd("gps on") == "OK" && r.s.on)
+    assert(r.cmd("gps period 15x") == "Error, invalid gps period")
+    assert(r.cmd("gps period 2m") == "OK" && r.s.period == 120u32 && r.s.on)
+    assert(r.cmd("gps period") == "> 120")
+    assert(r.cmd("gps") == "> on, waiting, 4 sats 1m ago, periodic (120s)")
+    assert(r.cmd("gps firstfix") == "> 0 (no limit)")
+    assert(r.cmd("gps firstfix 2d") == "Error, invalid first fix timeout")
+    assert(r.cmd("gps firstfix 1h") == "OK" && r.cmd("gps firstfix") == "> 3600")
+    assert(r.cmd("gps fix") == "> Fix 1m ago (4 sat): 1.500000, -2.250000")
+    assert(r.cmd("gps fix_stats") == "> ttf:0s/2s ok:3 miss:0")
+    assert(r.cmd("gps sync") == "OK" && r.s.syncs == 2u32)
+    assert(r.cmd("gps diag") == "> req:1 mock diag")
+    assert(r.cmd("gps guard") == "> mock guard")
+    assert(r.cmd("gps guard accept") == "Error, no time alert")
+    assert(r.cmd("gps guard on") == "OK" && r.s.guard_enabled)
+    assert(r.cmd("gps guard accept") == "OK - clock set from GPS" && r.s.manual == 3u32)
+    assert(r.cmd("gps fence 20000001") == "Error, invalid fence")
+    assert(r.cmd("gps fence 250") == "OK" && r.cmd("gps fence") == "> 250")
+    r.options.gps_aliases = true
+    assert(r.cmd("gps setloc") == "OK")
+    assert(r.cmd("gps ref") == "> 1.500000, -2.250000")
+    assert(r.cmd("set name Test") == "OK")
+    assert(r.cmd("gps advert") == "> none")
+    let data: [u8; 32] = [0u8; 32]
+    let n0: u8 = meshblood.core.CommonCli.build_advert_data(r.p, r.s, meshblood.core.ADV_TYPE_REPEATER, mut data)
+    let a0 = meshblood.core.AdvertDataParser.new(data, n0)
+    assert(n0 == 5u8 && a0.is_valid() && a0.get_type() == meshblood.core.ADV_TYPE_REPEATER && !a0.has_lat_lon())
+    assert(r.cmd("gps advert share") == "OK" && r.cmd("get advert.loc") == "> share")
+    let n1: u8 = meshblood.core.CommonCli.build_advert_data(r.p, r.s, meshblood.core.ADV_TYPE_REPEATER, mut data)
+    let a1 = meshblood.core.AdvertDataParser.new(data, n1)
+    assert(n1 == 13u8 && a1.get_int_lat() == 1500000i32 && a1.get_int_lon() == -2250000i32)
+    assert(r.cmd("set lat 2.25") == "OK")
+    assert(r.cmd("set advert.loc prefs") == "OK" && r.cmd("get advert.loc") == "> prefs")
+    let n2: u8 = meshblood.core.CommonCli.build_advert_data(r.p, r.s, meshblood.core.ADV_TYPE_REPEATER, mut data)
+    let a2 = meshblood.core.AdvertDataParser.new(data, n2)
+    assert(n2 == 13u8 && a2.get_int_lat() == 2250000i32 && a2.get_int_lon() == -2250000i32)
+    assert(r.cmd("gps guard off") == "OK" && !r.s.guard_enabled)
+    r.s.fence = 50u32
+    r.s.period = 0u32
+    assert(meshblood.core.common_gps_apply(r.p.gps, mut r.s, true))
+    assert(r.s.fence == 250u32 && r.s.period == 120u32 && r.s.first_fix == 3600u32 && r.s.on && !r.s.guard_enabled)
+}
+
+test "CommonCLI region editing resolves prefixes and persists defaults" {
+    let r = CliTestRig.new()
+    assert(r.cmd("region load") == "" && r.c.region_loads == 1u8)
+    assert(r.cmd("region def  ") == "Err - empty def")
+    assert(r.cmd("region put north") == "OK - (flood allowed)")
+    assert(r.cmd("region put zone missing") == "Err - unknown parent")
+    assert(r.cmd("region def east|north zone").contains("  zone F\n"))
+    assert(r.cmd("region get zo") == " zone (north) F")
+    assert(r.cmd("region denyf zo") == "OK")
+    assert(r.cmd("region get zone") == " zone (north) ")
+    assert(r.cmd("region list denied").contains("zone"))
+    assert(r.cmd("region allowf zo") == "OK")
+    assert(r.cmd("region list allowed").contains("zone"))
+    assert(r.cmd("region list other") == "Err - use 'allowed' or 'denied'")
+    assert(r.cmd("region home zone") == " home is now zone")
+    assert(r.cmd("region home") == " home is zone")
+    assert(r.cmd("region default fresh") == " default scope is now fresh")
+    assert(r.c.def != 0u16 && r.c.region_saves == 1u8)
+    assert(r.cmd("region default") == " default scope is fresh")
+    assert(r.cmd("region default <null>") == " default scope is now <null>" && r.c.def == 0u16)
+    assert(r.cmd("region remove north") == "Err - not empty")
+    assert(r.cmd("region remove zo") == "Err - not found")
+    assert(r.cmd("region remove zone") == "OK")
+    assert(r.cmd("region remove north") == "OK")
+    assert(r.cmd("region def new|missing") == "Err - unknown jump: missing")
+    assert(r.cmd("region get new") == " new F")
+    assert(r.cmd("region").contains(" new F\n"))
+    assert(r.cmd("region save") == "OK" && r.c.region_saves == 3u8)
+    assert(r.p.discovery_mod_timestamp == r.rtc.now && r.c.saves == 1u32)
+}
+
+test "CommonCLI serialization round-trips nested prefs and custom uses the same FEM data" {
+    let fs = CliTestFs { json_exists: false, legacy_exists: false, json_bytes: [], legacy_bytes: [], writes: 0u32 }
+    let p = meshblood.core.CliNodePrefs.new(true)
+    meshblood.core.str_helper_strncpy(mut p.node_name, "Test node")
+    p.gps.node_lat = 1.25f64
+    p.gps.values.gps_fence = 200i32
+    p.bridge.bridge_baud = 9600u32
+    p.power.adc_multiplier = 2.0f32
+    p.repeat.flood_max = 10u8
+    p.room.allow_read_only = 1u8
+    p.custom.fallback.values.freq = 900.0f32
+    p.discovery_mod_timestamp = 17u32
+    assert(p.custom.set_by_key("fem_rxgain", "2"))
+    assert(p.custom.set_by_key("sample", "7"))
+    assert(p.custom.fallback.values.radio_fem_rxgain == 2u8)
+    assert(p.custom.config == "sample:7")
+    assert(meshblood.core.CommonCli.save_prefs(mut p, mut fs))
+    let contents: str = std.text.from_utf8_slice(fs.json_bytes.view_of()) ?? ""
+    assert(contents.starts_with("{name:\"Test node\",pass:\"\",guest:\"\",ro_pass:\"\",owner:\"\",adv_int:0,f_adv_int:0,lat:"))
+    assert(contents.contains("fem_rxgain:2") && contents.ends_with("custom:{sample:\"7\"}}"))
+    let loaded = meshblood.core.CliNodePrefs.new(true)
+    meshblood.core.CommonCli.load_prefs(meshblood.core.CommonCli.new(), mut loaded, mut fs)
+    assert(loaded.node_name[0u64] == 'T' && loaded.gps.node_lat == 1.25f64 && loaded.gps.values.gps_fence == 200i32)
+    assert(loaded.bridge.bridge_baud == 9600u32 && loaded.power.adc_multiplier == 2.0f32)
+    assert(loaded.repeat.flood_max == 10u8 && loaded.room.allow_read_only == 1u8)
+    assert(loaded.custom.fallback.values.freq == 900.0f32 && loaded.discovery_mod_timestamp == 0u32)
+    let val: [u8; 4] = [0u8; 4]
+    assert(loaded.custom.get_by_key("fem_rxgain", mut val) && val[0u64] == '2' && val[1u64] == 0u8)
+    assert(loaded.custom.get_by_key("sample", mut val) && val[0u64] == '7' && val[1u64] == 0u8)
+    assert(fs.writes == 1u32)
+}
+
+test "CommonCLI migrates legacy offsets and leaves the old file alone" {
+    let fs = CliTestFs { json_exists: false, legacy_exists: true, json_bytes: [], legacy_bytes: Vec.filled(295u64, 0u8), writes: 0u32 }
+    fs.legacy_bytes[4u64] = 'L'
+    fs.legacy_bytes[74u64] = 97u8
+    fs.legacy_bytes[75u64] = 68u8
+    fs.legacy_bytes[76u64] = 64u8
+    fs.legacy_bytes[78u64] = 15u8
+    fs.legacy_bytes[79u64] = 99u8
+    fs.legacy_bytes[112u64] = 3u8
+    fs.legacy_bytes[113u64] = 15u8
+    fs.legacy_bytes[125u64] = 6u8
+    fs.legacy_bytes[136u64] = 'Z'
+    fs.legacy_bytes[162u64] = 42u8
+    fs.legacy_bytes[290u64] = 0u8
+    fs.legacy_bytes[291u64] = 19u8
+    fs.legacy_bytes[294u64] = 2u8
+    let p = meshblood.core.CliNodePrefs.new()
+    let cli = meshblood.core.CommonCli.new()
+    meshblood.core.CommonCli.load_prefs(cli, mut p, mut fs)
+    assert(fs.legacy_exists && fs.json_exists && fs.writes == 1u32)
+    assert(p.node_name[0u64] == 'L' && p.custom.fallback.values.freq == 900.0f32)
+    assert(p.custom.fallback.values.tx_power_dbm == 30i8 && p.custom.fallback.values.sf == 5u8 && p.custom.fallback.values.cr == 8u8)
+    assert(p.advert_interval == 15u8 && p.flood_advert_interval == 6u8 && p.bridge.bridge_secret[0u64] == 'Z')
+    assert(p.custom.fallback.values.rx_boosted_gain == 0u8 && p.custom.fallback.values.cad_enabled == 1u8)
+    assert(p.discovery_mod_timestamp == 42u32 && p.repeat.flood_max_unscoped == 19u8)
+    let loaded = meshblood.core.CliNodePrefs.new()
+    fs.legacy_bytes[4u64] = 'M'
+    meshblood.core.CommonCli.load_prefs(cli, mut loaded, mut fs)
+    assert(loaded.node_name[0u64] == 'L' && loaded.discovery_mod_timestamp == 0u32 && fs.writes == 1u32)
+    let short: [u8; 5] = [0u8, 0u8, 96u8, 64u8, 'R']
+    meshblood.core.CommonCli.load_prefs_int(cli, mut loaded, short)
+    assert(loaded.node_name[0u64] == 'R' && loaded.custom.fallback.values.airtime_factor == 3.5f32)
+    assert(loaded.custom.fallback.values.freq == 900.0f32)
+}

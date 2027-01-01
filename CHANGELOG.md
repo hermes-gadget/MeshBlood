@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.35 — 2027-01-01 (M3 slice 16: CommonCLI, CLI prefs, CommonRadioPrefs/CommonGpsPrefs bodies, ftoa)
+
+- `src/core/common_cli.blood`: `CliNodePrefs` (+ `CliBridgePrefs`/`CliGpsPrefs`/`CliPowerPrefs`/
+  `CliRepeatPrefs`/`CliRoomPrefs`), `CommonCliCallbacks`, `CliBoard`/`CliSensors`/`CliClock` seams,
+  `CommonCli.load_prefs`/`save_prefs`/`load_prefs_int` (legacy migration), `handle_command`/
+  `handle_set_cmd`/`handle_get_cmd`/`handle_region_cmd`, `build_advert_data`, and the
+  `CommonRadioPrefs.cpp` (get_by_key/set_by_key/handle_command) + `CommonGpsPrefs.cpp`
+  (set_gps_enabled/period, apply_guard_reference, on_clock_set_manually, apply, handle_command) bodies.
+- `src/core/txt_data_helpers.blood`: `str_helper_ftoa`/`str_helper_ftoa3` (upstream 7-digit
+  truncating ftoa), completing TxtDataHelpers.
+- `tools/oracle/txtdata_oracle.cpp` + `tests/golden/txtdata_vectors.blood` (20 oracle KAT lines);
+  `tests/unit/common_cli_tests.blood` 7 + `tests/unit/txtdata_golden_tests.blood` 2; suite 338/338.
+  Ledger host verified: HELP-0015/0016 (CommonCLI), HELP-0017/0019 (CommonGpsPrefs.cpp,
+  CommonRadioPrefs.cpp), HELP-0052/0053 (TxtDataHelpers).
+
 ## 0.0.34 — 2027-01-01 (M3 slices 14+15: node prefs, ACL, region map, stats, echo guard, transport keys)
 
 - `src/core/node_prefs.blood`: `NodePrefs` + `RadioPrefs` (CommonRadioPrefs.h), `GpsPrefs`

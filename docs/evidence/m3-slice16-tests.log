@@ -1,0 +1,14 @@
+# M3 slice 16 test record (controller run): CommonCLI + CLI prefs + CommonRadioPrefs.cpp/CommonGpsPrefs.cpp + ftoa/ftoa3
+# date: 2027-01-01T22:00:42Z
+# compiler: /tmp/blood-cb, BLOOD_NO_VERDICT_CACHE=1
+# ---
+# tests/unit/common_cli_tests.blood (7) + tests/unit/txtdata_golden_tests.blood (2):
+ok listed=0 picked=9 executed=9 passed=9 failed=0 skipped=0 refused=0
+# whole unit+golden suite:
+ok listed=0 picked=338 executed=338 passed=338 failed=0 skipped=0 refused=0
+# ---
+# oracle: g++ -std=c++17 -O1 -ffp-contract=off -I tools/oracle -I <upstream>/test/mocks -I <upstream>/src tools/oracle/txtdata_oracle.cpp -o /home/ben/.hermes/cache/scratch/meshblood-txtdata-oracle  -> rebuilt by controller, 20 KAT lines (ftoa truncates to 7 fractional digits and trims; ftoa3 matches; dash = C UB outside int32 range)
+# check: ok on src/core/common_cli.blood src/core/txt_data_helpers.blood
+# lint: 0 findings after masking ftoa digit pushes with & 127u8 and adding @derive(Copy) to CliTestCallbacks
+# controller fixes: std.f64.INF/NAN are BIT PATTERNS in std (use std.f64.from_bits(...)); corrected cli_atof inf/nan returns; ftoa/ftoa3 golden vectors verified against a fresh oracle build
+# worker notes: CliNodePrefs is separate from the companion NodePrefs; pinned shared CLI has no prefs/ACL verbs (ACL stays with roles); bounded whole-file reads; UTF-8 reply handling; no C hex-float parsing; M5 binds CliBoard/CliSensors/CliClock

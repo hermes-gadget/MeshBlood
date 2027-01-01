@@ -35,10 +35,11 @@ Compiler-source facts behind that error (read at the same revision):
 - The compiler emits LLVM IR and drives `clang` (via `BLOOD_CC`) for assembling and linking —
   the hook through which an Espressif LLVM/Clang could be used.
 
-**Host sanity probe (control).** A two-line Blood program (`fn main() -> u8 { return 42 }`) builds
-for `linux-x64` with `blood build main.blood --target linux-x64 -o probe`; the binary runs and
-exits 42. So the compiler itself works at the pinned version, and the gap is target support — not a
-broken install.
+**Host sanity probe (control), run with the installed 0.0.25 binary — not with the pinned source.**
+A two-line Blood program (`fn main() -> u8 { return 42 }`) builds for `linux-x64` with
+`blood build main.blood --target linux-x64 -o probe`; the binary runs and exits 42. This shows the
+installed compiler works; the pinned upstream `dev` revision (f7d9eb3e…) has not been built on this
+host — its source was only inspected (target table facts above).
 
 ## What Blood-ESP32 has to deliver
 

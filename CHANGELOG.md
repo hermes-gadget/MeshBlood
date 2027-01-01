@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.0.2 — 2027-01-01 (M0.2 corrections after Astra review)
+
+- Corrected overclaims: `docs/platform-support.md` no longer says per-role applicability is recorded
+  (the ledger fields are empty at M0); `docs/architecture.md` says the `destination` mapping is
+  planned and currently null, uses "payload (encrypted where applicable)", and describes the 97
+  variant directories as carrying 647 PlatformIO `[env:…]` declarations;
+  `docs/toolchain-feasibility.md` states the host probe used the installed 0.0.25 binary, not the
+  pinned `dev` source.
+- `THIRD_PARTY_NOTICES.md`: added a source-header notice audit (92 upstream files) with a per-notice
+  table and notes on the licence text carried in the OLEDDisplay/ST7789Spi/Adafruit/Nordic headers.
+- `tools/build_parity_manifest.py` preserves entry ids and populated fields across regeneration; new
+  paths take fresh ids after the highest existing one.
+- `tools/check_ledger.py` validates the full field schema, rejects duplicate paths and, with
+  `--tree-root`, compares per-file line counts with the pinned tree.
+- Blood-ESP32: README no longer claims a delivered ESP32 target or an existing MeshBlood pin;
+  workspace paths removed from UPSTREAM.md (Blood-ESP32 commit `cbeda559`).
+
 ## 0.0.1 — 2027-01-01 (M0 corrections after independent review)
 
 - Parity manifest now covers the full pinned upstream tree: 988 paths / 128,411 lines, including the

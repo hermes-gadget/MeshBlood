@@ -18,8 +18,11 @@ RF interoperability.
 
 The pinned upstream tree contains 97 variant directories under `variants/` (45 ESP32, 42 nRF52,
 6 STM32, 4 RP2040) and 51 board JSON definitions plus 4 linker scripts under `boards/` (see
-`parity-manifest.json` entries `VAR-*` and `BOARD-*`). Which of those are in scope for each role is
-recorded there per entry.
+`parity-manifest.json` entries `VAR-*` and `BOARD-*`).
+
+Per-role applicability is **not recorded yet**: every ledger entry is `inventoried` and its
+`roles`, `platforms`, `build_flags` and `requirement` fields are empty. Populating them is required
+work before the affected subsystems are translated (execution brief §4).
 
 ## Evidence rules
 

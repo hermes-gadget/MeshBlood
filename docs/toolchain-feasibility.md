@@ -89,7 +89,7 @@ execution brief §3.3:
 
 ## Update — 2027-01-01: the target exists in Blood-ESP32
 
-Blood-ESP32 pin `76e75555970b9d86f8be28a403fb63bbc3b526ac` (compiler state `5466e3cf6`) adds the
+Blood-ESP32 pin `6650640a74149bd39e89a511cad912df6fe1032d` (compiler state `5466e3cf6`) adds the
 ESP32-S3 target. Measured:
 
 | Check | Result |

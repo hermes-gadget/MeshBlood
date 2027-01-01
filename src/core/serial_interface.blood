@@ -1,0 +1,17 @@
+namespace meshblood.core;
+
+// Upstream helpers/BaseSerialInterface.h: the framing contract every host link
+// (USB serial, BLE, WiFi, ethernet) implements for a companion/repeater role.
+// MAX_FRAME_SIZE is upstream's 176-byte payload limit (+4 bytes for transport codes).
+pub const MAX_FRAME_SIZE: u64 = 176u64;
+
+pub trait BaseSerialInterface {
+    fn enable(mut s: Self);
+    fn disable(mut s: Self);
+    fn is_enabled(s: Self) -> bool;
+    fn is_connected(s: Self) -> bool;
+    fn r#loop(mut s: Self);
+    fn is_write_busy(s: Self) -> bool;
+    fn write_frame(mut s: Self, src: [u8], len: u64) -> u64;
+    fn check_recv_frame(mut s: Self, mut dest: [u8]) -> u64;
+}

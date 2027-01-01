@@ -1,0 +1,1418 @@
+// Unit tests for slice 15 helpers: meshblood.core.ClientACL, ReplyEchoGuard,
+// StatsFormatHelper, TransportKeyStore and RegionMap.
+// Contract: docs/contract-drafts/slice15.md.
+// Expected behaviour: upstream src/helpers/ClientACL.{h,cpp}, ReplyEchoGuard.h,
+// StatsFormatHelper.h, TransportKeyStore.{h,cpp}, RegionMap.{h,cpp} at
+// 0ec908371c9e3e6c9244edff323990cfcf794a88. The transport-code, FNV-1a and auto-key
+// vectors are KATs computed from the upstream algorithms (HMAC-SHA256 / SHA-256 / FNV-1a).
+// Authored against the translation; NOT compiled or run by the author (the controller
+// compiles and records the result).
+namespace meshblood.tests;
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+// Fixed 32-byte seed (1..=32) for every LocalIdentity in this file.
+priv fn hlp_seed() -> [u8; 32] {
+    let s: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        s[i] = (i + 1u64).to_u8()
+        i += 1u64
+    }
+    s
+}
+
+// A 32-byte key filled with `tag` (test identities and public keys; no real keys).
+priv fn hlp_key(tag: u8) -> [u8; 32] {
+    let k: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        k[i] = tag
+        i += 1u64
+    }
+    k
+}
+
+priv fn hlp_append(mut v: Vec<u8>, data: [u8]) {
+    let i: u64 = 0u64
+    while i < data.len() {
+        v.push(data[i])
+        i += 1u64
+    }
+}
+
+// An owned copy of the slice's bytes.
+priv fn hlp_clone_bytes(data: [u8]) -> Vec<u8> {
+    let v: Vec<u8> = []
+    hlp_append(mut v, data)
+    v
+}
+
+// The bytes of `text`.
+priv fn hlp_b(text: str) -> Vec<u8> {
+    let v: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < text.len() {
+        v.push(text.byte(i))
+        i += 1u64
+    }
+    v
+}
+
+// True when a equals the bytes of `text`.
+priv fn hlp_bytes_eq(a: [u8], text: str) -> bool {
+    if a.len() != text.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != text.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn hlp_same_n(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn hlp_same32(a: [u8; 32], b: [u8; 32]) -> bool {
+    hlp_same_n(a, b)
+}
+
+priv fn hlp_same16(a: [u8; 16], b: [u8; 16]) -> bool {
+    hlp_same_n(a, b)
+}
+
+// A packet whose header carries `ptype` (PAYLOAD_TYPE_*) and whose payload is `payload`.
+priv fn hlp_pkt(ptype: u8, payload: [u8]) -> meshblood.core.Packet {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.header = (ptype & 0x0Fu8) << 2u8
+    p.payload_len = payload.len().to_u16()
+    let i: u64 = 0u64
+    while i < payload.len() {
+        p.payload[i] = payload[i]
+        i += 1u64
+    }
+    p
+}
+
+// A ClientACL contacts record: pub_tag(32) perms(1) sync(4 LE) unused(2) len(1) path(64)
+// saved secret(32, zeros).
+priv fn hlp_record(pub_tag: u8, perms: u8, sync: u32, path_len: u8, path_tag: u8) -> Vec<u8> {
+    let v: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < 32u64 {
+        v.push(pub_tag)
+        i += 1u64
+    }
+    v.push(perms)
+    v.push((sync & 0xFFu32).to_u8())
+    v.push(((sync >> 8u32) & 0xFFu32).to_u8())
+    v.push(((sync >> 16u32) & 0xFFu32).to_u8())
+    v.push(((sync >> 24u32) & 0xFFu32).to_u8())
+    v.push(0u8)
+    v.push(0u8)
+    v.push(path_len)
+    i = 0u64
+    while i < 64u64 {
+        v.push(path_tag)
+        i += 1u64
+    }
+    i = 0u64
+    while i < 32u64 {
+        v.push(0u8)
+        i += 1u64
+    }
+    v
+}
+
+// A fresh RegionMap with its own empty TransportKeyStore.
+priv fn hlp_map() -> meshblood.core.RegionMap {
+    meshblood.core.RegionMap.new(meshblood.core.TransportKeyStore.new())
+}
+
+// ── MockFileStore (the FileStore seam) ───────────────────────────────────────
+
+pub struct HlpMockFS {
+    pub names: Vec<str>,
+    pub blobs: Vec<Vec<u8>>,
+}
+
+pub fn HlpMockFS.new() -> HlpMockFS {
+    HlpMockFS {
+        names: [],
+        blobs: [],
+    }
+}
+
+priv fn hlp_fs_find(s: HlpMockFS, name: str) -> i64 {
+    let i: u64 = 0u64
+    while i < s.names.len() {
+        if s.names[i] == name {
+            return i.to_i64()
+        }
+        i += 1u64
+    }
+    -1i64
+}
+
+// Store `data` under `name`, replacing an existing entry.
+pub fn HlpMockFS.put(mut s: HlpMockFS, name: str, data: [u8]) {
+    let at: i64 = hlp_fs_find(s, name)
+    if at >= 0i64 {
+        s.blobs[at.to_u64()] = hlp_clone_bytes(data)
+    } else {
+        s.names.push(name.clone())
+        s.blobs.push(hlp_clone_bytes(data))
+    }
+}
+
+// The stored bytes of `name`, or None when no such file was recorded.
+pub fn HlpMockFS.get(s: HlpMockFS, name: str) -> Option<Vec<u8>> {
+    let at: i64 = hlp_fs_find(s, name)
+    if at < 0i64 {
+        return Option.None
+    }
+    Option.Some(s.blobs[at.to_u64()].clone())
+}
+
+impl meshblood.core.FileStore for HlpMockFS {
+    fn mkdir(mut s: Self, path: str) -> bool {
+        true
+    }
+
+    fn exists(s: Self, path: str) -> bool {
+        hlp_fs_find(s, path) >= 0i64
+    }
+
+    fn read_file(mut s: Self, path: str, mut dest: [u8]) -> u64 {
+        let at: i64 = hlp_fs_find(s, path)
+        if at < 0i64 {
+            return 0u64
+        }
+        let blob: Vec<u8> = s.blobs[at.to_u64()].clone()
+        let m: u64 = blob.len()
+        let n: u64 = if m < dest.len() { m } else { dest.len() }
+        let i: u64 = 0u64
+        while i < n {
+            dest[i] = blob[i]
+            i += 1u64
+        }
+        n
+    }
+
+    fn write_file(mut s: Self, path: str, data: [u8]) -> bool {
+        let at: i64 = hlp_fs_find(s, path)
+        if at >= 0i64 {
+            s.blobs[at.to_u64()] = hlp_clone_bytes(data)
+        } else {
+            s.names.push(path.clone())
+            s.blobs.push(hlp_clone_bytes(data))
+        }
+        true
+    }
+}
+
+// ── stats mocks ──────────────────────────────────────────────────────────────
+
+@derive(Copy)
+pub struct HlpBoard {
+    pub mv: u16,
+}
+
+pub fn HlpBoard.new(mv: u16) -> HlpBoard {
+    HlpBoard { mv: mv }
+}
+
+impl meshblood.core.StatsBoard for HlpBoard {
+    fn get_batt_milli_volts(b: Self) -> u16 {
+        b.mv
+    }
+}
+
+@derive(Copy)
+pub struct HlpClock {
+    pub ms: u64,
+}
+
+pub fn HlpClock.new(ms: u64) -> HlpClock {
+    HlpClock { ms: ms }
+}
+
+impl meshblood.core.MillisecondClock for HlpClock {
+    fn get_millis(mut c: Self) -> u64 {
+        c.ms
+    }
+}
+
+@derive(Copy)
+pub struct HlpQueue {
+    pub total: i64,
+}
+
+pub fn HlpQueue.new(total: i64) -> HlpQueue {
+    HlpQueue { total: total }
+}
+
+impl meshblood.core.OutboundTotal for HlpQueue {
+    fn get_outbound_total(m: Self) -> i64 {
+        m.total
+    }
+}
+
+// The 16-method Radio trait: only get_noise_floor is read by StatsFormatHelper.
+@derive(Copy)
+pub struct HlpRadio {
+    pub nf: i64,
+}
+
+pub fn HlpRadio.new(nf: i64) -> HlpRadio {
+    HlpRadio { nf: nf }
+}
+
+impl meshblood.core.Radio for HlpRadio {
+    fn begin(mut r: Self) {
+    }
+
+    fn recv_raw(mut r: Self, mut bytes: [u8], sz: i64) -> i64 {
+        0i64
+    }
+
+    fn get_est_airtime_for(r: Self, len_bytes: i64) -> u32 {
+        0u32
+    }
+
+    fn packet_score(r: Self, snr: f32, packet_len: i64) -> f32 {
+        0.0f32
+    }
+
+    fn start_send_raw(mut r: Self, bytes: [u8], len: i64) -> bool {
+        false
+    }
+
+    fn is_send_complete(mut r: Self) -> bool {
+        false
+    }
+
+    fn on_send_finished(mut r: Self) {
+    }
+
+    fn r#loop(mut r: Self) {
+    }
+
+    fn get_noise_floor(r: Self) -> i64 {
+        r.nf
+    }
+
+    fn trigger_noise_floor_calibrate(mut r: Self, threshold: i64) {
+    }
+
+    fn set_cad_enabled(mut r: Self, enable: bool) {
+    }
+
+    fn reset_agc(mut r: Self) {
+    }
+
+    fn is_in_recv_mode(r: Self) -> bool {
+        false
+    }
+
+    fn is_receiving(mut r: Self) -> bool {
+        false
+    }
+
+    fn get_last_rssi(r: Self) -> f32 {
+        0.0f32
+    }
+
+    fn get_last_snr(r: Self) -> f32 {
+        0.0f32
+    }
+}
+
+@derive(Copy)
+pub struct HlpDriver {
+    pub rssi: f32,
+    pub snr: f32,
+    pub recv: u32,
+    pub sent: u32,
+    pub errs: u32,
+}
+
+pub fn HlpDriver.new(rssi: f32, snr: f32, recv: u32, sent: u32, errs: u32) -> HlpDriver {
+    HlpDriver {
+        rssi: rssi,
+        snr: snr,
+        recv: recv,
+        sent: sent,
+        errs: errs,
+    }
+}
+
+impl meshblood.core.RadioDriverStats for HlpDriver {
+    fn get_last_rssi(d: Self) -> f32 {
+        d.rssi
+    }
+
+    fn get_last_snr(d: Self) -> f32 {
+        d.snr
+    }
+
+    fn get_packets_recv(d: Self) -> u32 {
+        d.recv
+    }
+
+    fn get_packets_sent(d: Self) -> u32 {
+        d.sent
+    }
+
+    fn get_packets_recv_errors(d: Self) -> u32 {
+        d.errs
+    }
+}
+
+// ── ClientACL (src/helpers/ClientACL.h + .cpp) ───────────────────────────────
+
+test "client_acl: permission constants, table size and is_admin role mask" {
+    assert meshblood.core.PERM_ACL_ROLE_MASK == 3u8
+    assert meshblood.core.PERM_ACL_GUEST == 0u8
+    assert meshblood.core.PERM_ACL_READ_ONLY == 1u8
+    assert meshblood.core.PERM_ACL_READ_WRITE == 2u8
+    assert meshblood.core.PERM_ACL_ADMIN == 3u8
+    assert meshblood.core.MAX_CLIENTS == 32u64
+    // ClientACL.h's OUT_PATH_UNKNOWN is the same 0xFF slice 11 published
+    assert meshblood.core.OUT_PATH_UNKNOWN == 0xFFu8
+
+    let a: meshblood.core.ClientACL = meshblood.core.ClientACL.new()
+    assert a.get_num_clients() == 0i64
+
+    let c: meshblood.core.ClientInfo = meshblood.core.ClientInfo.new()
+    assert c.permissions == 0u8
+    assert c.out_path_len == 0u8
+    assert !c.shared_login
+    assert !c.is_admin()
+    assert c.last_activity == 0u32
+    assert c.extra.room.sync_since == 0u32
+    assert c.extra.sensor.scope_region_id == 0u16
+
+    c.permissions = meshblood.core.PERM_ACL_ADMIN
+    assert c.is_admin()
+    c.permissions = 7u8                                   // 0b111: role is the lower two bits
+    assert c.is_admin()
+    c.permissions = 0x80u8 | meshblood.core.PERM_ACL_ADMIN
+    assert c.is_admin()
+    c.permissions = meshblood.core.PERM_ACL_READ_WRITE
+    assert !c.is_admin()
+    c.permissions = 6u8                                   // 0b110 -> role 2
+    assert !c.is_admin()
+}
+
+test "client_acl: put_client appends with OUT_PATH_UNKNOWN and get_client_idx matches full, partial and empty keys" {
+    let a: meshblood.core.ClientACL = meshblood.core.ClientACL.new()
+    let id0: meshblood.core.Identity = meshblood.core.Identity.from_bytes(hlp_key(0x11u8))
+    let id1: meshblood.core.Identity = meshblood.core.Identity.from_bytes(hlp_key(0x22u8))
+
+    let idx0: i64 = a.put_client(id0, meshblood.core.PERM_ACL_READ_WRITE)
+    assert idx0 == 0i64
+    assert a.get_num_clients() == 1i64
+    let c0: meshblood.core.ClientInfo = a.get_client_by_idx(0i64)
+    assert c0.out_path_len == meshblood.core.OUT_PATH_UNKNOWN
+    assert c0.permissions == meshblood.core.PERM_ACL_READ_WRITE
+    assert !c0.shared_login
+    assert c0.id.matches(id0)
+
+    // the same identity again returns the existing entry and changes nothing
+    let again: i64 = a.put_client(id0, meshblood.core.PERM_ACL_ADMIN)
+    assert again == 0i64
+    assert a.get_num_clients() == 1i64
+    let c0b: meshblood.core.ClientInfo = a.get_client_by_idx(0i64)
+    assert c0b.permissions == meshblood.core.PERM_ACL_READ_WRITE
+
+    let idx1: i64 = a.put_client(id1, meshblood.core.PERM_ACL_READ_ONLY, true)
+    assert idx1 == 1i64
+    let c1: meshblood.core.ClientInfo = a.get_client_by_idx(1i64)
+    assert c1.shared_login
+
+    let full: [u8; 32] = hlp_key(0x22u8)
+    assert a.get_client_idx(full) == 1i64
+    // a partial key (path-hash prefix) matches by memcmp over its length
+    let part: [u8; 6] = [0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8]
+    assert a.get_client_idx(part) == 1i64
+    // memcmp of 0 bytes matches the first client (upstream quirk)
+    let none: [u8; 0] = []
+    assert a.get_client_idx(none) == 0i64
+    let miss: [u8; 1] = [0x33u8]
+    assert a.get_client_idx(miss) == -1i64
+    // out-of-range get_client_by_idx is a zeroed entry
+    let oob: meshblood.core.ClientInfo = a.get_client_by_idx(9i64)
+    assert oob.permissions == 0u8 && oob.out_path_len == 0u8
+}
+
+test "client_acl: a full table evicts the oldest non-admin entry and refuses when every entry is an admin or at 0xFFFFFFFF" {
+    let a: meshblood.core.ClientACL = meshblood.core.ClientACL.new()
+    let i: u64 = 0u64
+    while i < 32u64 {
+        let id: meshblood.core.Identity = meshblood.core.Identity.from_bytes(hlp_key((i + 1u64).to_u8()))
+        let idx: i64 = a.put_client(id, meshblood.core.PERM_ACL_READ_WRITE)
+        assert idx == i.to_i64()
+        let c: meshblood.core.ClientInfo = a.clients[i]
+        c.last_activity = i.to_u32()
+        a.clients[i] = c
+        i += 1u64
+    }
+    assert a.get_num_clients() == 32i64
+
+    let new_id: meshblood.core.Identity = meshblood.core.Identity.from_bytes(hlp_key(0x77u8))
+    let at: i64 = a.put_client(new_id, meshblood.core.PERM_ACL_READ_ONLY)
+    assert at == 0i64                       // oldest last_activity (0)
+    assert a.get_num_clients() == 32i64
+    let c0: meshblood.core.ClientInfo = a.clients[0u64]
+    assert c0.id.matches(new_id)
+    assert c0.permissions == meshblood.core.PERM_ACL_READ_ONLY
+    assert c0.out_path_len == meshblood.core.OUT_PATH_UNKNOWN
+    assert c0.last_activity == 0u32
+    assert !c0.shared_login
+
+    // 32 admins: nothing may be evicted
+    let d: meshblood.core.ClientACL = meshblood.core.ClientACL.new()
+    i = 0u64
+    while i < 32u64 {
+        let id: meshblood.core.Identity = meshblood.core.Identity.from_bytes(hlp_key((i + 1u64).to_u8()))
+        let idx: i64 = d.put_client(id, meshblood.core.PERM_ACL_ADMIN)
+        assert idx == i.to_i64()
+        i += 1u64
+    }
+    let at2: i64 = d.put_client(new_id, meshblood.core.PERM_ACL_GUEST)
+    assert at2 == -1i64
+    assert d.get_num_clients() == 32i64
+
+    // last_activity 0xFFFFFFFF is never selected as "oldest" (strict < against 0xFFFFFFFF)
+    let e: meshblood.core.ClientACL = meshblood.core.ClientACL.new()
+    i = 0u64
+    while i < 32u64 {
+        let id: meshblood.core.Identity = meshblood.core.Identity.from_bytes(hlp_key((i + 1u64).to_u8()))
+        let idx: i64 = e.put_client(id, meshblood.core.PERM_ACL_READ_ONLY)
+        assert idx == i.to_i64()
+        let c: meshblood.core.ClientInfo = e.clients[i]
+        c.last_activity = 0xFFFFFFFFu32
+        e.clients[i] = c
+        i += 1u64
+    }
+    let at3: i64 = e.put_client(new_id, meshblood.core.PERM_ACL_GUEST)
+    assert at3 == -1i64
+    assert e.get_num_clients() == 32i64
+}
+
+test "client_acl: unsaved entries are evicted before saved ones and a shared login never evicts a saved entry" {
+    let a: meshblood.core.ClientACL = meshblood.core.ClientACL.new()
+    let i: u64 = 0u64
+    while i < 32u64 {
+        let id: meshblood.core.Identity = meshblood.core.Identity.from_bytes(hlp_key((i + 1u64).to_u8()))
+        let idx: i64 = a.put_client(id, meshblood.core.PERM_ACL_READ_WRITE)
+        assert idx == i.to_i64()
+        let c: meshblood.core.ClientInfo = a.clients[i]
+        c.last_activity = i.to_u32()
+        a.clients[i] = c
+        i += 1u64
+    }
+    // client 5 becomes an unsaved shared login with the newest activity: it is still
+    // evicted before the oldest saved entry (client 1, last_activity 1)
+    let c5: meshblood.core.ClientInfo = a.clients[5u64]
+    c5.shared_login = true
+    c5.last_activity = 999u32
+    a.clients[5u64] = c5
+
+    let new_id: meshblood.core.Identity = meshblood.core.Identity.from_bytes(hlp_key(0x78u8))
+    let at: i64 = a.put_client(new_id, meshblood.core.PERM_ACL_READ_ONLY)
+    assert at == 5i64
+    let c5b: meshblood.core.ClientInfo = a.clients[5u64]
+    assert c5b.id.matches(new_id)
+    assert !c5b.shared_login
+    assert c5b.last_activity == 0u32
+
+    // no unsaved entry left: a shared_login put may not evict a saved entry
+    let new2: meshblood.core.Identity = meshblood.core.Identity.from_bytes(hlp_key(0x79u8))
+    let at2: i64 = a.put_client(new2, meshblood.core.PERM_ACL_GUEST, true)
+    assert at2 == -1i64
+    assert a.get_num_clients() == 32i64
+    let cw: meshblood.core.ClientInfo = a.clients[5u64]
+    assert cw.id.matches(meshblood.core.Identity.from_bytes(hlp_key(0x78u8)))
+}
+
+test "client_acl: apply_permissions deletes guest entries with a partial key and needs the full key for other roles" {
+    let self_id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(hlp_seed())
+    let a: meshblood.core.ClientACL = meshblood.core.ClientACL.new()
+    let k0: [u8; 32] = hlp_key(0x11u8)
+    let k1: [u8; 32] = hlp_key(0x22u8)
+    let id0: meshblood.core.Identity = meshblood.core.Identity.from_bytes(k0)
+    let id1: meshblood.core.Identity = meshblood.core.Identity.from_bytes(k1)
+    let _ = a.put_client(id0, meshblood.core.PERM_ACL_READ_ONLY)
+    let _ = a.put_client(id1, meshblood.core.PERM_ACL_READ_ONLY)
+    assert a.get_num_clients() == 2i64
+
+    // a non-guest role needs the complete public key
+    let short: [u8; 6] = [0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8]
+    assert !a.apply_permissions(self_id, short, meshblood.core.PERM_ACL_ADMIN)
+    assert a.get_num_clients() == 2i64
+
+    // guest role: found by the partial key and deleted from contacts[] (later entry shifts)
+    assert a.apply_permissions(self_id, short, meshblood.core.PERM_ACL_GUEST)
+    assert a.get_num_clients() == 1i64
+    let c0: meshblood.core.ClientInfo = a.get_client_by_idx(0i64)
+    assert c0.id.matches(id0)
+    // unknown key as guest: false
+    let unknown: [u8; 2] = [0x33u8, 0x33u8]
+    assert !a.apply_permissions(self_id, unknown, meshblood.core.PERM_ACL_GUEST)
+
+    // non-guest with the full key: the entry is created, permissions set, secret computed
+    let k2: [u8; 32] = hlp_key(0x44u8)
+    assert a.apply_permissions(self_id, k2, meshblood.core.PERM_ACL_READ_WRITE)
+    assert a.get_num_clients() == 2i64
+    let c: meshblood.core.ClientInfo = a.get_client_by_idx(1i64)
+    assert c.permissions == meshblood.core.PERM_ACL_READ_WRITE
+    assert !c.shared_login
+    assert hlp_same32(c.shared_secret, self_id.calc_shared_secret(k2))
+    assert c.id.matches(meshblood.core.Identity.from_bytes(k2))
+
+    // re-applying updates the role and clears shared_login; the secret is recomputed
+    let c2: meshblood.core.ClientInfo = a.clients[1u64]
+    c2.shared_login = true
+    a.clients[1u64] = c2
+    assert a.apply_permissions(self_id, k2, meshblood.core.PERM_ACL_ADMIN)
+    assert a.get_num_clients() == 2i64
+    let c3: meshblood.core.ClientInfo = a.clients[1u64]
+    assert c3.permissions == meshblood.core.PERM_ACL_ADMIN
+    assert !c3.shared_login
+    assert hlp_same32(c3.shared_secret, self_id.calc_shared_secret(k2))
+}
+
+test "client_acl: save and load round-trip the 136-byte record layout and skip deleted or shared-login entries" {
+    let self_id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(hlp_seed())
+    let fs: HlpMockFS = HlpMockFS.new()
+    let a: meshblood.core.ClientACL = meshblood.core.ClientACL.new()
+    let k0: [u8; 32] = hlp_key(0x11u8)
+    let k1: [u8; 32] = hlp_key(0x22u8)
+    let k2: [u8; 32] = hlp_key(0x33u8)
+    let k3: [u8; 32] = hlp_key(0x44u8)
+    let id0: meshblood.core.Identity = meshblood.core.Identity.from_bytes(k0)
+    let id1: meshblood.core.Identity = meshblood.core.Identity.from_bytes(k1)
+    let id2: meshblood.core.Identity = meshblood.core.Identity.from_bytes(k2)
+    let id3: meshblood.core.Identity = meshblood.core.Identity.from_bytes(k3)
+
+    let _ = a.put_client(id0, meshblood.core.PERM_ACL_READ_WRITE)
+    let _ = a.put_client(id1, meshblood.core.PERM_ACL_READ_WRITE, true)   // shared login: not saved
+    let _ = a.put_client(id2, meshblood.core.PERM_ACL_GUEST)               // permissions 0: not saved
+    let _ = a.put_client(id3, meshblood.core.PERM_ACL_ADMIN)
+    assert a.get_num_clients() == 4i64
+
+    // client 0's saved field values; apply_permissions fills the shared secret
+    let c0: meshblood.core.ClientInfo = a.clients[0u64]
+    c0.extra.room.sync_since = 0x11223344u32
+    c0.out_path_len = 3u8
+    c0.out_path[0u64] = 7u8
+    c0.out_path[1u64] = 8u8
+    c0.out_path[2u64] = 9u8
+    a.clients[0u64] = c0
+    assert a.apply_permissions(self_id, k0, meshblood.core.PERM_ACL_READ_WRITE)
+
+    a.save(mut fs)
+    assert fs.exists("/s_contacts")
+    let saved: Option<Vec<u8>> = fs.get("/s_contacts")
+    if saved is .Some(b) {
+        assert b.len() == 272u64                       // two 136-byte records: id0 and id3
+        // record 0: pub_key(32) permissions(1) sync_since(4 LE) unused(2) len(1) path(64)
+        assert b[0u64] == 0x11u8 && b[31u64] == 0x11u8
+        assert b[32u64] == meshblood.core.PERM_ACL_READ_WRITE
+        assert b[33u64] == 0x44u8 && b[34u64] == 0x33u8 && b[35u64] == 0x22u8 && b[36u64] == 0x11u8
+        assert b[37u64] == 0u8 && b[38u64] == 0u8
+        assert b[39u64] == 3u8
+        assert b[40u64] == 7u8 && b[41u64] == 8u8 && b[42u64] == 9u8 && b[43u64] == 0u8
+        let want: [u8; 32] = self_id.calc_shared_secret(k0)
+        let k: u64 = 0u64
+        while k < 32u64 {
+            assert b[104u64 + k] == want[k]
+            k += 1u64
+        }
+        // record 1 starts at 136: the admin (id3), default fields
+        assert b[136u64] == 0x44u8 && b[167u64] == 0x44u8
+        assert b[168u64] == meshblood.core.PERM_ACL_ADMIN
+        // sync_since(4) and unused(2) are zero; putClient sets out_path_len = OUT_PATH_UNKNOWN (0xFF)
+        assert b[169u64] == 0u8 && b[172u64] == 0u8 && b[174u64] == 0u8 && b[175u64] == 0xFFu8
+        assert b[176u64] == 0u8 && b[239u64] == 0u8 && b[271u64] == 0u8
+    } else {
+        assert false
+    }
+
+    // load with the same self_id: fields come back, shared secret recomputed
+    let acl2: meshblood.core.ClientACL = meshblood.core.ClientACL.new()
+    acl2.load(mut fs, self_id)
+    assert acl2.get_num_clients() == 2i64
+    let r0: meshblood.core.ClientInfo = acl2.get_client_by_idx(0i64)
+    assert r0.id.matches(id0)
+    assert r0.permissions == meshblood.core.PERM_ACL_READ_WRITE
+    assert r0.extra.room.sync_since == 0x11223344u32
+    assert r0.out_path_len == 3u8
+    assert r0.out_path[0u64] == 7u8 && r0.out_path[1u64] == 8u8 && r0.out_path[2u64] == 9u8
+    assert !r0.shared_login
+    assert r0.last_activity == 0u32 && r0.last_timestamp == 0u32
+    assert hlp_same32(r0.shared_secret, self_id.calc_shared_secret(k0))
+    let r1: meshblood.core.ClientInfo = acl2.get_client_by_idx(1i64)
+    assert r1.id.matches(id3)
+    assert r1.is_admin()
+
+    // a different self_id recalculates its own shared secret on load
+    let other: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(hlp_key(0x5Au8))
+    let c: meshblood.core.ClientACL = meshblood.core.ClientACL.new()
+    c.load(mut fs, other)
+    assert c.get_num_clients() == 2i64
+    let cr: meshblood.core.ClientInfo = c.get_client_by_idx(0i64)
+    assert hlp_same32(cr.shared_secret, other.calc_shared_secret(k0))
+
+    // save_filtered keeps only the entries the closure accepts
+    let fs2: HlpMockFS = HlpMockFS.new()
+    meshblood.core.ClientACL.save_filtered(a, mut fs2, |ci: meshblood.core.ClientInfo| -> bool {
+        ci.is_admin()
+    })
+    let filtered: Option<Vec<u8>> = fs2.get("/s_contacts")
+    if filtered is .Some(b2) {
+        assert b2.len() == 136u64
+        assert b2[0u64] == 0x44u8
+    } else {
+        assert false
+    }
+}
+
+test "client_acl: load stops at a short record and at MAX_CLIENTS; clear empties the table and truncates the file" {
+    let self_id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(hlp_seed())
+    let rec: Vec<u8> = hlp_record(0x22u8, meshblood.core.PERM_ACL_READ_WRITE, 0x01020304u32, 1u8, 0xAAu8)
+    assert rec.len() == 136u64
+
+    // one full record + 60 bytes of a second: only the first loads
+    let fs: HlpMockFS = HlpMockFS.new()
+    let blob: Vec<u8> = hlp_clone_bytes(rec.view_of())
+    let z: u64 = 0u64
+    while z < 60u64 {
+        blob.push(0u8)
+        z += 1u64
+    }
+    fs.put("/s_contacts", blob.view_of())
+    let a: meshblood.core.ClientACL = meshblood.core.ClientACL.new()
+    a.load(mut fs, self_id)
+    assert a.get_num_clients() == 1i64
+    let c: meshblood.core.ClientInfo = a.get_client_by_idx(0i64)
+    assert c.permissions == meshblood.core.PERM_ACL_READ_WRITE
+    assert c.extra.room.sync_since == 0x01020304u32
+    assert c.out_path_len == 1u8
+    assert c.out_path[0u64] == 0xAAu8
+    assert c.out_path[63u64] == 0xAAu8
+
+    // a 33-record file fills 32 entries and stops at MAX_CLIENTS
+    let many: Vec<u8> = []
+    let rec0: Vec<u8> = hlp_record(0x44u8, meshblood.core.PERM_ACL_READ_WRITE, 0u32, 0u8, 0u8)
+    let r: u64 = 0u64
+    while r < 33u64 {
+        hlp_append(mut many, rec0.view_of())
+        r += 1u64
+    }
+    assert many.len() == 4488u64
+    let fs2: HlpMockFS = HlpMockFS.new()
+    fs2.put("/s_contacts", many.view_of())
+    let b: meshblood.core.ClientACL = meshblood.core.ClientACL.new()
+    b.load(mut fs2, self_id)
+    assert b.get_num_clients() == 32i64
+    let b0: meshblood.core.ClientInfo = b.get_client_by_idx(0i64)
+    assert b0.id.matches(meshblood.core.Identity.from_bytes(hlp_key(0x44u8)))
+
+    // a missing file leaves the table empty
+    let fs3: HlpMockFS = HlpMockFS.new()
+    let c2: meshblood.core.ClientACL = meshblood.core.ClientACL.new()
+    c2.load(mut fs3, self_id)
+    assert c2.get_num_clients() == 0i64
+
+    // clear: table emptied, existing /s_contacts truncated to zero bytes (no remove in FileStore)
+    let fs4: HlpMockFS = HlpMockFS.new()
+    fs4.put("/s_contacts", rec.view_of())
+    let d: meshblood.core.ClientACL = meshblood.core.ClientACL.new()
+    d.load(mut fs4, self_id)
+    assert d.get_num_clients() == 1i64
+    assert d.clear(mut fs4)
+    assert d.get_num_clients() == 0i64
+    let cleared: Option<Vec<u8>> = fs4.get("/s_contacts")
+    if cleared is .Some(bv) {
+        assert bv.len() == 0u64
+    } else {
+        assert false
+    }
+    d.load(mut fs4, self_id)
+    assert d.get_num_clients() == 0i64
+    // clear with no file still succeeds
+    let fs5: HlpMockFS = HlpMockFS.new()
+    assert d.clear(mut fs5)
+}
+
+// ── ReplyEchoGuard (src/helpers/ReplyEchoGuard.h) ────────────────────────────
+
+test "reply_echo_guard: hash is FNV-1a 32-bit and never zero" {
+    assert meshblood.core.REPLY_ECHO_GUARD_SLOTS == 16u64
+    let empty: [u8; 0] = []
+    assert meshblood.core.reply_echo_hash(empty) == 0x811C9DC5u32
+    let a: Vec<u8> = hlp_b("a")
+    assert meshblood.core.reply_echo_hash(a.view_of()) == 0xE40C292Cu32
+    let hello: Vec<u8> = hlp_b("hello")
+    assert meshblood.core.reply_echo_hash(hello.view_of()) == 0x4F9F2CABu32
+    let foobar: Vec<u8> = hlp_b("foobar")
+    assert meshblood.core.reply_echo_hash(foobar.view_of()) == 0xBF9CF968u32
+}
+
+test "reply_echo_guard: a noted plaintext matches and an empty guard matches nothing" {
+    let g: meshblood.core.ReplyEchoGuard = meshblood.core.ReplyEchoGuard.new()
+    let m: Vec<u8> = hlp_b("reply-one")
+    assert !g.matches(m.view_of())
+    g.note(m.view_of())
+    assert g.matches(m.view_of())
+    let other: Vec<u8> = hlp_b("reply-two")
+    assert !g.matches(other.view_of())
+
+    // the empty plaintext hashes to the FNV offset basis (not zero), so it is noteable
+    let e: [u8; 0] = []
+    assert !g.matches(e)
+    g.note(e)
+    assert g.matches(e)
+    assert g.matches(m.view_of())
+}
+
+test "reply_echo_guard: the 16-slot ring forgets the oldest reply first" {
+    let g: meshblood.core.ReplyEchoGuard = meshblood.core.ReplyEchoGuard.new()
+    let i: u64 = 0u64
+    while i < 16u64 {
+        let s: str = "msg"
+        s.push_u64(i)
+        let b: Vec<u8> = hlp_b(s)
+        g.note(b.view_of())
+        i += 1u64
+    }
+    // all 16 are still remembered
+    i = 0u64
+    while i < 16u64 {
+        let s: str = "msg"
+        s.push_u64(i)
+        let b: Vec<u8> = hlp_b(s)
+        assert g.matches(b.view_of())
+        i += 1u64
+    }
+    // noting a 17th evicts the oldest slot ("msg0"); the other 15 stay
+    let s16: str = "msg"
+    s16.push_u64(16u64)
+    let b16: Vec<u8> = hlp_b(s16)
+    g.note(b16.view_of())
+    assert g.matches(b16.view_of())
+    let s0: str = "msg"
+    s0.push_u64(0u64)
+    let b0: Vec<u8> = hlp_b(s0)
+    assert !g.matches(b0.view_of())
+    let s1: str = "msg"
+    s1.push_u64(1u64)
+    let b1: Vec<u8> = hlp_b(s1)
+    assert g.matches(b1.view_of())
+}
+
+// ── TransportKeyStore (src/helpers/TransportKeyStore.h + .cpp) ───────────────
+
+// A TransportKey whose 16 bytes are 0..=15 (the HMAC keys of the KATs below).
+priv fn hlp_tk_seq() -> meshblood.core.TransportKey {
+    let tk: meshblood.core.TransportKey = meshblood.core.TransportKey.new()
+    let i: u64 = 0u64
+    while i < 16u64 {
+        tk.key[i] = i.to_u8()
+        i += 1u64
+    }
+    tk
+}
+
+test "transport_key_store: calc_transport_code is HMAC-SHA256(key, type || payload) first two bytes little-endian" {
+    let tk: meshblood.core.TransportKey = hlp_tk_seq()
+    let hello: Vec<u8> = hlp_b("hello")
+    let p: meshblood.core.Packet = hlp_pkt(meshblood.core.PAYLOAD_TYPE_TXT_MSG, hello.view_of())
+    // HMAC-SHA256(00..0f, 02 || "hello") starts 0f 7b 75 6a -> code 0x7B0F
+    assert tk.calc_transport_code(p) == 0x7B0Fu16
+    // the payload type byte is part of the message: GRP_TXT (0x05) "hello" -> 0x626B
+    let p2: meshblood.core.Packet = hlp_pkt(meshblood.core.PAYLOAD_TYPE_GRP_TXT, hello.view_of())
+    assert tk.calc_transport_code(p2) == 0x626Bu16
+    // a zero-length payload hashes the type byte alone: HMAC(00..0f, 02) -> 0xF5CB
+    let empty: [u8; 0] = []
+    let p3: meshblood.core.Packet = hlp_pkt(meshblood.core.PAYLOAD_TYPE_TXT_MSG, empty)
+    assert tk.calc_transport_code(p3) == 0xF5CBu16
+}
+
+test "transport_key_store: reserved transport codes 0000 and FFFF become 0001 and FFFE" {
+    let tk: meshblood.core.TransportKey = hlp_tk_seq()
+    // HMAC-SHA256(00..0f, 02 || 17 22 02 00) starts 00 00 -> adjusted to 0001
+    let p0: Vec<u8> = []
+    p0.push(0x17u8)
+    p0.push(0x22u8)
+    p0.push(0x02u8)
+    p0.push(0x00u8)
+    let a: meshblood.core.Packet = hlp_pkt(meshblood.core.PAYLOAD_TYPE_TXT_MSG, p0.view_of())
+    assert tk.calc_transport_code(a) == 0x0001u16
+    // HMAC-SHA256(00..0f, 02 || 49 2B 00 00) starts ff ff -> adjusted to FFFE
+    let pf: Vec<u8> = []
+    pf.push(0x49u8)
+    pf.push(0x2Bu8)
+    pf.push(0x00u8)
+    pf.push(0x00u8)
+    let b: meshblood.core.Packet = hlp_pkt(meshblood.core.PAYLOAD_TYPE_TXT_MSG, pf.view_of())
+    assert tk.calc_transport_code(b) == 0xFFFEu16
+}
+
+test "transport_key_store: is_null is true only for an all-zero key" {
+    let k: meshblood.core.TransportKey = meshblood.core.TransportKey.new()
+    assert k.is_null()
+    k.key[15u64] = 1u8
+    assert !k.is_null()
+    k.key[15u64] = 0u8
+    k.key[0u64] = 0x80u8
+    assert !k.is_null()
+    let seq: meshblood.core.TransportKey = hlp_tk_seq()
+    assert !seq.is_null()
+}
+
+test "transport_key_store: get_auto_key_for is SHA-256 of the name, cached by id, and load_keys_for reads the cache" {
+    let s: meshblood.core.TransportKeyStore = meshblood.core.TransportKeyStore.new()
+    let name: Vec<u8> = hlp_b("#testregion")
+    let k1: meshblood.core.TransportKey = s.get_auto_key_for(1u16, name.view_of())
+    // SHA-256("#testregion") = 3a01373a bc8d12ba 4408e27f 692dc7e9 ...
+    assert k1.key[0u64] == 0x3Au8 && k1.key[1u64] == 0x01u8
+    assert k1.key[2u64] == 0x37u8 && k1.key[3u64] == 0x3Au8
+    assert k1.key[14u64] == 0xC7u8 && k1.key[15u64] == 0xE9u8
+    assert !k1.is_null()
+
+    // the second call for the same id is served from the cache (same key)
+    let k2: meshblood.core.TransportKey = s.get_auto_key_for(1u16, name.view_of())
+    assert hlp_same16(k1.key, k2.key)
+    // a different id with the same name computes the same SHA-256 key
+    let k3: meshblood.core.TransportKey = s.get_auto_key_for(2u16, name.view_of())
+    assert hlp_same16(k1.key, k3.key)
+
+    let ks: [meshblood.core.TransportKey; 2] = [meshblood.core.TransportKey.new(); 2]
+    assert s.load_keys_for(1u16, mut ks) == 1i64
+    assert hlp_same16(ks[0u64].key, k1.key)
+    assert s.load_keys_for(2u16, mut ks) == 1i64
+    assert hlp_same16(ks[0u64].key, k3.key)
+    assert s.load_keys_for(9u16, mut ks) == 0i64
+    // the cache has no second entry for id 1
+    assert s.cache_ids.len() == 2u64
+}
+
+test "transport_key_store: the cache holds 16 entries and save/remove/clear invalidate it and return false" {
+    let s: meshblood.core.TransportKeyStore = meshblood.core.TransportKeyStore.new()
+    let i: u64 = 0u64
+    while i < 16u64 {
+        let nm: str = "r"
+        nm.push_u64(i)
+        let nb: Vec<u8> = hlp_b(nm)
+        let _ = s.get_auto_key_for((i + 1u64).to_u16(), nb.view_of())
+        i += 1u64
+    }
+    assert s.cache_ids.len() == 16u64
+
+    let ks: [meshblood.core.TransportKey; 2] = [meshblood.core.TransportKey.new(); 2]
+    assert s.load_keys_for(1u16, mut ks) == 1i64
+
+    // a 17th distinct id is not cached (upstream's TODO eviction leaves the cache alone)
+    let extra: Vec<u8> = hlp_b("r16")
+    let kx: meshblood.core.TransportKey = s.get_auto_key_for(17u16, extra.view_of())
+    assert !kx.is_null()
+    assert s.cache_ids.len() == 16u64
+    assert s.load_keys_for(17u16, mut ks) == 0i64
+    assert s.load_keys_for(1u16, mut ks) == 1i64
+
+    // saveKeysFor: invalidates the cache, then fails (no hardware keystore)
+    let keys: [meshblood.core.TransportKey; 1] = [kx]
+    assert !s.save_keys_for(17u16, keys)
+    assert s.cache_ids.len() == 0u64
+    assert s.load_keys_for(1u16, mut ks) == 0i64
+
+    // removeKeys: invalidates the cache, then fails
+    let _ = s.get_auto_key_for(1u16, extra.view_of())
+    assert s.load_keys_for(1u16, mut ks) == 1i64
+    assert !s.remove_keys(1u16)
+    assert s.load_keys_for(1u16, mut ks) == 0i64
+
+    // clear: invalidates the cache, then fails
+    let _ = s.get_auto_key_for(2u16, extra.view_of())
+    assert s.load_keys_for(2u16, mut ks) == 1i64
+    assert !s.clear()
+    assert s.load_keys_for(2u16, mut ks) == 0i64
+}
+
+// ── StatsFormatHelper (src/helpers/StatsFormatHelper.h) ──────────────────────
+
+test "stats_format_helper: core stats JSON exact text" {
+    let b0: HlpBoard = HlpBoard.new(4200u16)
+    let c0: HlpClock = HlpClock.new(123456789u64)
+    let s: str = meshblood.core.StatsFormatHelper.format_core_stats(
+        b0, mut c0, 258u16, HlpQueue.new(7i64))
+    assert s == "{\"battery_mv\":4200,\"uptime_secs\":123456,\"errors\":258,\"queue_len\":7}"
+}
+
+test "stats_format_helper: core stats formats the %u readings at the 16- and 32-bit edges" {
+    let b1: HlpBoard = HlpBoard.new(65535u16)
+    let c1: HlpClock = HlpClock.new(4294967295u64)
+    let s: str = meshblood.core.StatsFormatHelper.format_core_stats(
+        b1, mut c1, 65535u16, HlpQueue.new(0i64))
+    assert s == "{\"battery_mv\":65535,\"uptime_secs\":4294967,\"errors\":65535,\"queue_len\":0}"
+    // %u of a negative int is its 32-bit unsigned reading
+    let b2: HlpBoard = HlpBoard.new(0u16)
+    let c2: HlpClock = HlpClock.new(999u64)
+    let n: str = meshblood.core.StatsFormatHelper.format_core_stats(
+        b2, mut c2, 0u16, HlpQueue.new(-1i64))
+    assert n == "{\"battery_mv\":0,\"uptime_secs\":0,\"errors\":0,\"queue_len\":4294967295}"
+}
+
+test "stats_format_helper: core stats accepts the real StaticPoolPacketManager through OutboundTotal" {
+    let m: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(4u64)
+    let p1: meshblood.core.Packet = meshblood.core.Packet.new()
+    let p2: meshblood.core.Packet = meshblood.core.Packet.new()
+    m.queue_outbound(move p1, 0u8, 0u64)
+    m.queue_outbound(move p2, 0u8, 0u64)
+    let b3: HlpBoard = HlpBoard.new(3300u16)
+    let c3: HlpClock = HlpClock.new(5000u64)
+    let s: str = meshblood.core.StatsFormatHelper.format_core_stats(
+        b3, mut c3, 0u16, m)
+    assert s == "{\"battery_mv\":3300,\"uptime_secs\":5,\"errors\":0,\"queue_len\":2}"
+}
+
+test "stats_format_helper: radio stats JSON exact text with int16 casts and %.2f" {
+    let d: HlpDriver = HlpDriver.new(-101.7f32, 5.25f32, 0u32, 0u32, 0u32)
+    let r: str = meshblood.core.StatsFormatHelper.format_radio_stats(
+        HlpRadio.new(-95i64), d, 25000u32, 1500u32)
+    assert r == "{\"noise_floor\":-95,\"last_rssi\":-101,\"last_snr\":5.25,\"tx_air_secs\":25,\"rx_air_secs\":1}"
+}
+
+test "stats_format_helper: radio stats truncates the noise floor to int16 and rounds SNR ties to even" {
+    // (int16_t)70000 = 4464; (int16_t)250.99f = 250 (toward zero);
+    // %.2f of 0.125f32 (exact) rounds ties to even -> 0.12
+    let d: HlpDriver = HlpDriver.new(250.99f32, 0.125f32, 0u32, 0u32, 0u32)
+    let r: str = meshblood.core.StatsFormatHelper.format_radio_stats(
+        HlpRadio.new(70000i64), d, 999u32, 1000u32)
+    assert r == "{\"noise_floor\":4464,\"last_rssi\":250,\"last_snr\":0.12,\"tx_air_secs\":0,\"rx_air_secs\":1}"
+    // a negative SNR keeps its sign and still rounds ties to even
+    let d2: HlpDriver = HlpDriver.new(0.0f32, -0.125f32, 0u32, 0u32, 0u32)
+    let r2: str = meshblood.core.StatsFormatHelper.format_radio_stats(
+        HlpRadio.new(-120i64), d2, 1000u32, 2500u32)
+    assert r2 == "{\"noise_floor\":-120,\"last_rssi\":0,\"last_snr\":-0.12,\"tx_air_secs\":1,\"rx_air_secs\":2}"
+}
+
+test "stats_format_helper: packet stats JSON exact text in argument order" {
+    let d: HlpDriver = HlpDriver.new(0.0f32, 0.0f32, 10u32, 20u32, 3u32)
+    let s: str = meshblood.core.StatsFormatHelper.format_packet_stats(d, 1u32, 2u32, 3u32, 4u32)
+    assert s == "{\"recv\":10,\"sent\":20,\"flood_tx\":1,\"direct_tx\":2,\"flood_rx\":3,\"direct_rx\":4,\"recv_errors\":3}"
+    // the four counters are in argument order, not driver order
+    let d2: HlpDriver = HlpDriver.new(0.0f32, 0.0f32, 0u32, 4294967295u32, 0u32)
+    let s2: str = meshblood.core.StatsFormatHelper.format_packet_stats(d2, 0u32, 0u32, 0u32, 0u32)
+    assert s2 == "{\"recv\":0,\"sent\":4294967295,\"flood_tx\":0,\"direct_tx\":0,\"flood_rx\":0,\"direct_rx\":0,\"recv_errors\":0}"
+}
+
+// ── RegionMap (src/helpers/RegionMap.h + .cpp) ───────────────────────────────
+
+test "region_map: is_name_char accepts letters, digits, '-', '$', '#' and every byte from 'A' up" {
+    assert meshblood.core.MAX_REGION_ENTRIES == 32u64
+    assert meshblood.core.REGION_DENY_FLOOD == 0x01u8
+    assert meshblood.core.REGION_DENY_DIRECT == 0x02u8
+    assert meshblood.core.REGION_REF_NONE == -1i64
+    assert meshblood.core.REGION_REF_WILDCARD == -2i64
+
+    assert meshblood.core.RegionMap.is_name_char('a')
+    assert meshblood.core.RegionMap.is_name_char('Z')
+    assert meshblood.core.RegionMap.is_name_char('0')
+    assert meshblood.core.RegionMap.is_name_char('9')
+    assert meshblood.core.RegionMap.is_name_char('-')
+    assert meshblood.core.RegionMap.is_name_char('$')
+    assert meshblood.core.RegionMap.is_name_char('#')
+    // the crude upstream rule is c >= 'A': '[' and everything above it passes
+    assert meshblood.core.RegionMap.is_name_char('[')
+    assert meshblood.core.RegionMap.is_name_char('_')
+    assert meshblood.core.RegionMap.is_name_char(0x7Fu8)
+    assert meshblood.core.RegionMap.is_name_char(0xC3u8)
+    assert meshblood.core.RegionMap.is_name_char(0xFFu8)
+    // below 'A' only the digits and the three symbols pass
+    assert !meshblood.core.RegionMap.is_name_char('@')
+    assert !meshblood.core.RegionMap.is_name_char(':')
+    assert !meshblood.core.RegionMap.is_name_char('/')
+    assert !meshblood.core.RegionMap.is_name_char('!')
+    assert !meshblood.core.RegionMap.is_name_char(' ')
+    assert !meshblood.core.RegionMap.is_name_char(0x00u8)
+}
+
+test "region_map: put_region allocates ids, denies flood by default and finds names with or without '#'" {
+    let r: meshblood.core.RegionMap = hlp_map()
+    assert r.get_count() == 0i64
+    assert r.next_id == 1u16
+    let root: meshblood.core.RegionEntry = r.get_root()
+    assert root.is_wildcard()
+    assert root.id == 0u16 && root.parent == 0u16 && root.flags == 0u8
+    assert root.name_is("*")
+    assert root.name_len() == 1u64
+
+    assert r.put_region("alpha", 0u16) == 0i64
+    assert r.get_count() == 1i64
+    assert r.next_id == 2u16
+    let e0: meshblood.core.RegionEntry = r.get_by_idx(0i64)
+    assert e0.id == 1u16 && e0.parent == 0u16
+    assert e0.flags == meshblood.core.REGION_DENY_FLOOD
+    assert e0.name_is("alpha") && e0.name_len() == 5u64
+    assert e0.name_text() == "alpha"
+
+    // illegal name characters are rejected (nothing allocated)
+    assert r.put_region("bad name", 0u16) == meshblood.core.REGION_REF_NONE
+    assert r.put_region("bad/name", 0u16) == meshblood.core.REGION_REF_NONE
+    assert r.get_count() == 1i64
+    assert r.next_id == 2u16
+
+    // a leading '#' is stored as-is and ignored on both sides of a lookup
+    assert r.put_region("#hash1", 0u16) == 1i64
+    assert r.get_by_idx(1i64).name_is("#hash1")
+    assert r.find_by_name("hash1") == 1i64
+    assert r.find_by_name("#hash1") == 1i64
+    assert r.find_by_name("*") == meshblood.core.REGION_REF_WILDCARD
+    assert r.find_by_name("missing") == meshblood.core.REGION_REF_NONE
+
+    // re-parenting an existing region moves it; a region may not be its own parent
+    assert r.put_region("beta", 2u16) == 2i64        // child of #hash1 (id 2)
+    assert r.put_region("beta", 0u16) == 2i64        // moved back under the root
+    assert r.next_id == 4u16
+    let e2: meshblood.core.RegionEntry = r.get_by_idx(2i64)
+    assert e2.id == 3u16 && e2.parent == 0u16
+    assert r.put_region("beta", 3u16) == meshblood.core.REGION_REF_NONE   // id == parent
+    let e2b: meshblood.core.RegionEntry = r.get_by_idx(2i64)
+    assert e2b.parent == 0u16
+    assert r.get_count() == 3i64
+
+    // an explicit id does not consume next_id; the next auto id continues the sequence
+    assert r.put_region("gamma", 0u16, 100u16) == 3i64
+    let eg: meshblood.core.RegionEntry = r.get_by_idx(3i64)
+    assert eg.id == 100u16
+    assert r.next_id == 4u16
+    assert r.put_region("delta", 0u16) == 4i64
+    let ed: meshblood.core.RegionEntry = r.get_by_idx(4i64)
+    assert ed.id == 4u16
+    assert r.next_id == 5u16
+
+    // "*" is not an is_name_char, so put_region refuses it before any lookup
+    // (the wildcard itself is reachable only through find_by_name / find_by_id(0))
+    assert r.put_region("*", 0u16) == meshblood.core.REGION_REF_NONE
+    assert r.find_by_name("*") == meshblood.core.REGION_REF_WILDCARD
+
+    // the table grows to MAX_REGION_ENTRIES and then refuses new names
+    let f: meshblood.core.RegionMap = hlp_map()
+    let i: u64 = 0u64
+    while i < 32u64 {
+        let nm: str = "r"
+        nm.push_u64(i)
+        assert f.put_region(nm, 0u16) == i.to_i64()
+        i += 1u64
+    }
+    assert f.get_count() == 32i64
+    assert f.next_id == 33u16
+    assert f.put_region("one-too-many", 0u16) == meshblood.core.REGION_REF_NONE
+    assert f.get_count() == 32i64
+    // an existing name can still be re-parented when the table is full
+    assert f.put_region("r0", 2u16) == 0i64
+    let fr: meshblood.core.RegionEntry = f.get_by_idx(0i64)
+    assert fr.parent == 2u16
+}
+
+test "region_map: find_by_name_prefix prefers a complete match, else the last prefix match" {
+    let r: meshblood.core.RegionMap = hlp_map()
+    let _ = r.put_region("home", 0u16)          // idx 0
+    let _ = r.put_region("home2", 0u16)         // idx 1
+    let _ = r.put_region("homestead", 0u16)     // idx 2
+    let _ = r.put_region("#hashname", 0u16)     // idx 3
+
+    assert r.find_by_name("home") == 0i64
+    assert r.find_by_name_prefix("home") == 0i64          // complete match wins
+    assert r.find_by_name_prefix("hom") == 2i64           // last of home, home2, homestead
+    assert r.find_by_name_prefix("home2") == 1i64
+    assert r.find_by_name_prefix("homest") == 2i64
+    assert r.find_by_name_prefix("hash") == 3i64          // '#' stripped on both sides
+    assert r.find_by_name_prefix("#hash") == 3i64
+    assert r.find_by_name_prefix("*") == meshblood.core.REGION_REF_WILDCARD
+    assert r.find_by_name_prefix("zzz") == meshblood.core.REGION_REF_NONE
+    assert r.find_by_name_prefix("hom2") == meshblood.core.REGION_REF_NONE
+
+    // a complete match after earlier partial matches still wins
+    let q: meshblood.core.RegionMap = hlp_map()
+    let _ = q.put_region("home2", 0u16)         // idx 0
+    let _ = q.put_region("home", 0u16)          // idx 1
+    assert q.find_by_name_prefix("home") == 1i64
+    assert q.find_by_name_prefix("home2") == 0i64
+}
+
+test "region_map: find_by_id, the home marker and the default region" {
+    let r: meshblood.core.RegionMap = hlp_map()
+    assert r.find_by_id(0u16) == meshblood.core.REGION_REF_WILDCARD
+    assert r.find_by_id(7u16) == meshblood.core.REGION_REF_NONE
+    assert r.get_home_region() == meshblood.core.REGION_REF_WILDCARD   // findById(home_id 0)
+    assert r.get_default_region() == meshblood.core.REGION_REF_NONE    // default_id 0 -> NULL
+
+    let _ = r.put_region("alpha", 0u16)         // idx 0, id 1
+    let _ = r.put_region("beta", 0u16)          // idx 1, id 2
+    assert r.find_by_id(1u16) == 0i64
+    assert r.find_by_id(2u16) == 1i64
+    assert r.entry_of(0i64).name_is("alpha")
+    assert r.entry_of(meshblood.core.REGION_REF_WILDCARD).is_wildcard()
+    // a NULL reference becomes a zeroed entry (id 0); the reference itself says "none"
+    let ghost: meshblood.core.RegionEntry = r.entry_of(meshblood.core.REGION_REF_NONE)
+    assert ghost.id == 0u16 && ghost.name_len() == 0u64
+    assert r.entry_of(99i64).name_len() == 0u64
+
+    r.set_home_region(0i64)
+    assert r.home_id == 1u16
+    assert r.get_home_region() == 0i64
+    r.set_home_region(meshblood.core.REGION_REF_NONE)
+    assert r.home_id == 0u16
+    assert r.get_home_region() == meshblood.core.REGION_REF_WILDCARD
+    r.set_home_region(meshblood.core.REGION_REF_WILDCARD)       // wildcard id is 0
+    assert r.home_id == 0u16
+
+    r.set_default_region(1i64)
+    assert r.default_id == 2u16
+    assert r.get_default_region() == 1i64
+    r.set_default_region(meshblood.core.REGION_REF_NONE)
+    assert r.default_id == 0u16
+    assert r.get_default_region() == meshblood.core.REGION_REF_NONE
+}
+
+test "region_map: remove_region refuses the wildcard and parents, then shifts; clear and reset_from" {
+    let r: meshblood.core.RegionMap = hlp_map()
+    let _ = r.put_region("alpha", 0u16)         // idx 0, id 1
+    let _ = r.put_region("beta", 1u16)          // idx 1, id 2, parent 1
+    let _ = r.put_region("gamma", 0u16)         // idx 2, id 3
+    assert r.get_count() == 3i64
+
+    let wild: meshblood.core.RegionEntry = r.get_root()
+    assert !r.remove_region(wild)               // id 0 cannot be removed
+    let alpha: meshblood.core.RegionEntry = r.get_by_idx(0i64)
+    assert !r.remove_region(alpha)              // beta is a child of alpha
+    let ghost: meshblood.core.RegionEntry = meshblood.core.RegionEntry.new()
+    ghost.id = 99u16
+    assert !r.remove_region(ghost)              // not found
+    assert r.get_count() == 3i64
+
+    let beta: meshblood.core.RegionEntry = r.get_by_idx(1i64)
+    assert r.remove_region(beta)
+    assert r.get_count() == 2i64
+    assert r.get_by_idx(1i64).name_is("gamma")  // gamma shifted down
+    assert r.remove_region(alpha)
+    assert r.get_count() == 1i64
+    assert r.get_by_idx(0i64).name_is("gamma")
+    assert r.find_by_id(1u16) == meshblood.core.REGION_REF_NONE
+
+    // clear drops the regions, returns true and keeps next_id
+    r.set_home_region(0i64)                     // gamma (id 3) is home
+    assert r.home_id == 3u16
+    assert r.clear()
+    assert r.get_count() == 0i64
+    assert r.next_id == 4u16
+    assert r.home_id == 3u16
+    assert r.put_region("delta", 0u16) == 0i64
+    let ed2: meshblood.core.RegionEntry = r.get_by_idx(0i64)
+    assert ed2.id == 4u16
+    assert r.next_id == 5u16
+
+    // reset_from copies only next_id (and drops the regions)
+    let src: meshblood.core.RegionMap = hlp_map()
+    let _ = src.put_region("a", 0u16)
+    let _ = src.put_region("b", 0u16)
+    assert src.next_id == 3u16
+    r.reset_from(src)
+    assert r.get_count() == 0i64
+    assert r.next_id == 3u16
+    assert r.home_id == 3u16
+}
+
+test "region_map: find_match answers the wildcard for zero transport codes and a region key otherwise" {
+    let r: meshblood.core.RegionMap = hlp_map()
+    let zero: meshblood.core.Packet = meshblood.core.Packet.new()
+    assert r.find_match(zero, meshblood.core.REGION_DENY_FLOOD) == meshblood.core.REGION_REF_WILDCARD
+    r.wildcard.flags = meshblood.core.REGION_DENY_FLOOD
+    assert r.find_match(zero, meshblood.core.REGION_DENY_FLOOD) == meshblood.core.REGION_REF_NONE
+    assert r.find_match(zero, meshblood.core.REGION_DENY_DIRECT) == meshblood.core.REGION_REF_WILDCARD
+    r.wildcard.flags = 0u8
+
+    let abc: Vec<u8> = hlp_b("abc")
+    let p: meshblood.core.Packet = hlp_pkt(meshblood.core.PAYLOAD_TYPE_TXT_MSG, abc.view_of())
+    p.transport_codes[0u64] = 0x1234u16
+    assert r.find_match(p, meshblood.core.REGION_DENY_FLOOD) == meshblood.core.REGION_REF_NONE
+
+    // region "test": an implicit hashtag region, keyed by SHA-256("#test")
+    assert r.put_region("test", 0u16) == 0i64
+    let st: meshblood.core.TransportKeyStore = meshblood.core.TransportKeyStore.new()
+    let tn: Vec<u8> = hlp_b("#test")
+    let tk: meshblood.core.TransportKey = st.get_auto_key_for(1u16, tn.view_of())
+    let code: u16 = tk.calc_transport_code(p)
+    assert code == 0x1227u16
+    p.transport_codes[0u64] = code
+    // the default flags deny flood: the FLOOD mask skips the region, DIRECT lets it answer
+    assert r.find_match(p, meshblood.core.REGION_DENY_FLOOD) == meshblood.core.REGION_REF_NONE
+    assert r.find_match(p, meshblood.core.REGION_DENY_DIRECT) == 0i64
+
+    // a private ('$') region has no key in the store; a wrong code matches nothing
+    assert r.put_region("$$priv", 0u16) == 1i64
+    p.transport_codes[0u64] = 0x1228u16
+    assert r.find_match(p, meshblood.core.REGION_DENY_DIRECT) == meshblood.core.REGION_REF_NONE
+
+    // the map's own store cached the auto key under the region id
+    let keys: [meshblood.core.TransportKey; 2] = [meshblood.core.TransportKey.new(); 2]
+    assert r.store.load_keys_for(1u16, mut keys) == 1i64
+    assert hlp_same16(keys[0u64].key, tk.key)
+    // a zero-code packet still matches the wildcard (its flags are 0 again)
+    assert r.find_match(zero, meshblood.core.REGION_DENY_FLOOD) == meshblood.core.REGION_REF_WILDCARD
+}
+
+test "region_map: export_to renders the tree with the home marker and the F flag" {
+    let r: meshblood.core.RegionMap = hlp_map()
+    let _ = r.put_region("alpha", 0u16)         // idx 0, id 1, flood-denied
+    let _ = r.put_region("beta", 1u16)          // idx 1, id 2, parent 1, flood-denied
+    let e1: meshblood.core.RegionEntry = r.get_by_idx(1i64)
+    e1.flags = 0u8                              // allow flood: prints " F"
+    r.regions[1u64] = e1
+    r.set_home_region(0i64)                     // alpha is home ("^")
+
+    // wildcard (flags 0) "* F", " alpha^" (deny flood, home), "  beta F" (flags 0)
+    let want: str = "* F\n alpha^\n  beta F\n"
+    assert r.export_to(64u64) == want
+    // the buffer form keeps at most max_len - 1 bytes
+    assert r.export_to(22u64) == want
+    assert r.export_to(21u64) == "* F\n alpha^\n  beta F"
+    assert r.export_to(5u64) == "* F\n"
+    assert r.export_to(4u64) == "* F"
+    assert r.export_to(1u64) == ""
+    assert r.export_to(0u64) == ""
+
+    let ms: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    r.export_to_stream(mut ms)
+    assert hlp_bytes_eq(ms.output.view_of(), want)
+}
+
+test "region_map: export_names_to filters by mask, inverts, honours max_len and drops the trailing comma" {
+    let r: meshblood.core.RegionMap = hlp_map()
+    let _ = r.put_region("alpha", 0u16)         // idx 0, flags 1 (deny flood)
+    let _ = r.put_region("#beta", 0u16)         // idx 1, flags 1
+    let e1: meshblood.core.RegionEntry = r.get_by_idx(1i64)
+    e1.flags = 0u8                              // beta allows flood
+    r.regions[1u64] = e1
+
+    // mask 1, not inverted: the wildcard (flags 0) and entries with the deny bit clear
+    assert r.export_names_to(64u64, 1u8) == "*,beta"
+    // inverted: only entries that carry the bit (the wildcard has none)
+    assert r.export_names_to(64u64, 1u8, true) == "alpha"
+    // the fit test is written + len + 2 < max_len: "*,beta" needs max_len 9
+    assert r.export_names_to(9u64, 1u8) == "*,beta"
+    assert r.export_names_to(8u64, 1u8) == "*"
+    // the wildcard pair needs max_len > 2
+    assert r.export_names_to(3u64, 1u8) == "*"
+    assert r.export_names_to(2u64, 1u8) == ""
+    assert r.export_names_to(0u64, 1u8) == ""
+}
+
+test "region_map: save and load round-trip the /regions2 header and 164-byte records" {
+    let fs: HlpMockFS = HlpMockFS.new()
+    let r: meshblood.core.RegionMap = hlp_map()
+    let _ = r.put_region("alpha", 0u16)         // idx 0, id 1
+    let _ = r.put_region("#beta", 1u16)         // idx 1, id 2, parent 1
+    r.set_home_region(0i64)                     // home_id 1
+    r.set_default_region(1i64)                  // default_id 2
+    r.wildcard.flags = meshblood.core.REGION_DENY_DIRECT
+
+    assert r.save(mut fs)
+    let saved: Option<Vec<u8>> = fs.get("/regions2")
+    if saved is .Some(b) {
+        assert b.len() == 338u64                // 10 + 2 * 164
+        // header: 3 reserved zero bytes, default_id LE, home_id LE, flags, next_id LE
+        assert b[0u64] == 0u8 && b[1u64] == 0u8 && b[2u64] == 0u8
+        assert b[3u64] == 2u8 && b[4u64] == 0u8
+        assert b[5u64] == 1u8 && b[6u64] == 0u8
+        assert b[7u64] == meshblood.core.REGION_DENY_DIRECT
+        assert b[8u64] == 3u8 && b[9u64] == 0u8
+        // record 0 at 10: id 1, parent 0, name "alpha", flags 1, 128 zero pad bytes
+        assert b[10u64] == 1u8 && b[11u64] == 0u8
+        assert b[12u64] == 0u8 && b[13u64] == 0u8
+        assert hlp_bytes_eq(b.view_of()[14u64..19u64], "alpha")
+        assert b[19u64] == 0u8 && b[44u64] == 0u8
+        assert b[45u64] == meshblood.core.REGION_DENY_FLOOD
+        assert b[46u64] == 0u8 && b[173u64] == 0u8
+        // record 1 at 174: id 2, parent 1, name "#beta", flags 1
+        assert b[174u64] == 2u8 && b[175u64] == 0u8
+        assert b[176u64] == 1u8 && b[177u64] == 0u8
+        assert hlp_bytes_eq(b.view_of()[178u64..183u64], "#beta")
+        assert b[183u64] == 0u8
+        assert b[209u64] == meshblood.core.REGION_DENY_FLOOD
+        assert b[210u64] == 0u8 && b[337u64] == 0u8
+    } else {
+        assert false
+    }
+
+    let got: meshblood.core.RegionMap = hlp_map()
+    assert got.load(mut fs)
+    assert got.get_count() == 2i64
+    assert got.next_id == 3u16
+    assert got.home_id == 1u16
+    assert got.default_id == 2u16
+    assert got.wildcard.flags == meshblood.core.REGION_DENY_DIRECT
+    assert got.find_by_name("alpha") == 0i64
+    assert got.find_by_name("beta") == 1i64
+    let g0: meshblood.core.RegionEntry = got.get_by_idx(0i64)
+    assert g0.id == 1u16 && g0.parent == 0u16 && g0.flags == meshblood.core.REGION_DENY_FLOOD
+    assert g0.name_is("alpha")
+    let g1: meshblood.core.RegionEntry = got.get_by_idx(1i64)
+    assert g1.id == 2u16 && g1.parent == 1u16
+    assert g1.name_is("#beta")
+
+    // a missing file fails and leaves the freshly reset table empty
+    let miss_fs: HlpMockFS = HlpMockFS.new()
+    let miss: meshblood.core.RegionMap = hlp_map()
+    assert !miss.load(mut miss_fs)
+    assert miss.get_count() == 0i64
+
+    // a 10-byte header-only file is a clean EOF: true, no regions, header values as read
+    let hdr_fs: HlpMockFS = HlpMockFS.new()
+    let hdr: Vec<u8> = []
+    let z: u64 = 0u64
+    while z < 10u64 {
+        hdr.push(0u8)
+        z += 1u64
+    }
+    hdr_fs.put("/regions2", hdr.view_of())
+    let h: meshblood.core.RegionMap = hlp_map()
+    assert h.load(mut hdr_fs)
+    assert h.get_count() == 0i64
+    assert h.next_id == 0u16
+    assert h.default_id == 0u16 && h.home_id == 0u16
+
+    // a truncated second record: the first loads and the read reports false
+    let saved2: Option<Vec<u8>> = fs.get("/regions2")
+    let tr_fs: HlpMockFS = HlpMockFS.new()
+    if saved2 is .Some(sb) {
+        let blob: Vec<u8> = hlp_clone_bytes(sb.view_of())
+        blob.truncate(214u64)                   // 10 header + 164 record + 40 bytes
+        tr_fs.put("/regions2", blob.view_of())
+    }
+    let tr: meshblood.core.RegionMap = hlp_map()
+    assert !tr.load(mut tr_fs)
+    assert tr.get_count() == 1i64
+    assert tr.get_by_idx(0i64).name_is("alpha")
+}

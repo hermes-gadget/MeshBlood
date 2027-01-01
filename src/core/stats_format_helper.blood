@@ -1,0 +1,139 @@
+// MeshBlood translation of upstream MeshCore src/helpers/StatsFormatHelper.h.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/contract-drafts/slice15.md ("StatsFormatHelper").
+//
+// StatsFormatHelper is the class of three static functions that render one-line JSON
+// status strings: core (battery/uplink/error/queue), radio (noise floor, last RSSI/SNR,
+// air time) and packet counters. Upstream writes into a caller `char* reply` buffer with
+// sprintf; the translation returns an owned `str` (Blood strings carry their length, so
+// there is no reply buffer and no snprintf length bound).
+//
+// Upstream draws its inputs from classes the MeshBlood slices model as traits:
+//  * `mesh::MillisecondClock&` is meshblood.core.MillisecondClock (dispatcher.blood).
+//  * `mesh::Radio&` is meshblood.core.Radio (dispatcher.blood); only get_noise_floor() is read.
+//  * `mesh::MainBoard&` and the templated `RadioDriverType&` have no Blood counterpart yet
+//    (MainBoard is M5 platform work). This slice declares the narrow traits it reads —
+//    StatsBoard (getBattMilliVolts), RadioDriverStats (getLastRSSI, getLastSNR,
+//    getPacketsRecv, getPacketsSent, getPacketsRecvErrors) and OutboundTotal
+//    (getOutboundTotal) — and implements OutboundTotal for StaticPoolPacketManager here,
+//    since the dispatcher's PacketManager trait (dispatcher.blood) is the seven-method
+//    queue surface and does not carry the role-facing getOutboundTotal.
+//
+// Formatting details that matter (also in the contract):
+//  * %d values are C int prints of the int16 truncations the upstream casts spell out:
+//    `(int16_t)radio->getNoiseFloor()` and `(int16_t)driver.getLastRSSI()`.
+//  * `%.2f` of the driver's float SNR is exact binary64 widening then round-half-to-even
+//    (glibc printf rounds the exact binary value with the ties-to-even rule), which is
+//    std.text.push_f32_ties_even.
+//  * `%u` of the PacketManager's `int getOutboundTotal()` is the 32-bit unsigned reading
+//    of that int (a negative count would print 4294967295), reproduced by narrowing to u32.
+namespace meshblood.core;
+
+// Upstream `mesh::MainBoard::getBattMilliVolts()` — the one MainBoard method this helper
+// reads. M5's MainBoard trait should implement StatsBoard (or merge with it).
+pub trait StatsBoard {
+    fn get_batt_milli_volts(b: Self) -> u16;
+}
+
+// Upstream `mesh::PacketManager::getOutboundTotal()` — the role-facing queue length the
+// dispatcher's PacketManager trait (dispatcher.blood) does not include.
+pub trait OutboundTotal {
+    fn get_outbound_total(m: Self) -> i64;
+}
+
+// StaticPoolPacketManager carries the upstream name as an inherent method; this ties it
+// to the one-method trait so StatsFormatHelper.format_core_stats accepts the pool manager.
+impl meshblood.core.OutboundTotal for StaticPoolPacketManager {
+    // Same body as the inherent method (send_queue.count()); called through the trait
+    // bound by format_core_stats.
+    fn get_outbound_total(m: Self) -> i64 {
+        m.send_queue.count()
+    }
+}
+
+// Upstream template type RadioDriverType — the methods formatRadioStats and
+// formatPacketStats read from the driver. Float accessors return the driver's float;
+// the packet counters are uint32_t.
+pub trait RadioDriverStats {
+    fn get_last_rssi(d: Self) -> f32;
+    fn get_last_snr(d: Self) -> f32;
+    fn get_packets_recv(d: Self) -> u32;
+    fn get_packets_sent(d: Self) -> u32;
+    fn get_packets_recv_errors(d: Self) -> u32;
+}
+
+// Upstream class StatsFormatHelper: three static formatters, no state, no instances.
+@derive(Copy)
+pub struct StatsFormatHelper {}
+
+// Upstream static void StatsFormatHelper::formatCoreStats(char* reply,
+//   mesh::MainBoard& board, mesh::MillisecondClock& ms, uint16_t err_flags,
+//   mesh::PacketManager* mgr):
+//   {"battery_mv":%u,"uptime_secs":%u,"errors":%u,"queue_len":%u}
+// with board.getBattMilliVolts(), ms.getMillis() / 1000, err_flags, mgr->getOutboundTotal().
+// `clock` is `mut` because MillisecondClock.get_millis takes a mutable receiver.
+pub fn StatsFormatHelper.format_core_stats<B: StatsBoard, C: MillisecondClock, Q: OutboundTotal>(
+    board: B, mut clock: C, err_flags: u16, mgr: Q) -> str {
+    let out: str = ""
+    out.push("{\"battery_mv\":")
+    out.push_u64(board.get_batt_milli_volts().to_u64())
+    out.push(",\"uptime_secs\":")
+    out.push_u64(clock.get_millis() / 1000u64)
+    out.push(",\"errors\":")
+    out.push_u64(err_flags.to_u64())
+    out.push(",\"queue_len\":")
+    let q: u32 = mgr.get_outbound_total().to_u32()
+    out.push_u64(q.to_u64())
+    out.push("}")
+    out
+}
+
+// Upstream static void StatsFormatHelper::formatRadioStats<RadioDriverType>(char* reply,
+//   mesh::Radio* radio, RadioDriverType& driver, uint32_t total_air_time_ms,
+//   uint32_t total_rx_air_time_ms):
+//   {"noise_floor":%d,"last_rssi":%d,"last_snr":%.2f,"tx_air_secs":%u,"rx_air_secs":%u}
+// with (int16_t)radio->getNoiseFloor(), (int16_t)driver.getLastRSSI(),
+// driver.getLastSNR(), total_air_time_ms / 1000, total_rx_air_time_ms / 1000.
+pub fn StatsFormatHelper.format_radio_stats<R: Radio, D: RadioDriverStats>(
+    radio: R, driver: D, total_air_time_ms: u32, total_rx_air_time_ms: u32) -> str {
+    let out: str = ""
+    out.push("{\"noise_floor\":")
+    out.push_i64(radio.get_noise_floor().to_i16().to_i64())
+    out.push(",\"last_rssi\":")
+    out.push_i64(driver.get_last_rssi().to_i16().to_i64())
+    out.push(",\"last_snr\":")
+    out.push_f32_ties_even(driver.get_last_snr(), 2u8)
+    out.push(",\"tx_air_secs\":")
+    out.push_u64((total_air_time_ms / 1000u32).to_u64())
+    out.push(",\"rx_air_secs\":")
+    out.push_u64((total_rx_air_time_ms / 1000u32).to_u64())
+    out.push("}")
+    out
+}
+
+// Upstream static void StatsFormatHelper::formatPacketStats<RadioDriverType>(char* reply,
+//   RadioDriverType& driver, uint32_t n_sent_flood, uint32_t n_sent_direct,
+//   uint32_t n_recv_flood, uint32_t n_recv_direct):
+//   {"recv":%u,"sent":%u,"flood_tx":%u,"direct_tx":%u,"flood_rx":%u,"direct_rx":%u,"recv_errors":%u}
+// with driver.getPacketsRecv(), driver.getPacketsSent(), the four counters in argument
+// order, driver.getPacketsRecvErrors().
+pub fn StatsFormatHelper.format_packet_stats<D: RadioDriverStats>(
+    driver: D, n_sent_flood: u32, n_sent_direct: u32, n_recv_flood: u32, n_recv_direct: u32) -> str {
+    let out: str = ""
+    out.push("{\"recv\":")
+    out.push_u64(driver.get_packets_recv().to_u64())
+    out.push(",\"sent\":")
+    out.push_u64(driver.get_packets_sent().to_u64())
+    out.push(",\"flood_tx\":")
+    out.push_u64(n_sent_flood.to_u64())
+    out.push(",\"direct_tx\":")
+    out.push_u64(n_sent_direct.to_u64())
+    out.push(",\"flood_rx\":")
+    out.push_u64(n_recv_flood.to_u64())
+    out.push(",\"direct_rx\":")
+    out.push_u64(n_recv_direct.to_u64())
+    out.push(",\"recv_errors\":")
+    out.push_u64(driver.get_packets_recv_errors().to_u64())
+    out.push("}")
+    out
+}

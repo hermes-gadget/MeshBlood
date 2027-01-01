@@ -1794,3 +1794,1054 @@ newline, dynamic values "11"/"Scott"/"333"/"56".
 - `dynamic_cast`-style fallback overrides: the fallback is a generic type parameter, not a
   pointer to any `KeyValueStore`.
 - Nothing in these files needs the network, hardware or platform services; only `Stream`.
+
+#### Slice 14 contract (folded from the worker draft, 2027-01-01)
+
+# Slice 14 — `src/core/node_prefs.blood` (CommonRadioPrefs, CommonGpsPrefs, CompanionNodePrefs)
+
+Status: M3 slice 14 draft (2027-01-01). Pinned upstream is MeshCore
+`0ec908371c9e3e6c9244edff323990cfcf794a88`. This draft fixes the Blood contract for the
+companion/node preferences layer so the translation, its tests and the parity ledger agree.
+It builds on slice 13 (`src/core/config_serializer.blood`, contract in
+`docs/core-translation.md`, "Slice 13 — `src/core/config_serializer.blood`").
+
+## Sources
+
+Upstream at `0ec908371c9e3e6c9244edff323990cfcf794a88`:
+
+- `src/helpers/CommonRadioPrefs.h` (64 lines) — abstract radio accessor interface, derives
+  `ConfigSerializer` and `KeyValueStore`.
+- `src/helpers/CommonGpsPrefs.h` (34 lines) — abstract GPS accessor interface, derives
+  `ConfigSerializer`.
+- `src/helpers/CompanionNodePrefs.h` (325 lines) — `NodePrefs` and its nested classes
+  `RadioPrefs`, `GPSPrefs`, `RepeatPrefs`, `CompanionPrefs`, `WiFiPrefs`, `UI_Prefs`.
+- `test/test_companion_node_prefs/test_companion_node_prefs.cpp` (83 lines) — one `#if 0`
+  test (`RxGainSettingsRoundTripIndependently`), no active cases.
+- `src/helpers/CommonRadioPrefs.cpp` (248) and `src/helpers/CommonGpsPrefs.cpp` (319) are
+  **not** in this slice: they implement `handleCommand`, `setByKey`/`getByKey`, `apply`,
+  `applyGuardReference`, `onClockSetManually` and the `SensorManager` setters, which need
+  the CLI reply buffers, the radio driver, `SensorManager` and `LocationProvider` (none
+  translated yet). See "Deferred".
+
+Files:
+
+- `src/core/node_prefs.blood` — production translation (namespace `meshblood.core`).
+- `tests/unit/node_prefs_tests.blood` — 14 tests (13 written for this slice plus the
+  disabled upstream rxgain case ported inside the radio accessor test).
+- this draft.
+
+## What upstream is
+
+`NodePrefs` is a `ConfigSerializer` persisted to a file. Its `structure()` saves its own
+fields `name`, `lat`, `lon` and then `def()`s seven nested `ConfigSerializer` objects:
+`radio`, `gps`, `repeat`, `comp`, `custom`, `wifi`, `ui`. Each nested object holds a
+`NodePrefs* _parent` and **owns no data**: its `structure()` calls `def("freq", _parent->freq)`
+and its accessors read/write the parent's fields. `radio` (`RadioPrefs`) and `gps`
+(`GPSPrefs`) implement the abstract interfaces `CommonRadioPrefs` and `CommonGpsPrefs`
+(`virtual float getFreq() const`, `virtual void setFreq(float)`, ...), which boards and the
+CLI use through a `CommonRadioPrefs*` / `CommonGpsPrefs*`. `RadioPrefs`, `GPSPrefs` and
+`CompanionPrefs` are `private` nested classes; `RepeatPrefs`, `custom`, `WiFiPrefs` and
+`UI_Prefs` are public members; `custom` is a `DynamicConfigSerializer` constructed with
+`&radio` as its `KeyValueStore` fallback. `wifi` and `ui` are inside
+`#ifdef ENABLE_WIFI_INTERFACE` / `#ifdef DISPLAY_CLASS`; `fence` and `guard` are inside
+`#ifdef GPS_GUARD`.
+
+`NodePrefs` overrides `isDirty()` and `clearDirty()`: the base flag ORs only `radio`,
+`gps` and `custom`; `repeat`, `companion`, `wifi` and `ui` are not in the override.
+`isRepeatEn()`/`setRepeatEn()` are `repeat.disable_fwd == 0` helpers; `getWifiSSID()`
+returns the saved ssid or the compile-time `WIFI_SSID`.
+
+## Wire format
+
+Unchanged from slice 13 (there is no checksum or version): `{name:"",lat:0,lon:0,radio:{...},
+gps:{...},repeat:{...},comp:{...},custom:{...},wifi:{...},ui:{...}}`. The text uses
+slice 13's rules: `def_str` writes `key:"text"` (NUL-padded read keeps `len - 1` bytes),
+`def_blob` writes `key:"HEX"` (uppercase), `def_f32` prints `%.4f`, `def_f64` `%.6f`, a zero
+float/double prints `0`, integers print decimal (`-1` for a negative default).
+
+Key order, top level: `name`, `lat`, `lon`, `radio`, `gps`, `repeat`, `comp`, `custom`,
+`wifi`, `ui`. `custom:{}` when the dynamic config text is empty.
+
+Default `NodePrefs.new()` text (607 bytes; verify against `save_serial` in the test):
+
+```text
+{name:"",lat:0,lon:0,radio:{freq:0,bw:0,sf:0,cr:0,cad:0,int_thr:0,rxgain:0,fem_rxgain:0,fem_txgain:0,tx:0,af:0,rxdelay:0,f_txdelay:0,d_txdelay:0,agc_int:0,hash_mode:0,multi_ack:0},gps:{en:0,int:0,period:0,adv_loc:0,ffix:-1,fence:-1,guard:1},repeat:{disable:1},comp:{auto_max:0,defs_nm:"",defs_key:"00000000000000000000000000000000",pin:0,ble_name:"",buzz_q:0,vibe_q:0,auto_add:0,man_add:0,tel_base:0,tel_loc:0,tel_env:0,tz_offset:0,adc_mult:0},custom:{},wifi:{ssid:"",pwd:"",enabled:1},ui:{show_clock:0,auto_off:15,bl_dly:5,bl_keys:1,bl_msgs:0,max_partial:0,off_blank:0,off_keep_msgs:1,nd_name:1,gps_act:0}}
+```
+
+There is no load-time clamp/validation in these headers: a read goes through the tokenizer
+limits and each `def_*`, and `def_str` truncates to the member buffer size (see the
+"strings truncate" test). The range checks upstream has are in `CommonRadioPrefs.cpp` /
+`CommonGpsPrefs.cpp` `handleCommand` bodies (CLI), which are out of this slice.
+
+## Blood shape
+
+Blood has no inheritance, no `protected`, and no pointer to a parent object. The mapping:
+
+| Upstream | Blood |
+| --- | --- |
+| `class NodePrefs : public ConfigSerializer` with fields `node_name`, `node_lat`, `node_lon` and nested objects | `pub struct NodePrefs` holding its own fields plus the seven nested objects as fields; `impl ConfigSerializerHooks` supplies `structure` and the dirty flag |
+| `class RadioPrefs : public CommonRadioPrefs` (which is a `ConfigSerializer`) whose `def(...)` calls reach `_parent->freq` | `pub struct RadioPrefs` holds the radio fields (`freq`, `bw`, `sf`, ...) itself; `impl ConfigSerializerHooks for RadioPrefs` is its `structure()`; `impl CommonRadioPrefs for RadioPrefs` is the accessor interface. NodePrefs holds `radio: RadioPrefs` and `def_sub`s it under `"radio"` |
+| `class GPSPrefs : public CommonGpsPrefs` | `pub struct GpsPrefs` holding the gps/advert fields; `ConfigSerializerHooks` + `CommonGpsPrefs` impls |
+| `class RepeatPrefs : public ConfigSerializer`, `class CompanionPrefs : public ConfigSerializer`, `class WiFiPrefs : public ConfigSerializer`, `class UI_Prefs : public ConfigSerializer` | `pub struct RepeatPrefs`, `CompanionPrefs`, `WifiPrefs`, `UiPrefs`, each with a `ConfigSerializerHooks` impl |
+| `DynamicConfigSerializer custom` | `pub custom: DynamicConfigSerializer<NoFallback>` (slice 13's type), `def_sub`ed under `"custom"` |
+| `CommonRadioPrefs` / `CommonGpsPrefs` (abstract classes) | `pub trait CommonRadioPrefs` / `pub trait CommonGpsPrefs`; `RadioPrefs` / `GpsPrefs` implement them |
+| `private` nested classes | public structs (Blood has no `protected`/`private` nested types) |
+| `_dirty` in `ConfigSerializer` | `pub dirty: bool` on each prefs struct; `structure` + `is_dirty`/`clear_dirty`/`mark_dirty` in its hook impl |
+| `NodePrefs::isDirty()` / `clearDirty()` overrides | `ConfigSerializerHooks` for `NodePrefs`: `is_dirty` is `dirty \|\| radio.dirty \|\| gps.dirty \|\| custom.dirty`; `clear_dirty` clears those four |
+| `getRadioPrefs()` / `getGpsPrefs()` / `getCustom()` returning base pointers | not translated: the fields `NodePrefs.radio`, `.gps`, `.custom` are public and the traits give the interface methods (`p.radio.set_freq(...)`, `p.gps.get_gps_period()`, `p.custom.set_by_key(...)`) |
+| `getWifiSSID()` | `WifiPrefs.get_wifi_ssid(w)` and the forwarder `NodePrefs.get_wifi_ssid(p)` |
+
+A hook is written the slice 13 way; the nested objects are `def_sub` calls:
+
+```blood
+impl meshblood.core.ConfigSerializerHooks for NodePrefs {
+    fn structure(mut h: Self, mut c: ConfigContext) {
+        c.def_str("name", mut h.node_name)     // [u8; 32]
+        c.def_f64("lat", mut h.node_lat)
+        c.def_f64("lon", mut h.node_lon)
+        c.def_sub("radio", mut h.radio)
+        c.def_sub("gps", mut h.gps)
+        c.def_sub("repeat", mut h.repeat)
+        c.def_sub("comp", mut h.companion)
+        c.def_sub("custom", mut h.custom)
+        c.def_sub("wifi", mut h.wifi)
+        c.def_sub("ui", mut h.ui)
+    }
+    ...
+}
+```
+
+A prefs struct is saved/loaded through the slice 13 wrapper:
+`let s: ConfigSerializer<NodePrefs> = ConfigSerializer.new(NodePrefs.new())`, then
+`ConfigSerializer.save_serial(mut s, mut stream)` / `.load_serial(mut s, mut stream)` and
+`s.hooks` is the `NodePrefs`.
+
+## Constants
+
+Upstream `#define`s of `CompanionNodePrefs.h`:
+
+| Blood const | Value | Upstream |
+| --- | --- | --- |
+| `TELEM_MODE_DENY` | 0 | `TELEM_MODE_DENY` |
+| `TELEM_MODE_ALLOW_FLAGS` | 1 | `TELEM_MODE_ALLOW_FLAGS` (use contact.flags) |
+| `TELEM_MODE_ALLOW_ALL` | 2 | `TELEM_MODE_ALLOW_ALL` |
+| `ADVERT_LOC_NONE` | 0 | `ADVERT_LOC_NONE` |
+| `ADVERT_LOC_SHARE` | 1 | `ADVERT_LOC_SHARE` |
+
+Member buffer sizes (upstream `sizeof`; used by the truncation test):
+
+| Blood const | Value | Upstream member |
+| --- | --- | --- |
+| `NODE_NAME_MAX` | 32 | `char node_name[32]` |
+| `SCOPE_NAME_MAX` | 31 | `char default_scope_name[31]` |
+| `SCOPE_KEY_MAX` | 16 | `uint8_t default_scope_key[16]` |
+| `BLE_NAME_MAX` | 32 | `char ble_name[32]` |
+| `WIFI_SSID_MAX` | 33 | `char wifi_ssid[33]` |
+| `WIFI_PWD_MAX` | 64 | `char wifi_pwd[64]` |
+
+Build-flag defaults fixed by this translation (Blood has no preprocessor; these stand for
+the `#ifndef` defaults of the header and for "flag not defined"):
+
+| Blood const | Value | Upstream |
+| --- | --- | --- |
+| `NODE_PREFS_UI_SHOW_CLOCK` | 0 | `#ifndef UI_SHOW_CLOCK` default 0 |
+| `NODE_PREFS_AUTO_OFF_MILLIS` | 15000 | `#ifndef AUTO_OFF_MILLIS` default 15000 (→ 15 s) |
+| `NODE_PREFS_EINK_MAX_PARTIAL_REFRESH` | 0 | `#ifndef EINK_MAX_PARTIAL_REFRESH` default 0 |
+| `NODE_PREFS_UI_BACKLIGHT_ON_KEYS` | 1 | `#else` of `#if defined(BACKLIGHT_BTN)` |
+| `NODE_PREFS_UI_AUTO_OFF_BLANK` | 0 | `#else` of `#ifdef UI_SCREENOFF_BLANK` |
+| `NODE_PREFS_UI_GPS_ACTION` | 0 | `#else` of `#ifdef PIN_GPS_SWITCH` |
+
+## Structs and fields (name, type, default, serialised key)
+
+`dirty: bool` (default `false`) is upstream's `ConfigSerializer::_dirty` member of that
+object; it has no key. Wire keys are listed in `structure()` order. Every default is
+upstream's in-class initialiser or constructor value.
+
+### `RadioPrefs` — 18 fields, 17 keys, `@derive(Copy)` (36 bytes, C layout)
+
+| Field | Type | Default | Key |
+| --- | --- | --- | --- |
+| `freq` | `f32` | 0 | `freq` |
+| `bw` | `f32` | 0 | `bw` |
+| `sf` | `u8` | 0 | `sf` |
+| `cr` | `u8` | 0 | `cr` |
+| `cad_enabled` | `u8` | 0 | `cad` |
+| `interference_threshold` | `u8` | 0 | `int_thr` |
+| `rx_boosted_gain` | `u8` | 0 | `rxgain` |
+| `radio_fem_rxgain` | `u8` | 0 | `fem_rxgain` |
+| `radio_fem_txgain` | `u8` | 0 | `fem_txgain` |
+| `tx_power_dbm` | `i8` | 0 | `tx` |
+| `airtime_factor` | `f32` | 0 | `af` |
+| `rx_delay_base` | `f32` | 0 | `rxdelay` |
+| `tx_delay_factor` | `f32` | 0 | `f_txdelay` |
+| `direct_tx_delay_factor` | `f32` | 0 | `d_txdelay` |
+| `agc_reset_interval` | `u8` | 0 | `agc_int` (secs / 4) |
+| `path_hash_mode` | `u8` | 0 | `hash_mode` |
+| `multi_acks` | `u8` | 0 | `multi_ack` |
+| `dirty` | `bool` | false | — |
+
+`def` types: `def_f32` (freq, bw, af, rxdelay, f_txdelay, d_txdelay), `def_u8` (sf, cr, cad,
+int_thr, rxgain, fem_rxgain, fem_txgain, agc_int, hash_mode, multi_ack), `def_i8` (tx).
+
+### `GpsPrefs` — 8 fields, 7 keys, `@derive(Copy)` (28 bytes, C layout)
+
+| Field | Type | Default | Key |
+| --- | --- | --- | --- |
+| `gps_enabled` | `u8` | 0 | `en` |
+| `gps_interval` | `u32` | 0 | `int` |
+| `gps_period` | `u32` | 0 | `period` |
+| `advert_loc_policy` | `u8` | 0 | `adv_loc` |
+| `gps_first_fix` | `i32` | -1 | `ffix` |
+| `gps_fence` | `i32` | -1 | `fence` |
+| `gps_guard` | `u8` | 1 | `guard` |
+| `dirty` | `bool` | false | — |
+
+`def` types: `def_u8` (en, adv_loc, guard), `def_u32` (int, period), `def_i32` (ffix,
+fence). `advert_loc_policy` lives here because upstream serialises it in the `gps` object.
+
+### `RepeatPrefs` — 2 fields, 1 key, `@derive(Copy)` (2 bytes)
+
+| Field | Type | Default | Key |
+| --- | --- | --- | --- |
+| `disable_fwd` | `u8` | 1 | `disable` |
+| `dirty` | `bool` | false | — |
+
+Upstream's commented-out `f_max`, `f_max_uns`, `f_max_adv`, `loop_detect` defs are not
+translated (commented out upstream).
+
+### `CompanionPrefs` — 15 fields, 14 keys, no `@derive(Copy)` (~104 bytes)
+
+| Field | Type | Default | Key |
+| --- | --- | --- | --- |
+| `autoadd_max_hops` | `u8` | 0 | `auto_max` |
+| `default_scope_name` | `[u8; 31]` | zeroed | `defs_nm` (`def_str`, max 30 chars) |
+| `default_scope_key` | `[u8; 16]` | zeroed | `defs_key` (`def_blob`, 32 hex chars) |
+| `ble_pin` | `u32` | 0 | `pin` |
+| `ble_name` | `[u8; 32]` | zeroed | `ble_name` (`def_str`, max 31 chars) |
+| `buzzer_quiet` | `u8` | 0 | `buzz_q` |
+| `vibe_quiet` | `u8` | 0 | `vibe_q` |
+| `autoadd_config` | `u8` | 0 | `auto_add` |
+| `manual_add_contacts` | `u8` | 0 | `man_add` |
+| `telemetry_mode_base` | `u8` | 0 | `tel_base` |
+| `telemetry_mode_loc` | `u8` | 0 | `tel_loc` |
+| `telemetry_mode_env` | `u8` | 0 | `tel_env` |
+| `tz_offset` | `f32` | 0 | `tz_offset` |
+| `adc_multiplier` | `f32` | 0 | `adc_mult` |
+| `dirty` | `bool` | false | — |
+
+### `WifiPrefs` — 4 fields, 3 keys, no `@derive(Copy)` (~99 bytes)
+
+| Field | Type | Default | Key |
+| --- | --- | --- | --- |
+| `wifi_ssid` | `[u8; 33]` | zeroed | `ssid` (`def_str`, max 32 chars) |
+| `wifi_pwd` | `[u8; 64]` | zeroed | `pwd` (`def_str`, max 63 chars) |
+| `wifi_enabled` | `u8` | 1 | `enabled` |
+| `dirty` | `bool` | false | — |
+
+### `UiPrefs` — 11 fields, 10 keys, `@derive(Copy)` (20 bytes, C layout)
+
+| Field | Type | Default | Key |
+| --- | --- | --- | --- |
+| `ui_show_clock` | `u8` | 0 | `show_clock` |
+| `ui_auto_off_delay` | `u32` | 15 | `auto_off` |
+| `ui_backlight_delay` | `i32` | 5 | `bl_dly` |
+| `ui_backlight_on_keys` | `u8` | 1 | `bl_keys` |
+| `ui_backlight_on_msgs` | `u8` | 0 | `bl_msgs` |
+| `ui_auto_off_blank` | `u8` | 0 | `off_blank` |
+| `ui_auto_off_keep_msgs` | `u8` | 1 | `off_keep_msgs` |
+| `ui_max_partial` | `u8` | 0 | `max_partial` |
+| `ui_nd_name` | `u8` | 1 | `nd_name` |
+| `ui_gps_action` | `u8` | 0 | `gps_act` |
+| `dirty` | `bool` | false | — |
+
+`max_partial` is serialised between `bl_msgs` and `off_blank` (upstream order), not at the
+end of the field list.
+
+### `NodePrefs` — 12 fields, 10 keys (3 own + 7 sub-objects), no `@derive(Copy)` (~376 bytes)
+
+| Field | Type | Default | Key |
+| --- | --- | --- | --- |
+| `node_name` | `[u8; 32]` | zeroed | `name` (`def_str`, max 31 chars) |
+| `node_lat` | `f64` | 0 | `lat` |
+| `node_lon` | `f64` | 0 | `lon` |
+| `radio` | `RadioPrefs` | `RadioPrefs.new()` | `radio` (`def_sub`) |
+| `gps` | `GpsPrefs` | `GpsPrefs.new()` | `gps` (`def_sub`) |
+| `repeat` | `RepeatPrefs` | `RepeatPrefs.new()` | `repeat` (`def_sub`) |
+| `companion` | `CompanionPrefs` | `CompanionPrefs.new()` | `comp` (`def_sub`) |
+| `custom` | `DynamicConfigSerializer<NoFallback>` | `DynamicConfigSerializer.new(NoFallback.new())` | `custom` (`def_sub`) |
+| `wifi` | `WifiPrefs` | `WifiPrefs.new()` | `wifi` (`def_sub`) |
+| `ui` | `UiPrefs` | `UiPrefs.new()` | `ui` (`def_sub`) |
+| `client_repeat` | `u8` | 0 | — (upstream `_client_repeat`, DEPRECATED, not serialised) |
+| `dirty` | `bool` | false | — |
+
+The upstream fields `freq`, `bw`, `sf`, `cr`, `multi_acks`, `bw`, `tx_power_dbm`,
+`airtime_factor`, `rx_delay_base`, `tx_delay_factor`, `direct_tx_delay_factor`,
+`cad_enabled`, `interference_threshold`, `agc_reset_interval`, `rx_boosted_gain`,
+`radio_fem_rxgain`, `radio_fem_txgain`, `path_hash_mode` are `RadioPrefs` fields;
+`advert_loc_policy`, `gps_enabled`, `gps_interval`, `gps_period`, `gps_fence`,
+`gps_first_fix`, `gps_guard` are `GpsPrefs` fields; `autoadd_max_hops`,
+`default_scope_name`, `default_scope_key`, `ble_pin`, `ble_name`, `buzzer_quiet`,
+`vibe_quiet`, `autoadd_config`, `manual_add_contacts`, `telemetry_mode_base`,
+`telemetry_mode_loc`, `telemetry_mode_env`, `tz_offset`, `adc_multiplier` are
+`CompanionPrefs` fields; `wifi_ssid`, `wifi_pwd`, `wifi_enabled` are `WifiPrefs` fields;
+`ui_*` are `UiPrefs` fields. Each name is upstream's name (except `_client_repeat`).
+
+## Function signatures (exact)
+
+```text
+pub fn GuardReference.new(lat: f64, lon: f64) -> GuardReference
+@derive(Copy) pub struct GuardReference { pub lat: f64, pub lon: f64 }
+
+pub trait CommonRadioPrefs {
+    fn get_freq(h: Self) -> f32;                    fn set_freq(mut h: Self, f: f32);
+    fn get_bandwidth(h: Self) -> f32;               fn set_bandwidth(mut h: Self, bw: f32);
+    fn get_spread_factor(h: Self) -> u8;            fn set_spread_factor(mut h: Self, sf: u8);
+    fn get_coding_rate(h: Self) -> u8;              fn set_coding_rate(mut h: Self, cr: u8);
+    fn get_airtime_factor(h: Self) -> f32;          fn set_airtime_factor(mut h: Self, af: f32);
+    fn is_cad_enabled(h: Self) -> bool;             fn set_cad_enabled(mut h: Self, en: bool);
+    fn get_int_thresh(h: Self) -> u8;               fn set_int_thresh(mut h: Self, t: u8);
+    fn get_rx_gain(h: Self) -> u8;                  fn set_rx_gain(mut h: Self, g: u8);
+    fn get_tx_power(h: Self) -> i8;                 fn set_tx_power(mut h: Self, dbm: i8);
+    fn get_rx_delay(h: Self) -> f32;                fn set_rx_delay(mut h: Self, d: f32);
+    fn get_agc_reset_int(h: Self) -> u16;           fn set_agc_reset_int(mut h: Self, secs: u16);
+    fn get_hash_mode(h: Self) -> u8;                fn set_hash_mode(mut h: Self, m: u8);
+    fn get_multi_acks(h: Self) -> u8;               fn set_multi_acks(mut h: Self, m: u8);
+    fn get_flood_tx_delay(h: Self) -> f32;          fn set_flood_tx_delay(mut h: Self, d: f32);
+    fn get_direct_tx_delay(h: Self) -> f32;         fn set_direct_tx_delay(mut h: Self, d: f32);
+    fn get_fem_rx_gain(h: Self) -> u8;              fn set_fem_rx_gain(mut h: Self, g: u8);
+    fn get_fem_tx_gain(h: Self) -> u8;              fn set_fem_tx_gain(mut h: Self, g: u8);
+}
+
+pub trait CommonGpsPrefs {
+    fn is_gps_enabled(h: Self) -> bool;             fn set_gps_enabled(mut h: Self, enabled: bool);
+    fn get_gps_period(h: Self) -> u32;              fn set_gps_period(mut h: Self, seconds: u32);
+    fn get_first_fix_timeout(h: Self) -> Option<u32>;
+    fn set_first_fix_timeout(mut h: Self, seconds: u32);
+    fn get_guard_reference(h: Self) -> Option<GuardReference>;
+    fn get_guard_fence(h: Self) -> Option<u32>;
+    fn set_guard_fence(mut h: Self, metres: u32);
+    fn get_guard_enabled(h: Self) -> Option<bool>;
+    fn set_guard_enabled(mut h: Self, enabled: bool);
+}
+
+pub fn RadioPrefs.new() -> RadioPrefs
+pub fn GpsPrefs.new() -> GpsPrefs
+pub fn RepeatPrefs.new() -> RepeatPrefs
+pub fn CompanionPrefs.new() -> CompanionPrefs
+pub fn WifiPrefs.new() -> WifiPrefs
+pub fn UiPrefs.new() -> UiPrefs
+pub fn NodePrefs.new() -> NodePrefs
+
+impl meshblood.core.ConfigSerializerHooks for RadioPrefs
+impl meshblood.core.ConfigSerializerHooks for GpsPrefs
+impl meshblood.core.ConfigSerializerHooks for RepeatPrefs
+impl meshblood.core.ConfigSerializerHooks for CompanionPrefs
+impl meshblood.core.ConfigSerializerHooks for WifiPrefs
+impl meshblood.core.ConfigSerializerHooks for UiPrefs
+impl meshblood.core.ConfigSerializerHooks for NodePrefs
+impl meshblood.core.CommonRadioPrefs for RadioPrefs
+impl meshblood.core.CommonGpsPrefs for GpsPrefs
+
+pub fn WifiPrefs.get_wifi_ssid(w: WifiPrefs) -> str
+pub fn NodePrefs.get_wifi_ssid(p: NodePrefs) -> str
+pub fn NodePrefs.is_repeat_en(p: NodePrefs) -> bool
+pub fn NodePrefs.set_repeat_en(mut p: NodePrefs, en: bool)
+
+priv fn np_cstr(buf: [u8]) -> str          // NUL-terminated member buffer -> str
+```
+
+`get_wifi_ssid` returns the saved ssid or `""` (the compile-time `WIFI_SSID` default; no
+build flag overrides it here).
+
+## Hooks and call flow
+
+- Each `ConfigSerializerHooks` impl's `structure` issues one `def_*` per key in upstream
+  order (tables above); `def_sub` emits `key:{...}` and on a read recurses at depth + 1
+  only when the key at depth matches. `is_dirty`/`clear_dirty`/`mark_dirty` are the base
+  `_dirty` flag, except `NodePrefs`:
+  - `NodePrefs::is_dirty`: `h.dirty || h.radio.dirty || h.gps.dirty || h.custom.dirty`
+    (upstream's override; `repeat`, `companion`, `wifi`, `ui` are deliberately absent).
+  - `NodePrefs::clear_dirty`: clears `h.dirty`, `h.radio.dirty`, `h.gps.dirty`,
+    `h.custom.dirty` (upstream's override; `repeat.dirty` is left set).
+  - `NodePrefs::mark_dirty`: sets `h.dirty` only (upstream's protected base `markDirty`).
+- `RadioPrefs`/`GpsPrefs` accessors write the struct's own field and set its `dirty`; the
+  getters read the field (`get_agc_reset_int` returns `agc_reset_interval * 4`,
+  `set_agc_reset_int` stores `secs / 4`). `get_first_fix_timeout` / `get_guard_fence`
+  answer `Option.None` for a negative saved value; `get_guard_enabled` answers
+  `Option.Some(gps_guard != 0)`; `get_guard_reference` answers `Option.None` (upstream
+  `GPSPrefs` does not override the base's `return false`).
+- `set_repeat_en` assigns `repeat.disable_fwd` only (no dirty flag); `is_repeat_en` is
+  `disable_fwd == 0`.
+- `NodePrefs.new()` / `RadioPrefs.new()` / ... build upstream's defaults; `custom` is an
+  empty `DynamicConfigSerializer<NoFallback>` (`config ""`, `dirty false`).
+
+## Deviations (also for the parity ledger)
+
+1. **No inheritance; fields move into the nested struct.** Blood has no parent pointer, so
+   the fields upstream keeps on `NodePrefs` and reaches as `_parent->field` are fields of
+   the nested struct that serialises them (`p.freq` → `p.radio.freq`, `p.gps_period` →
+   `p.gps.gps_period`, `p.ble_name` → `p.companion.ble_name`, `p.ui_show_clock` →
+   `p.ui.ui_show_clock`, ...). `NodePrefs` itself holds only `node_name`, `node_lat`,
+   `node_lon`, the seven sub-objects and `client_repeat`. Keys, order, types, defaults and
+   the wire text are unchanged.
+2. **Interfaces are traits; multiple inheritance is two trait impls.** `CommonRadioPrefs`
+   and `CommonGpsPrefs` carry the pure-virtual accessors (upstream's default-bodied
+   `CommonGpsPrefs` virtuals are implemented in `GpsPrefs` with the same answers, since a
+   Blood trait has no default bodies). `RadioPrefs` implements `ConfigSerializerHooks` and
+   `CommonRadioPrefs`; `GpsPrefs` implements `ConfigSerializerHooks` and `CommonGpsPrefs`
+   (the slice 13 `DynamicConfigSerializer` shape). The non-virtual methods declared in the
+   two headers (`handleCommand`, `setByKey`, `getByKey`, `setGpsEnabled(sensors, ...)`,
+   `setGpsPeriod(sensors, ...)`, `apply`, `applyGuardReference`, `onClockSetManually`) are
+   defined in the `.cpp` files and are deferred (item 9).
+3. **Out-parameters become `Option`.** Blood has no reference out-parameters on a trait
+   (a `mut` scalar would also carry a value, but `Option` expresses upstream's
+   bool-return-plus-out-param "is it set" pair directly). `bool getFirstFixTimeout(uint32_t&)` →
+   `get_first_fix_timeout() -> Option<u32>`; `bool getGuardFence(uint32_t&)` →
+   `Option<u32>`; `bool getGuardEnabled(bool&)` → `Option<bool>`; `bool
+   getGuardReference(double&, double&)` → `Option<GuardReference>` (a small `@derive(Copy)`
+   struct). `None` is upstream's `false` ("not set").
+4. **`getRadioPrefs()` / `getGpsPrefs()` / `getCustom()` are not translated.** A Blood
+   function cannot return a reference to a field, so the fields `NodePrefs.radio`, `.gps`,
+   `.custom` are public and callers use the trait methods or the field directly
+   (`p.radio.set_freq(...)`, `p.gps.is_gps_enabled()`, `p.custom.set_by_key(...)`).
+5. **`custom`'s fallback is `NoFallback`.** Upstream builds `custom(&radio)`, so
+   `custom.setByKey("fem_rxgain" | "fem_txgain", ...)` routes to the radio prefs (and
+   `getByKey` reads them). A `DynamicConfigSerializer<RadioPrefs>` in Blood would hold a
+   second `RadioPrefs` value, disconnected from `NodePrefs.radio`; a write would land in
+   the copy and be lost. `custom` is therefore `DynamicConfigSerializer<NoFallback>`
+   (slice 13's null store): the `custom` object's own keys and its serialised text are
+   unchanged, and the two radio keys reach `NodePrefs.radio` through the radio accessors /
+   `set_by_key` slice instead. Routing those two keys inside `NodePrefs`'s custom store is
+   left to the caller until the `CommonRadioPrefs.cpp` slice.
+6. **Build flags are fixed, conditionals always present.** Blood has no preprocessor:
+   `wifi` (`ENABLE_WIFI_INTERFACE`) and `ui` (`DISPLAY_CLASS`) are always fields and always
+   serialised, and `fence` / `guard` (`GPS_GUARD`) are always written. Defaults are the
+   header's `#ifndef` values and the "flag not defined" branches: `show_clock` 0,
+   `auto_off` 15 (`AUTO_OFF_MILLIS` 15000 / 1000), `bl_dly` 5, `bl_keys` 1 (no
+   `BACKLIGHT_BTN`), `bl_msgs` 0, `max_partial` 0, `off_blank` 0 (no `UI_SCREENOFF_BLANK`),
+   `off_keep_msgs` 1, `nd_name` 1, `gps_act` 0 (no `PIN_GPS_SWITCH`); `wifi_enabled` 1;
+   `gps_fence` -1, `gps_guard` 1. A build that upstream would compile without these members
+   writes extra keys here; no key is missing.
+7. **Character arrays are fully zeroed.** Upstream's constructor sets only `node_name[0]`
+   and `default_scope_name[0]` (and `memset`s `default_scope_key`); the rest of the two
+   name buffers is left uninitialised until a load or a setter writes it. `NodePrefs.new()`
+   zeroes every member buffer (`ble_name` and the wifi buffers are already `= {0}`
+   upstream). `NodePrefs.new()` is a fresh default; no uninitialised bytes exist.
+8. **`_client_repeat` → `client_repeat`.** A leading-underscore field name is avoided;
+   the field keeps upstream's type, default 0 and "not serialised" status.
+9. **Deferred (upstream `.cpp`, not in this slice).** `CommonRadioPrefs::handleCommand`,
+   `setByKey`, `getByKey` (`fem_rxgain` / `fem_txgain` key/value access, `atoi` parse,
+   `markDirty`); `CommonGpsPrefs::setGpsEnabled(sensors, ...)`, `setGpsPeriod(sensors, ...)`,
+   `apply`, `applyGuardReference`, `onClockSetManually`, `handleCommand`. They need
+   `SensorManager` / `LocationProvider` / `GpsGuard` / the radio driver / CLI reply
+   buffers; the CLI bounds checks (`set radio` ranges, `set txdelay 0-2`, `gps firstfix`
+   <= 86400, `gps fence` <= 20000000, ...) belong to those slices. No `.h` behaviour is
+   lost: the accessors the `.cpp` calls are all here.
+10. **`def_str` and the buffer limit.** `defs_nm` uses the 31-byte buffer (max 30 chars),
+    `ble_name` 32 (31 chars), `name` 32 (31), `ssid` 33 (32), `pwd` 64 (63) — upstream
+    `sizeof` and slice 13's `len - 1` + NUL rule.
+11. **`get_wifi_ssid` masks bytes to 7 bits.** It builds a `str` from the NUL-terminated
+    member buffer with `std.text.push_byte(b & 127u8)` (that function requires `b < 128`;
+    the same treatment `ConfigContext.get_token` gives a token). The stored buffer keeps
+    every byte; only the returned text is 7-bit. ASCII ssids are unaffected.
+12. **`protected` and `private` are gone.** The structs, traits and `np_cstr` are public
+    (only `np_cstr` is `priv`).
+
+## Tests — `tests/unit/node_prefs_tests.blood`
+
+Helpers: `np_bytes_eq`, `np_out_is` (exact bytes), `np_contains` (upstream
+`find != npos`), `np_str_is` (NUL-terminated member buffer), `np_reader(text)`,
+`np_reader_bytes(src)`, `np_serializer()` (a default `ConfigSerializer<NodePrefs>`), and
+`np_sample()` (the full sample config: every key set to a non-default value).
+
+| Blood test name | Covers |
+| --- | --- |
+| `node_prefs: default values match upstream initialisers` | every field default of all seven structs plus `custom.config == ""` and the dirty flags |
+| `node_prefs: save_serial on a default NodePrefs writes the expected text` | the 607-byte default text byte-for-byte (key order, `0` for zero floats, `ffix:-1`, `fence:-1`, `guard:1`, `disable:1`, the 32-zero hex blob, `custom:{}`, ui defaults) |
+| `node_prefs: load_serial of a full config sets every field` | `np_sample()` into a default prefs: every plain, nested, string, blob and float field; a load leaves the prefs clean |
+| `node_prefs: save -> load -> save is byte-identical` | canonical text of the sample (`lat:51.500000`, `lon:-0.120000`, `freq:869.5000`, `adc_mult:2.7500`, uppercase `defs_key`), reload and re-save equal byte-for-byte |
+| `node_prefs: load_serial ignores unknown keys at both depths` | unknown top-level and nested keys are skipped, untouched fields keep defaults |
+| `node_prefs: load_serial restores only the nested objects present` | `radio`, `gps`, `ui`, `wifi` sub-objects restore; absent members keep defaults; not dirty |
+| `node_prefs: load_serial rejects truncated and unterminated input` | unclosed `radio`, unclosed root, unterminated quoted string |
+| `node_prefs: load_serial rejects a malformed token` | `!` inside a bare value and where a key/brace is required |
+| `node_prefs: dirty flag ORs radio, gps and custom only` | `repeat.dirty` alone is not dirty; radio/gps/custom are; `clear_dirty` clears base+radio+gps+custom and leaves `repeat.dirty`; `mark_dirty` sets the base flag |
+| `node_prefs: radio accessors write the parent fields and mark dirty` | every `CommonRadioPrefs` getter/setter (`agc` 1000 ↔ 250, `tx` -5), `dirty`; **ports upstream's disabled `RxGainSettingsRoundTripIndependently`** (`rxgain`, `fem_rxgain`, `fem_txgain` independent, save fragments `rxgain:0` / `fem_rxgain:1` / `fem_txgain:0`, load `{radio:{rxgain:1,fem_rxgain:0,fem_txgain:1}}`) |
+| `node_prefs: gps accessors report unset values as none` | `get_first_fix_timeout` / `get_guard_fence` None at -1 and Some after set; `get_guard_enabled` Some(true) default; `get_guard_reference` None; `dirty` |
+| `node_prefs: repeat enable toggles disable_fwd` | default 1 → `is_repeat_en()` false; `set_repeat_en(true/false)`; no dirty flag |
+| `node_prefs: custom dynamic prefs round trip inside the custom object` | `{custom:{alpha:"1",beta:"two"}}` → `custom.config == "alpha:1|beta:two"`, not dirty, re-saves as `custom:{alpha:"1",beta:"two"}` |
+| `node_prefs: strings truncate at the upstream buffer sizes` | 70-digit tokens: `name`/`ble_name` 31 chars, `defs_nm` 30, `ssid` 32, `pwd` 63, each NUL-terminated; `get_wifi_ssid` empty fallback and saved value |
+
+Read/write use `meshblood.core.MemoryStream` (slice 10): `np_reader` fills `input`,
+`save_serial` output is checked with `output.view_of()`.
+
+## Not expressible / deferred
+
+- `protected`/`private` visibility, enum `OP`, C-string semantics: as slice 13.
+- Pointers to the parent prefs (`_parent`) and the interface pointers `getRadioPrefs()` /
+  `getGpsPrefs()` / `getCustom()`: replaced by composition and the public fields (deviation 4).
+- `custom(&radio)` `KeyValueStore` fallback: replaced by `NoFallback` (deviation 5).
+- Preprocessor conditionals (`ENABLE_WIFI_INTERFACE`, `DISPLAY_CLASS`, `GPS_GUARD`,
+  `BACKLIGHT_BTN`, `UI_SCREENOFF_BLANK`, `PIN_GPS_SWITCH`, `WIFI_SSID`, `UI_SHOW_CLOCK`,
+  `AUTO_OFF_MILLIS`, `EINK_MAX_PARTIAL_REFRESH`): fixed to one build with the header's
+  `#ifndef`/`#else` defaults; no per-target override mechanism exists.
+- The `.cpp` bodies listed in deviation 9 (CLI commands, sensor application, `KeyValueStore`
+  overrides) — their own slices.
+- Nothing in `node_prefs.blood` needs the network, hardware or platform services; it uses
+  only slice 13's `ConfigContext`, `ConfigSerializerHooks`, `DynamicConfigSerializer`,
+  `NoFallback` and `std.text`/`std.num`.
+
+
+#### Slice 15 contract (folded from the worker draft, 2027-01-01)
+
+# Slice 15 — M3 helper modules: ClientACL, ReplyEchoGuard, StatsFormatHelper, TransportKeyStore, RegionMap
+
+Status: ported, unverified (the controller compiles and records the result). References are
+to MeshCore pin `0ec908371c9e3e6c9244edff323990cfcf794a88` (read-only):
+`src/helpers/ClientACL.h` (70 lines) + `ClientACL.cpp` (153), `ReplyEchoGuard.h` (36),
+`StatsFormatHelper.h` (55), `TransportKeyStore.h` (31) + `TransportKeyStore.cpp` (92),
+`RegionMap.h` (62) + `RegionMap.cpp` (349).
+
+## Files
+
+| File | Upstream | Tests |
+| --- | --- | --- |
+| `src/core/client_acl.blood` | `ClientACL.h`, `ClientACL.cpp` | 7 (`client_acl: …`) |
+| `src/core/reply_echo_guard.blood` | `ReplyEchoGuard.h` | 3 (`reply_echo_guard: …`) |
+| `src/core/stats_format_helper.blood` | `StatsFormatHelper.h` | 6 (`stats_format_helper: …`) |
+| `src/core/transport_key_store.blood` | `TransportKeyStore.h`, `TransportKeyStore.cpp` | 5 (`transport_key_store: …`) |
+| `src/core/region_map.blood` | `RegionMap.h`, `RegionMap.cpp` | 9 (`region_map: …`) |
+| `tests/unit/helpers_extra_tests.blood` | — | 30 tests total |
+
+All five modules are in `namespace meshblood.core`. No upstream file includes an external
+library that std does not provide: the SHA-256 and HMAC-SHA-256 of `TransportKeyStore.cpp`
+are `std.crypto.Sha256` / `std.crypto.HmacSha256`, the JSON text is built with
+`std.text` (`push`, `push_u64`, `push_i64`, `push_f32_ties_even`), and the `RegionMap`
+name handling is byte work on `[u8; 31]`. No base64, no `std.Map` (the upstream tables are
+fixed-size arrays and stay `Vec`/fixed arrays here). The only std helper that is not an
+exact byte tool is `std.text.from_utf8_lossy`, used only where a Blood `str` must be
+returned from raw region-name bytes (see RegionMap deviations).
+
+## Cross-cutting Blood substitutions
+
+| Upstream C++ | Blood |
+| --- | --- |
+| `ClientInfo*` / `RegionEntry*` pointer returns and `NULL` | 0-based index or `-1` (`ClientACL`), region reference `i64`: index / `REGION_REF_NONE` (-1) / `REGION_REF_WILDCARD` (-2) (`RegionMap`); the entry arrays are public fields, so callers write through the index |
+| `TransportKey& dest` out-parameter | returned `TransportKey` (`get_auto_key_for`) |
+| `TransportKey keys[], int max_num` | `mut keys: [TransportKey]`, the slice length is `max_num` |
+| `FILESYSTEM* _fs` stored in the object | `fs: F` (`F: FileStore`, slice 10) passed to `load`/`save`/`clear` |
+| `bool (*filter)(ClientInfo*) = NULL` | `save` (no filter) + `save_filtered(fs, keep: |ClientInfo| -> bool)` |
+| `union { room; sensor; }` | `ClientExtra { room, sensor }` (both members, both zeroed) |
+| `char name[31]` C string | `[u8; 31]`; comparisons on raw bytes; text output is UTF-8 (lossy for non-UTF-8 bytes) |
+| `sprintf(reply, …)` | returns an owned `str` |
+| `unsigned long` (32-bit target) | `u32` |
+
+---
+
+## 1. `src/core/client_acl.blood` — ClientACL.h + ClientACL.cpp
+
+### What upstream is
+
+`ClientInfo` is one client of a companion / room server: identity, permission role, outbound
+path, shared secret, per-client clock timestamps, a `shared_login` transient flag and a union
+of `room` state (sync/push bookkeeping) and `sensor` state (subscription expiry/push scope and
+two 14-byte LPP buffers). `ClientACL` holds `clients[MAX_CLIENTS]` + `int num_clients` + the
+`FILESYSTEM* _fs` remembered by load/save. File `/s_contacts`, 136-byte records:
+`pub_key(32) permissions(1) extra.room.sync_since(4 LE) unused(2) out_path_len(1)
+out_path(64) shared_secret(32)`.
+
+Permission roles: `PERM_ACL_ROLE_MASK` 3, `GUEST` 0, `READ_ONLY` 1, `READ_WRITE` 2,
+`ADMIN` 3; `isAdmin()` is `(permissions & 3) == 3`. `OUT_PATH_UNKNOWN` is 0xFF
+(ClientACL.h; already published by slice 11 in `base_chat_mesh.blood`).
+
+### Blood API (exact)
+
+```text
+PERM_ACL_ROLE_MASK: u8 = 3
+PERM_ACL_GUEST: u8 = 0
+PERM_ACL_READ_ONLY: u8 = 1
+PERM_ACL_READ_WRITE: u8 = 2
+PERM_ACL_ADMIN: u8 = 3
+MAX_CLIENTS: u64 = 32
+
+@derive(Copy) pub struct ClientRoomExtra { sync_since: u32, pending_ack: u32,
+    push_post_timestamp: u32, ack_timeout: u32, push_failures: u8 }
+@derive(Copy) pub struct ClientSensorExtra { expiry_timestamp: u32, push_tag: u32,
+    scope_region_id: u16, min_deltas_len: u8, min_deltas: [u8; 14], prev_telem: [u8; 14] }
+@derive(Copy) pub struct ClientExtra { room: ClientRoomExtra, sensor: ClientSensorExtra }
+@derive(Copy) pub struct ClientInfo { id: Identity, permissions: u8, out_path_len: u8,
+    out_path: [u8; 64], shared_secret: [u8; 32], last_timestamp: u32,
+    last_req_timestamp: u32, last_activity: u32, shared_login: bool, extra: ClientExtra }
+
+pub fn ClientRoomExtra.new() -> ClientRoomExtra
+pub fn ClientSensorExtra.new() -> ClientSensorExtra
+pub fn ClientExtra.new() -> ClientExtra
+pub fn ClientInfo.new() -> ClientInfo
+pub fn ClientInfo.is_admin(c: ClientInfo) -> bool
+
+pub struct ClientACL { pub clients: Vec<ClientInfo> }
+
+pub fn ClientACL.new() -> ClientACL
+pub fn ClientACL.load<F: FileStore>(mut a: ClientACL, mut fs: F, self_id: LocalIdentity)
+pub fn ClientACL.save<F: FileStore>(a: ClientACL, mut fs: F)
+pub fn ClientACL.save_filtered<F: FileStore>(a: ClientACL, mut fs: F, keep: |ClientInfo| -> bool)
+pub fn ClientACL.clear<F: FileStore>(mut a: ClientACL, mut fs: F) -> bool
+pub fn ClientACL.get_client_idx(a: ClientACL, pubkey: [u8]) -> i64
+pub fn ClientACL.put_client(mut a: ClientACL, id: Identity, init_perms: u8, shared_login: bool = false) -> i64
+pub fn ClientACL.apply_permissions(mut a: ClientACL, self_id: LocalIdentity, pubkey: [u8], perms: u8) -> bool
+pub fn ClientACL.get_num_clients(a: ClientACL) -> i64
+pub fn ClientACL.get_client_by_idx(a: ClientACL, idx: i64) -> ClientInfo
+```
+
+### Behaviour (kept from upstream)
+
+- `load`: empties the table, then reads 136-byte records while the remaining bytes hold a
+  whole record and the table is below `MAX_CLIENTS`; a short trailing record is ignored
+  (upstream's per-field short read breaks the loop). Each record's `shared_secret` is
+  recalculated as `self_id.calc_shared_secret(pub_key)` (the stored bytes are read and
+  overwritten upstream).
+- `save`: one pass; entries with `permissions == 0` (deleted), `shared_login` (transient)
+  or rejected by `keep` (save_filtered) are skipped. Writes the file even when it ends up
+  empty (upstream opens it with "w").
+- `get_client_idx`: `memcmp(pubkey, id.pub_key, key_len)`; the slice length is `key_len`,
+  so a partial path-hash key matches, an empty key matches the first client and a key
+  longer than 32 bytes is compared over its first 32.
+- `put_client`: existing identity (`Identity::matches`) returns its index unchanged;
+  otherwise a new entry (`permissions = init_perms`, `shared_login`, `out_path_len =
+  OUT_PATH_UNKNOWN`, rest zero) is appended while below `MAX_CLIENTS`, or a victim is
+  chosen: the oldest non-admin entry with `permissions == 0 || shared_login`
+  (`oldest_unsaved`), else (only when `shared_login == false`) the oldest non-admin entry
+  by `last_activity`; admins are never evicted; nothing evictable → -1 (NULL). Both
+  "oldest" scans use a strict `<` against `0xFFFFFFFF`, so an entry at `0xFFFFFFFF` is
+  never selected. A `shared_login` put never evicts a saved entry.
+- `apply_permissions`: guest role (`perms & 3 == 0`) looks the client up by the
+  (possibly partial) key, deletes it and shifts the later entries down, or returns false
+  when not found; every other role needs `key_len >= 32`, calls `put_client(id, 0)`, then
+  sets `permissions`, clears `shared_login` and stores `self_id.calc_shared_secret(pubkey)`.
+- `clear`: `exists("/s_contacts")` then truncates the file; the table is emptied and true
+  is returned.
+
+### Deviations
+
+- `extra` is not a union: `ClientExtra` keeps `room` and `sensor` side by side. The file
+  format is unchanged (the record carries `extra.room.sync_since`, the member upstream
+  reads and writes).
+- `_fs` is not stored: `load`/`save`/`save_filtered`/`clear` take the `F: FileStore` seam.
+  `clear` therefore cannot return false for "no filesystem", and because `FileStore` has no
+  `remove` it truncates `/s_contacts` to zero bytes instead of deleting it (a later load
+  yields an empty table either way). `fs` is a generic parameter, so `ClientACL` is no
+  longer a plain concrete type.
+- Pointer results are indices (`-1` = NULL); `get_client_by_idx` returns a copy (assign it
+  back into `clients[idx]` to commit changes) and yields a zeroed entry out of range.
+- `save`'s NULL-able filter is split into `save` / `save_filtered`; the closure receives
+  the entry by value.
+- `load` reads at most `MAX_CLIENTS * 136 = 4352` bytes into a fixed buffer (a longer file
+  is truncated at the same 32 records upstream stops at).
+- `get_client_idx` compares at most 32 bytes (added bound: upstream `memcmp(pubkey,
+  pub_key, key_len)` reads past the 32-byte field when `key_len > 32`).
+- `ClientInfo`/`ClientExtra`/... are `@derive(Copy)` (upstream structs are plain values).
+- `new()` constructors zero the value (upstream relies on `memset` at its two call sites
+  and leaves a local `ClientInfo` uninitialised elsewhere).
+
+### Tests — `client_acl:` (7)
+
+Permission constants / `is_admin` role masking; `put_client` append + `OUT_PATH_UNKNOWN` +
+full/partial/empty key lookup; full-table eviction of the oldest non-admin (admins never
+evicted, `0xFFFFFFFF` never oldest); unsaved-before-saved eviction and shared-login refusal;
+`apply_permissions` guest delete by partial key and full-key role change with secret
+recompute; 136-byte record layout byte checks + load round trip + secret recomputation with
+a second `self_id` + `save_filtered`; partial-record stop, 32-record cap, missing file,
+`clear`.
+
+---
+
+## 2. `src/core/reply_echo_guard.blood` — ReplyEchoGuard.h
+
+### What upstream is
+
+A 16-slot ring of 32-bit FNV-1a hashes of the last CLI replies' plaintext (timestamp, flags,
+text). `note(plain, len)` stores `hash(plain)` in the next slot; `matches(plain, len)` is true
+when any slot holds that hash. The hash is forced non-zero (0 marks an empty slot).
+
+### Blood API (exact)
+
+```text
+REPLY_ECHO_GUARD_SLOTS: u64 = 16
+pub fn reply_echo_hash(plain: [u8]) -> u32        // upstream private static hash()
+pub struct ReplyEchoGuard { pub hashes: [u32; 16], pub next: u64 }
+pub fn ReplyEchoGuard.new() -> ReplyEchoGuard
+pub fn ReplyEchoGuard.note(mut g: ReplyEchoGuard, plain: [u8])
+pub fn ReplyEchoGuard.matches(g: ReplyEchoGuard, plain: [u8]) -> bool
+```
+
+### Behaviour
+
+- FNV-1a: offset basis `2166136261`, prime `16777619`, 32-bit wrapping multiply
+  (`@overflow(wrap)`), empty input → `0x811C9DC5`; a computed 0 is returned as 1.
+- `note`: `hashes[next] = hash(plain); next = (next + 1) % 16`.
+- `matches`: compares the computed hash against all 16 slots (empty slots are 0 and a
+  stored hash is never 0, so empty slots cannot match).
+
+### Deviations
+
+- `hash` (`static`, private) is published as `reply_echo_hash` so the FNV-1a vectors can be
+  tested; behaviour is unchanged.
+- `SLOTS` (private `static const int`) is published as `REPLY_ECHO_GUARD_SLOTS` (u64).
+- `_hash` / `_next` are `hashes` / `next`; `_next` is `u64` (it only ever holds 0..15).
+
+### Tests — `reply_echo_guard:` (3)
+
+FNV-1a KATs ("" / "a" / "hello" / "foobar"); note/matches and empty-guard behaviour plus the
+empty plaintext; ring wrap around: 16 noted replies all match, a 17th evicts only the oldest.
+
+---
+
+## 3. `src/core/stats_format_helper.blood` — StatsFormatHelper.h
+
+### What upstream is
+
+A class of three static formatters that `sprintf` one-line JSON into `char* reply`:
+`formatCoreStats(reply, board, ms, err_flags, mgr)`, `formatRadioStats<D>(reply, radio,
+driver, total_air_time_ms, total_rx_air_time_ms)` and `formatPacketStats<D>(reply, driver,
+n_sent_flood, n_sent_direct, n_recv_flood, n_recv_direct)`.
+
+### Blood API (exact)
+
+```text
+pub trait StatsBoard { fn get_batt_milli_volts(b: Self) -> u16 }
+pub trait OutboundTotal { fn get_outbound_total(m: Self) -> i64 }
+pub trait RadioDriverStats {
+    fn get_last_rssi(d: Self) -> f32
+    fn get_last_snr(d: Self) -> f32
+    fn get_packets_recv(d: Self) -> u32
+    fn get_packets_sent(d: Self) -> u32
+    fn get_packets_recv_errors(d: Self) -> u32
+}
+impl meshblood.core.OutboundTotal for StaticPoolPacketManager   // body = send_queue.count()
+
+pub struct StatsFormatHelper {}
+pub fn StatsFormatHelper.format_core_stats<B: StatsBoard, C: MillisecondClock, Q: OutboundTotal>(
+    board: B, mut clock: C, err_flags: u16, mgr: Q) -> str
+pub fn StatsFormatHelper.format_radio_stats<R: Radio, D: RadioDriverStats>(
+    radio: R, driver: D, total_air_time_ms: u32, total_rx_air_time_ms: u32) -> str
+pub fn StatsFormatHelper.format_packet_stats<D: RadioDriverStats>(
+    driver: D, n_sent_flood: u32, n_sent_direct: u32, n_recv_flood: u32, n_recv_direct: u32) -> str
+```
+
+### Exact output formats
+
+```text
+core:   {"battery_mv":%u,"uptime_secs":%u,"errors":%u,"queue_len":%u}
+radio:  {"noise_floor":%d,"last_rssi":%d,"last_snr":%.2f,"tx_air_secs":%u,"rx_air_secs":%u}
+packet: {"recv":%u,"sent":%u,"flood_tx":%u,"direct_tx":%u,"flood_rx":%u,"direct_rx":%u,"recv_errors":%u}
+```
+
+- core: `board.getBattMilliVolts()`, `ms.getMillis() / 1000`, `err_flags`, `mgr->getOutboundTotal()`.
+- radio: `(int16_t)radio->getNoiseFloor()` (`Radio.get_noise_floor() -> i64` truncated with
+  `.to_i16()`), `(int16_t)driver.getLastRSSI()` (f32 truncated toward zero),
+  `driver.getLastSNR()` at `%.2f` (`std.text.push_f32_ties_even`, i.e. the exact f32 widened
+  to f64 and rounded half-to-even like glibc printf), `total_air_time_ms / 1000`,
+  `total_rx_air_time_ms / 1000`.
+- packet: driver recv/sent, the four counters in argument order, driver recv-errors.
+- `%u` of `int getOutboundTotal()`: narrowed to `u32` then printed unsigned (a negative count
+  prints 4294967295), matching C's `%u` reading of the int.
+
+### Deviations
+
+- The reply buffer is gone: each formatter returns an owned `str`.
+- `mesh::MainBoard` and the templated `RadioDriverType` have no Blood counterpart yet.
+  This slice declares the narrow traits it reads (`StatsBoard`, `OutboundTotal`,
+  `RadioDriverStats`). `format_radio_stats` reuses `meshblood.core.Radio` (slice 3) for the
+  noise floor, as upstream's parameter is `mesh::Radio&`. `OutboundTotal` exists because the
+  dispatcher's `PacketManager` trait is the seven-method queue surface and has no
+  role-facing `getOutboundTotal`; `impl OutboundTotal for StaticPoolPacketManager` (in this
+  file) ties the existing inherent `get_outbound_total` to the trait so the real pool
+  manager can be passed directly. M5's `MainBoard` should implement `StatsBoard` (or the
+  two traits can merge).
+- `MillisecondClock.get_millis() -> u64` (slice 3) is divided as u64; upstream divides its
+  32-bit `getMillis()`. Same result for every millisecond count that fits 32 bits.
+- Non-finite SNR and `-0.0` follow `std.text.push_f32_ties_even` ("NaN"/"inf"/"-0.00");
+  glibc printf would print "nan"/"inf" (case differs). Out of scope for real SNR values.
+
+### Tests — `stats_format_helper:` (6)
+
+Exact core JSON; `%u` edges (65535, 4294967 s, queue_len -1 → 4294967295); core with a real
+`StaticPoolPacketManager` (queue_outbound twice → `queue_len:2`); exact radio JSON with
+`(int16_t)` truncation of a negative float RSSI and `%.2f`; int16 noise-floor wrap (70000 →
+4464) plus ties-to-even SNR (0.125 → 0.12, -0.125 → -0.12); exact packet JSON and its
+argument order.
+
+---
+
+## 4. `src/core/transport_key_store.blood` — TransportKeyStore.h + .cpp
+
+### What upstream is
+
+`TransportKey` is a 16-byte region key. `calcTransportCode(packet)` is
+HMAC-SHA256(key, payload_type || payload) truncated to its first 2 bytes (read as a
+little-endian u16), with 0000 reserved (→ 0001) and FFFF reserved (→ FFFE). `isNull()` is
+all-zero. `TransportKeyStore` keeps a `MAX_TKS_ENTRIES` (16) cache of `(id, key)` entries:
+`getAutoKeyFor` answers the first cached key for the id, else SHA-256(name) first 16 bytes,
+and caches it; `loadKeysFor` returns all cached keys for an id (the "difficult-to-copy
+keystore" behind it is a `TODO`, so a miss answers 0); `saveKeysFor` / `removeKeys` / `clear`
+invalidate the cache and return false (the hardware keystore is `TODO`).
+
+### Blood API (exact)
+
+```text
+MAX_TKS_ENTRIES: u64 = 16
+@derive(Copy) pub struct TransportKey { pub key: [u8; 16] }
+pub fn TransportKey.new() -> TransportKey
+pub fn TransportKey.is_null(k: TransportKey) -> bool
+pub fn TransportKey.calc_transport_code(k: TransportKey, packet: Packet) -> u16
+
+pub struct TransportKeyStore { pub cache_ids: Vec<u16>, pub cache_keys: Vec<TransportKey> }
+pub fn TransportKeyStore.new() -> TransportKeyStore
+pub fn TransportKeyStore.get_auto_key_for(mut s: TransportKeyStore, id: u16, name: [u8]) -> TransportKey
+pub fn TransportKeyStore.load_keys_for(s: TransportKeyStore, id: u16, mut keys: [TransportKey]) -> i64
+pub fn TransportKeyStore.save_keys_for(mut s: TransportKeyStore, id: u16, keys: [TransportKey]) -> bool
+pub fn TransportKeyStore.remove_keys(mut s: TransportKeyStore, id: u16) -> bool
+pub fn TransportKeyStore.clear(mut s: TransportKeyStore) -> bool
+```
+
+### Behaviour
+
+- `calc_transport_code`: message = one header-type byte (`Packet.payload_type()`) followed by
+  `payload[0..payload_len]`; HMAC-SHA256 with the 16-byte key; `code = tag[0] | tag[1] << 8`;
+  `0 → 1`, `0xFFFF → 0xFFFE`. Payload length is clamped to the 184-byte payload array.
+- `get_auto_key_for`: linear cache scan by id (first match wins); on a miss SHA-256 over the
+  name bytes, first 16 bytes, appended to the cache while `cache_ids.len() < 16` (a full
+  cache drops the new entry, upstream's `// TODO: evict oldest cache entry`).
+- `load_keys_for`: copies every cached key for `id` into `keys` up to `keys.len()`.
+- `save_keys_for` / `remove_keys` / `clear`: empty the cache, return false.
+
+### Deviations
+
+- Cache arrays → two `Vec` columns; `num_cache` is `cache_ids.len()`.
+- `getAutoKeyFor(..., TransportKey& dest)` returns the key; `name` is `[u8]` raw bytes
+  (`const char*` is a byte string; a Blood `str` is UTF-8, so hashing bytes cannot be done
+  through `str` for arbitrary names). A `str`'s bytes can be passed as a slice.
+- `loadKeysFor(id, keys[], max_num)` → `load_keys_for(id, mut keys)`, `max_num` = `keys.len()`.
+- `save_keys_for`'s `keys` / `remove_keys`' `id` are unused (as upstream, where they only
+  reach the `TODO` hardware keystore).
+- The dead cache-fill loop after `// TODO: retrieve from difficult-to-copy keystore` in
+  `loadKeysFor` (it runs with `n == 0` because `n > 0` already returned) is not written out.
+
+### Tests — `transport_key_store:` (5)
+
+HMAC KAT `0x7B0F` for key 00..0F / TXT_MSG(2) / "hello", `0xB557` for GRP_TXT, `0xF5CB` for
+an empty payload; reserved-code adjustment from HMAC inputs whose first two bytes are `0000`
+→ `0001` and `FFFF` → `FFFE`; `is_null`; SHA-256 auto key KAT for "#testregion" +
+cache-by-id + `load_keys_for`; cache capacity 16 (17th not cached) and cache invalidation by
+`save_keys_for` / `remove_keys` / `clear`, all returning false.
+
+---
+
+## 5. `src/core/region_map.blood` — RegionMap.h + RegionMap.cpp
+
+### What upstream is
+
+`RegionEntry { uint16_t id, parent; uint8_t flags; char name[31]; }` — one region with its
+parent in the hierarchy and name. `RegionMap` holds the `TransportKeyStore*`, `next_id`,
+`home_id`, `default_id`, `num_regions`, `regions[MAX_REGION_ENTRIES]` and a separate
+`wildcard` root (id/parent 0, flags 0, name "*"). It manages names (`is_name_char`,
+`putRegion`, `findByName[Prefix]`, `findById`, home/default), removes/clears regions, matches
+a packet to a region (`findMatch`), resolves a region's transport keys
+(`getTransportKeysFor`), exports the hierarchy as text and names, and loads/saves `/regions2`
+(10-byte header + 164-byte records: `id(2 LE) parent(2 LE) name(31) flags(1) pad(128)`).
+
+### Blood API (exact)
+
+```text
+MAX_REGION_ENTRIES: u64 = 32
+REGION_DENY_FLOOD: u8 = 0x01
+REGION_DENY_DIRECT: u8 = 0x02
+REGION_REF_NONE: i64 = -1        // NULL
+REGION_REF_WILDCARD: i64 = -2    // &wildcard
+
+@derive(Copy) pub struct RegionEntry { id: u16, parent: u16, flags: u8, name: [u8; 31] }
+pub fn RegionEntry.new() -> RegionEntry
+pub fn RegionEntry.is_wildcard(e: RegionEntry) -> bool
+pub fn RegionEntry.name_len(e: RegionEntry) -> u64
+pub fn RegionEntry.set_name(mut e: RegionEntry, s: str)
+pub fn RegionEntry.name_is(e: RegionEntry, s: str) -> bool
+pub fn RegionEntry.name_text(e: RegionEntry) -> str
+
+pub struct RegionMap { store: TransportKeyStore, next_id: u16, home_id: u16, default_id: u16,
+                       regions: Vec<RegionEntry>, wildcard: RegionEntry }
+pub fn RegionMap.new(move store: TransportKeyStore) -> RegionMap
+pub fn RegionMap.is_name_char(c: u8) -> bool
+pub fn RegionMap.load<F: FileStore>(mut r: RegionMap, mut fs: F, path: str = "/regions2") -> bool
+pub fn RegionMap.save<F: FileStore>(r: RegionMap, mut fs: F, path: str = "/regions2") -> bool
+pub fn RegionMap.put_region(mut r: RegionMap, name: str, parent_id: u16, id: u16 = 0u16) -> i64
+pub fn RegionMap.find_match(mut r: RegionMap, pkt: Packet, mask: u8) -> i64
+pub fn RegionMap.get_transport_keys_for(mut r: RegionMap, src: RegionEntry, mut dest: [TransportKey]) -> i64
+pub fn RegionMap.find_by_name(r: RegionMap, name: str) -> i64
+pub fn RegionMap.find_by_name_prefix(r: RegionMap, prefix: str) -> i64
+pub fn RegionMap.find_by_id(r: RegionMap, id: u16) -> i64
+pub fn RegionMap.get_home_region(r: RegionMap) -> i64
+pub fn RegionMap.set_home_region(mut r: RegionMap, home: i64)
+pub fn RegionMap.get_default_region(r: RegionMap) -> i64
+pub fn RegionMap.set_default_region(mut r: RegionMap, def: i64)
+pub fn RegionMap.remove_region(mut r: RegionMap, region: RegionEntry) -> bool
+pub fn RegionMap.clear(mut r: RegionMap) -> bool
+pub fn RegionMap.reset_from(mut r: RegionMap, src: RegionMap)
+pub fn RegionMap.get_count(r: RegionMap) -> i64
+pub fn RegionMap.get_by_idx(r: RegionMap, i: i64) -> RegionEntry
+pub fn RegionMap.get_root(r: RegionMap) -> RegionEntry
+pub fn RegionMap.get_wildcard(r: RegionMap) -> RegionEntry
+pub fn RegionMap.entry_of(r: RegionMap, region_ref: i64) -> RegionEntry
+pub fn RegionMap.export_names_to(r: RegionMap, max_len: u64, mask: u8, invert: bool = false) -> str
+pub fn RegionMap.export_to_stream<S: Stream>(r: RegionMap, mut s: S)
+pub fn RegionMap.export_to(r: RegionMap, max_len: u64) -> str
+```
+
+### Behaviour (kept from upstream)
+
+- `is_name_char`: `c == '-' || c == '$' || c == '#' || ('0'..'9') || c >= 'A'`.
+- `put_region`: rejects any name byte failing `is_name_char`; an existing name (looked up
+  through `find_by_name`, so "#x" and "x" are the same region and "*" is the wildcard) with
+  `id == parent_id` is refused, else its `parent` is updated; a new region gets
+  `REGION_DENY_FLOOD`, `id = id` or `next_id++` (u16 wrap), the `strncpy` name and the parent.
+- `find_by_name` / `find_by_name_prefix`: "*" is the wildcard; a leading '#' on the query and
+  on the stored name is ignored; prefix search returns a complete match at once, otherwise
+  the **last** region whose name starts with the prefix (upstream overwrites `partial`).
+- `find_by_id(0)` is the wildcard; `get_home_region` = `find_by_id(home_id)` (the wildcard
+  when `home_id == 0`); `get_default_region` is NULL when `default_id == 0`.
+- `remove_region`: false for id 0, for any parent with children, and when the id is absent;
+  otherwise the first matching entry is removed by shifting the later entries down.
+- `clear`: drops the regions, keeps `next_id`/home/default/wildcard, returns true.
+  `reset_from(src)`: drops the regions and takes `src.next_id` only.
+- `get_transport_keys_for`: '$' name → `store.load_keys_for(id, dest)`; '#' name →
+  `store.get_auto_key_for(id, name)`; other names → `store.get_auto_key_for(id, "#" + name)`;
+  the non-private branches write `dest[0]` and return 1.
+- `find_match`: a packet with `transport_codes[0] == 0` answers the wildcard when
+  `(wildcard.flags & mask) == 0`, else NULL; otherwise each region whose
+  `(flags & mask) == 0` is tried with up to 4 transport keys from `get_transport_keys_for`,
+  comparing `calc_transport_code(packet)` with `transport_codes[0]`.
+- `export_to` / `export_to_stream`: recursive `printChildRegions` text — for each node,
+  `indent` spaces (one space per level), `skip_hash(name)`, `"^"` when `id == home_id`,
+  `" F"` unless `REGION_DENY_FLOOD`, then `"\n"` (LF only); children (regions whose `parent`
+  is the node's id, in table order) follow one level deeper. The root line is the wildcard.
+- `export_names_to`: wildcard first when its flags pass the mask test, then every region
+  whose flags pass; names are comma-separated with the trailing comma dropped; a name is
+  appended only when `written + name_len + 2 < max_len`.
+- `load`: resets the table/next_id(1)/default_id/home_id(0); header fields read in order with
+  short reads failing and skipping the rest (upstream's `&&` chain); records read until a
+  clean EOF at a record boundary (true), a short header or record (false) or 32 records;
+  `next_id` is raised to `id + 1` (u16 wrap) for any record whose id is `>= next_id`.
+- `save`: 3 zero bytes, default_id, home_id, wildcard.flags, next_id, then each region id,
+  parent, raw 31-byte name, flags and 128 zero bytes.
+
+### Deviations
+
+- **Region references instead of pointers**: every `RegionEntry*` result is an `i64`
+  reference: `>= 0` index into `regions`, `REGION_REF_NONE` (-1) for NULL,
+  `REGION_REF_WILDCARD` (-2) for `&wildcard`. `get_count` is `regions.len()`.
+  `entry_of(ref)` returns a copy of the entry; `regions` and `wildcard` are public so a
+  caller mutates in place (`let e = r.regions[i]; e.flags = …; r.regions[i] = e`).
+  `set_home_region` / `set_default_region` take such a reference (NONE → id 0); a nonexistent
+  or out-of-range reference contributes id 0. `remove_region` takes a `RegionEntry` value.
+- **Store ownership**: upstream's `RegionMap(TransportKeyStore& store)` holds a pointer;
+  here `RegionMap.new(move store)` owns the store (and its cache). The map's `store` field is
+  public.
+- **Names stay bytes**: `[u8; 31]`, NUL-terminated by convention, compared bytewise.
+  Text results (`export_to`, `export_to_stream`, `export_names_to`, `name_text`) are Blood
+  `str` (UTF-8): name bytes that are not valid UTF-8 become U+FFFD through
+  `std.text.from_utf8_lossy`. ASCII names are byte-exact. A name field with no NUL in its 31
+  bytes is treated as 31 bytes (upstream `strlen` would read past the array).
+- **Buffer-taking exports return strings**: `exportNamesTo(dest, max_len, …)` returns the
+  text; `max_len` is the upstream buffer size and the strict `written + len + 2 < max_len`
+  fit test is kept. Upstream writes the wildcard "*," pair without checking `max_len`; here
+  it is written only when `max_len > 2` (the two bytes plus terminator fit). `max_len == 0`
+  returns "". `exportTo(dest, max_len)` reproduces the `BufStream` cap of `max_len - 1`
+  characters and returns that prefix of the same text (0 → ""). `exportTo(Stream&)` became
+  `export_to_stream`.
+- **Added bounds** (upstream reads/writes past fixed arrays): `put_region` refuses a new
+  region once 32 exist regardless of an explicit `id` (upstream only checks when `id == 0`);
+  `find_by_name_prefix` requires the name to be at least as long as the prefix (upstream's
+  `memcmp` reads past the terminator); `get_by_idx`/`entry_of` return a zeroed entry out of
+  range; `get_transport_keys_for` writes `dest[0]` only when `dest` is non-empty (the count
+  is still 1); `load`/`save` use the fixed maximum file buffer (10 + 32 × 164 = 5258 bytes)
+  and a longer file reads its first 32 records.
+- **`load` file access**: `FileStore` (slice 10) is whole-file; upstream streams the open
+  `File`. The field-by-field short-read semantics are reproduced from the buffer length.
+- `save` relies on `FileStore.write_file` replacing the file (upstream opens with "w", and
+  some targets remove the file first).
+- `RegionEntry.new()`, `name_len`, `set_name`, `name_is`, `name_text`, `is_wildcard` are
+  Blood conveniences around the C string (upstream has only `isWildcard` plus free
+  `strcmp`/`skip_hash` use). `set_name` zeroes the whole field before copying (upstream
+  `strncpy` writes the terminator only; a new entry here starts zeroed anyway).
+- `get_wildcard` / `get_root` both return a copy of the wildcard (upstream returns a
+  reference; `r.wildcard` is public for mutation).
+
+### Tests — `region_map:` (9)
+
+`is_name_char` boundaries + constants; `put_region` ids/flags/names, '#' lookups, re-parent,
+self-parent refusal, explicit id, "*" refusal, 32-entry cap; `find_by_name_prefix` preference
+(order-dependent complete match, last partial); `find_by_id`/home/default/wildcard refs;
+`remove_region` refusals + shifting, `clear`/`next_id`, `reset_from`; `find_match` wildcard
+mask behaviour, auto hashtag key code `0x1227` for SHA-256("#test") + TXT_MSG "abc", mask
+gating, `$` region with no key, store cache; `export_to` tree text `"* F\n alpha^\n  beta
+F\n"` + max_len caps + Stream overload bytes; `export_names_to` mask/invert/max_len/trailing
+comma; `/regions2` save byte layout (10-byte header + two 164-byte records) and load round
+trip, missing file, header-only clean EOF, truncated record.
+
+---
+
+## Tests (all 30 names)
+
+`tests/unit/helpers_extra_tests.blood`:
+
+- `client_acl:` permission constants, table size and is_admin role mask
+- `client_acl:` put_client appends with OUT_PATH_UNKNOWN and get_client_idx matches full, partial and empty keys
+- `client_acl:` a full table evicts the oldest non-admin entry and refuses when every entry is an admin or at 0xFFFFFFFF
+- `client_acl:` unsaved entries are evicted before saved ones and a shared login never evicts a saved entry
+- `client_acl:` apply_permissions deletes guest entries with a partial key and needs the full key for other roles
+- `client_acl:` save and load round-trip the 136-byte record layout and skip deleted or shared-login entries
+- `client_acl:` load stops at a short record and at MAX_CLIENTS; clear empties the table and truncates the file
+- `reply_echo_guard:` hash is FNV-1a 32-bit and never zero
+- `reply_echo_guard:` a noted plaintext matches and an empty guard matches nothing
+- `reply_echo_guard:` the 16-slot ring forgets the oldest reply first
+- `transport_key_store:` calc_transport_code is HMAC-SHA256(key, type || payload) first two bytes little-endian
+- `transport_key_store:` reserved transport codes 0000 and FFFF become 0001 and FFFE
+- `transport_key_store:` is_null is true only for an all-zero key
+- `transport_key_store:` get_auto_key_for is SHA-256 of the name, cached by id, and load_keys_for reads the cache
+- `transport_key_store:` the cache holds 16 entries and save/remove/clear invalidate it and return false
+- `stats_format_helper:` core stats JSON exact text
+- `stats_format_helper:` core stats formats the %u readings at the 16- and 32-bit edges
+- `stats_format_helper:` core stats accepts the real StaticPoolPacketManager through OutboundTotal
+- `stats_format_helper:` radio stats JSON exact text with int16 casts and %.2f
+- `stats_format_helper:` radio stats truncates the noise floor to int16 and rounds SNR ties to even
+- `stats_format_helper:` packet stats JSON exact text in argument order
+- `region_map:` is_name_char accepts letters, digits, '-', '$', '#' and every byte from 'A' up
+- `region_map:` put_region allocates ids, denies flood by default and finds names with or without '#'
+- `region_map:` find_by_name_prefix prefers a complete match, else the last prefix match
+- `region_map:` find_by_id, the home marker and the default region
+- `region_map:` remove_region refuses the wildcard and parents, then shifts; clear and reset_from
+- `region_map:` find_match answers the wildcard for zero transport codes and a region key otherwise
+- `region_map:` export_to renders the tree with the home marker and the F flag
+- `region_map:` export_names_to filters by mask, inverts, honours max_len and drops the trailing comma
+- `region_map:` save and load round-trip the /regions2 header and 164-byte records
+
+KAT sources: FNV-1a vectors computed from the FNV-1a definition; HMAC/SHA-256 vectors
+computed with hashlib (key 00..0F, payload type byte + payload, first two bytes LE; SHA-256
+of "#testregion" / "#test"); the reserved-code payloads were searched for a first-two-byte
+HMAC value of 0000 (payload `17 22 02 00`) and FFFF (payload `49 2B 00 00`) with key 00..0F
+and type 2.
+
+## Not expressible / deferred
+
+- C unions (ClientInfo::extra) → two members kept side by side (`ClientExtra`).
+- Returned pointers/references and NULL-able out-parameters → indices / region references /
+  returned values; callers write back through the public arrays (`clients`, `regions`,
+  `wildcard`).
+- Raw `char*` region names as Blood text: `str` is UTF-8, so text exports of non-UTF-8 name
+  bytes are lossy (U+FFFD). Byte comparisons and the stored format stay exact.
+- `printf("%.2f")` NaN/inf spelling differs from `std.text.push_f32_ties_even` (case only).
+- The hardware transport keystore behind `TransportKeyStore` (upstream `TODO`s) is absent by
+  design: `save_keys_for`/`remove_keys`/`clear` invalidate the cache and return false,
+  private (`$`) regions have no keys unless the auto-key cache happens to hold that id.
+- `MainBoard` (battery mV) and the concrete radio driver counters are not in the tree yet;
+  this slice declares the narrow `StatsBoard` / `RadioDriverStats` traits and wires
+  `OutboundTotal` for `StaticPoolPacketManager`. M5 should implement the traits on the real
+  board/driver (or fold `StatsBoard` into `MainBoard`).

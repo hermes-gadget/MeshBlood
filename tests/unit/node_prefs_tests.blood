@@ -1,0 +1,624 @@
+// Unit tests for slice 14: meshblood.core.NodePrefs and its nested prefs structs
+// (RadioPrefs, GpsPrefs, RepeatPrefs, CompanionPrefs, WifiPrefs, UiPrefs), translated from
+// upstream src/helpers/CommonRadioPrefs.h, src/helpers/CommonGpsPrefs.h and
+// src/helpers/CompanionNodePrefs.h.
+// Contract: docs/contract-drafts/slice14.md.
+// Expected behaviour: the upstream defaults, key names, key order, wire text and dirty
+// flag rules. Upstream test/test_companion_node_prefs holds one disabled (#if 0) case,
+// RxGainSettingsRoundTripIndependently; it is ported inside "node_prefs: radio accessors
+// write the parent fields and mark dirty". Every other case is written for this slice.
+// Authored against the contract; NOT compiled or run by the author (the controller
+// compiles and records the result).
+namespace meshblood.tests;
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+priv fn np_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+// True when the stream output is exactly the bytes of `expected`.
+priv fn np_out_is(out: [u8], expected: str) -> bool {
+    if out.len() != expected.len() { return false }
+    let i: u64 = 0u64
+    while i < out.len() {
+        if out[i] != expected.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+// True when `needle` occurs in `out` (upstream's std::string::find != npos checks).
+priv fn np_contains(out: [u8], needle: str) -> bool {
+    if needle.len() == 0u64 { return true }
+    if out.len() < needle.len() { return false }
+    let i: u64 = 0u64
+    while i + needle.len() <= out.len() {
+        let j: u64 = 0u64
+        let same: bool = true
+        while j < needle.len() {
+            if out[i + j] != needle.byte(j) {
+                same = false
+                break
+            }
+            j += 1u64
+        }
+        if same { return true }
+        i += 1u64
+    }
+    false
+}
+
+// True when a NUL-terminated member buffer holds exactly `text`: the bytes, then zeros
+// to the end of the buffer (def_str NUL-pads and terminates at len - 1).
+priv fn np_str_is(buf: [u8], text: str) -> bool {
+    if text.len() + 1u64 > buf.len() { return false }
+    let i: u64 = 0u64
+    while i < text.len() {
+        if buf[i] != text.byte(i) { return false }
+        i += 1u64
+    }
+    while i < buf.len() {
+        if buf[i] != 0u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+// A MemoryStream whose input holds `text`.
+priv fn np_reader(text: str) -> meshblood.core.MemoryStream {
+    let ms: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    let i: u64 = 0u64
+    while i < text.len() {
+        ms.input.push(text.byte(i))
+        i += 1u64
+    }
+    ms
+}
+
+// A MemoryStream whose input holds a byte slice (the output of an earlier save).
+priv fn np_reader_bytes(src: [u8]) -> meshblood.core.MemoryStream {
+    let ms: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    let i: u64 = 0u64
+    while i < src.len() {
+        ms.input.push(src[i])
+        i += 1u64
+    }
+    ms
+}
+
+// A default NodePrefs inside its ConfigSerializer (save_serial / load_serial work on the
+// wrapper; the prefs struct itself is the hook value in `s.hooks`).
+priv fn np_serializer() -> meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> {
+    let s: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = meshblood.core.ConfigSerializer.new(meshblood.core.NodePrefs.new())
+    s
+}
+
+// The full sample config used by the load and round-trip tests: every top-level key and
+// every nested key set to a non-default value (lat/lon, all three kinds of value).
+priv fn np_sample() -> str {
+    let t: str = "{name:\"MeshBlood node\",lat:51.5,lon:-0.12,radio:{freq:869.5,bw:125.0,sf:11,cr:5,cad:1,int_thr:7,rxgain:1,fem_rxgain:2,fem_txgain:1,tx:14,af:1.5,rxdelay:2.5,f_txdelay:0.5,d_txdelay:1.25,agc_int:4,hash_mode:1,multi_ack:2},"
+    std.text.push(mut t, "gps:{en:1,int:30,period:60,adv_loc:1,ffix:120,fence:500,guard:0},repeat:{disable:0},")
+    std.text.push(mut t, "comp:{auto_max:3,defs_nm:\"scope\",defs_key:\"000102030405060708090A0B0C0D0E0F\",pin:123456,ble_name:\"MeshBlood\",buzz_q:1,vibe_q:0,auto_add:5,man_add:1,tel_base:1,tel_loc:2,tel_env:0,tz_offset:1.5,adc_mult:2.75},")
+    std.text.push(mut t, "custom:{foo:\"bar\"},wifi:{ssid:\"test ssid\",pwd:\"secret\",enabled:1},")
+    std.text.push(mut t, "ui:{show_clock:1,auto_off:30,bl_dly:10,bl_keys:0,bl_msgs:1,max_partial:4,off_blank:1,off_keep_msgs:0,nd_name:0,gps_act:1}}")
+    t
+}
+
+// ── defaults ────────────────────────────────────────────────────────────────
+
+test "node_prefs: default values match upstream initialisers" {
+    let p: meshblood.core.NodePrefs = meshblood.core.NodePrefs.new()
+
+    // NodePrefs's own fields (upstream constructor: node_name[0] = 0, lat/lon 0)
+    assert p.node_name[0u64] == 0u8
+    assert p.node_lat == 0.0f64 && p.node_lon == 0.0f64
+    assert p.client_repeat == 0u8
+    assert !p.dirty
+
+    // RadioPrefs: every field defaults to 0
+    assert p.radio.freq == 0.0f32 && p.radio.bw == 0.0f32
+    assert p.radio.sf == 0u8 && p.radio.cr == 0u8
+    assert p.radio.cad_enabled == 0u8
+    assert p.radio.interference_threshold == 0u8
+    assert p.radio.rx_boosted_gain == 0u8
+    assert p.radio.radio_fem_rxgain == 0u8 && p.radio.radio_fem_txgain == 0u8
+    assert p.radio.tx_power_dbm == 0i8
+    assert p.radio.airtime_factor == 0.0f32
+    assert p.radio.rx_delay_base == 0.0f32
+    assert p.radio.tx_delay_factor == 0.0f32
+    assert p.radio.direct_tx_delay_factor == 0.0f32
+    assert p.radio.agc_reset_interval == 0u8
+    assert p.radio.path_hash_mode == 0u8 && p.radio.multi_acks == 0u8
+    assert !p.radio.dirty
+
+    // GpsPrefs: first-fix timeout and fence are -1 ("build default"), guard is on (1)
+    assert p.gps.gps_enabled == 0u8
+    assert p.gps.gps_interval == 0u32 && p.gps.gps_period == 0u32
+    assert p.gps.advert_loc_policy == 0u8
+    assert p.gps.gps_first_fix == -1i32
+    assert p.gps.gps_fence == -1i32
+    assert p.gps.gps_guard == 1u8
+    assert !p.gps.dirty
+
+    // RepeatPrefs: forwarding disabled by default
+    assert p.repeat.disable_fwd == 1u8
+    assert !p.repeat.dirty
+
+    // CompanionPrefs
+    assert p.companion.autoadd_max_hops == 0u8
+    assert p.companion.default_scope_name[0u64] == 0u8
+    assert p.companion.default_scope_name[30u64] == 0u8
+    assert p.companion.default_scope_key[0u64] == 0u8
+    assert p.companion.default_scope_key[15u64] == 0u8
+    assert p.companion.ble_pin == 0u32
+    assert p.companion.ble_name[0u64] == 0u8 && p.companion.ble_name[31u64] == 0u8
+    assert p.companion.buzzer_quiet == 0u8 && p.companion.vibe_quiet == 0u8
+    assert p.companion.autoadd_config == 0u8
+    assert p.companion.manual_add_contacts == 0u8
+    assert p.companion.telemetry_mode_base == 0u8
+    assert p.companion.telemetry_mode_loc == 0u8
+    assert p.companion.telemetry_mode_env == 0u8
+    assert p.companion.tz_offset == 0.0f32
+    assert p.companion.adc_multiplier == 0.0f32
+    assert !p.companion.dirty
+
+    // custom: DynamicConfigSerializer starts with an empty config text and clean
+    assert p.custom.config == ""
+    assert !p.custom.dirty
+
+    // WifiPrefs: wifi_enabled defaults to 1
+    assert p.wifi.wifi_ssid[0u64] == 0u8 && p.wifi.wifi_pwd[0u64] == 0u8
+    assert p.wifi.wifi_enabled == 1u8
+    assert !p.wifi.dirty
+
+    // UiPrefs (#ifndef / no-flag defaults: UI_SHOW_CLOCK 0, AUTO_OFF_MILLIS 15000 ->
+    // 15 s, bl_dly 5, bl_keys 1, bl_msgs 0, EINK_MAX_PARTIAL_REFRESH 0, off_blank 0,
+    // off_keep_msgs 1, nd_name 1, gps_act 0)
+    assert p.ui.ui_show_clock == 0u8
+    assert p.ui.ui_auto_off_delay == 15u32
+    assert p.ui.ui_backlight_delay == 5i32
+    assert p.ui.ui_backlight_on_keys == 1u8
+    assert p.ui.ui_backlight_on_msgs == 0u8
+    assert p.ui.ui_auto_off_blank == 0u8
+    assert p.ui.ui_auto_off_keep_msgs == 1u8
+    assert p.ui.ui_max_partial == 0u8
+    assert p.ui.ui_nd_name == 1u8
+    assert p.ui.ui_gps_action == 0u8
+    assert !p.ui.dirty
+}
+
+// ── save_serial ─────────────────────────────────────────────────────────────
+
+test "node_prefs: save_serial on a default NodePrefs writes the expected text" {
+    let s: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+    let out: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+
+    let ok: bool = meshblood.core.ConfigSerializer.save_serial(mut s, mut out)
+    assert ok
+
+    // Upstream key order: name, lat, lon, radio, gps, repeat, comp, custom, wifi, ui;
+    // inside ui max_partial sits between bl_msgs and off_blank. Floats of 0 print "0".
+    let expect: str = "{name:\"\",lat:0,lon:0,radio:{freq:0,bw:0,sf:0,cr:0,cad:0,int_thr:0,rxgain:0,fem_rxgain:0,fem_txgain:0,tx:0,af:0,rxdelay:0,f_txdelay:0,d_txdelay:0,agc_int:0,hash_mode:0,multi_ack:0},"
+    std.text.push(mut expect, "gps:{en:0,int:0,period:0,adv_loc:0,ffix:-1,fence:-1,guard:1},")
+    std.text.push(mut expect, "repeat:{disable:1},comp:{auto_max:0,defs_nm:\"\",defs_key:\"00000000000000000000000000000000\",pin:0,ble_name:\"\",buzz_q:0,vibe_q:0,auto_add:0,man_add:0,tel_base:0,tel_loc:0,tel_env:0,tz_offset:0,adc_mult:0},")
+    std.text.push(mut expect, "custom:{},wifi:{ssid:\"\",pwd:\"\",enabled:1},")
+    std.text.push(mut expect, "ui:{show_clock:0,auto_off:15,bl_dly:5,bl_keys:1,bl_msgs:0,max_partial:0,off_blank:0,off_keep_msgs:1,nd_name:1,gps_act:0}}")
+    assert np_out_is(out.output.view_of(), expect)
+}
+
+// ── load_serial ─────────────────────────────────────────────────────────────
+
+test "node_prefs: load_serial of a full config sets every field" {
+    let r: meshblood.core.MemoryStream = np_reader(np_sample())
+    let s: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+
+    let ok: bool = meshblood.core.ConfigSerializer.load_serial(mut s, mut r)
+    assert ok
+
+    assert np_str_is(s.hooks.node_name, "MeshBlood node")
+    assert s.hooks.node_lat == 51.5f64
+    assert s.hooks.node_lon == -0.12f64
+
+    assert s.hooks.radio.freq == 869.5f32
+    assert s.hooks.radio.bw == 125.0f32
+    assert s.hooks.radio.sf == 11u8
+    assert s.hooks.radio.cr == 5u8
+    assert s.hooks.radio.cad_enabled == 1u8
+    assert s.hooks.radio.interference_threshold == 7u8
+    assert s.hooks.radio.rx_boosted_gain == 1u8
+    assert s.hooks.radio.radio_fem_rxgain == 2u8
+    assert s.hooks.radio.radio_fem_txgain == 1u8
+    assert s.hooks.radio.tx_power_dbm == 14i8
+    assert s.hooks.radio.airtime_factor == 1.5f32
+    assert s.hooks.radio.rx_delay_base == 2.5f32
+    assert s.hooks.radio.tx_delay_factor == 0.5f32
+    assert s.hooks.radio.direct_tx_delay_factor == 1.25f32
+    assert s.hooks.radio.agc_reset_interval == 4u8
+    assert s.hooks.radio.path_hash_mode == 1u8
+    assert s.hooks.radio.multi_acks == 2u8
+
+    assert s.hooks.gps.gps_enabled == 1u8
+    assert s.hooks.gps.gps_interval == 30u32
+    assert s.hooks.gps.gps_period == 60u32
+    assert s.hooks.gps.advert_loc_policy == 1u8
+    assert s.hooks.gps.gps_first_fix == 120i32
+    assert s.hooks.gps.gps_fence == 500i32
+    assert s.hooks.gps.gps_guard == 0u8
+
+    assert s.hooks.repeat.disable_fwd == 0u8
+
+    assert s.hooks.companion.autoadd_max_hops == 3u8
+    assert np_str_is(s.hooks.companion.default_scope_name, "scope")
+    assert s.hooks.companion.default_scope_key[0u64] == 0u8
+    assert s.hooks.companion.default_scope_key[1u64] == 1u8
+    assert s.hooks.companion.default_scope_key[15u64] == 15u8
+    assert s.hooks.companion.ble_pin == 123456u32
+    assert np_str_is(s.hooks.companion.ble_name, "MeshBlood")
+    assert s.hooks.companion.buzzer_quiet == 1u8
+    assert s.hooks.companion.vibe_quiet == 0u8
+    assert s.hooks.companion.autoadd_config == 5u8
+    assert s.hooks.companion.manual_add_contacts == 1u8
+    assert s.hooks.companion.telemetry_mode_base == 1u8
+    assert s.hooks.companion.telemetry_mode_loc == 2u8
+    assert s.hooks.companion.telemetry_mode_env == 0u8
+    assert s.hooks.companion.tz_offset == 1.5f32
+    assert s.hooks.companion.adc_multiplier == 2.75f32
+
+    assert s.hooks.custom.config == "foo:bar"
+
+    assert np_str_is(s.hooks.wifi.wifi_ssid, "test ssid")
+    assert np_str_is(s.hooks.wifi.wifi_pwd, "secret")
+    assert s.hooks.wifi.wifi_enabled == 1u8
+
+    assert s.hooks.ui.ui_show_clock == 1u8
+    assert s.hooks.ui.ui_auto_off_delay == 30u32
+    assert s.hooks.ui.ui_backlight_delay == 10i32
+    assert s.hooks.ui.ui_backlight_on_keys == 0u8
+    assert s.hooks.ui.ui_backlight_on_msgs == 1u8
+    assert s.hooks.ui.ui_max_partial == 4u8
+    assert s.hooks.ui.ui_auto_off_blank == 1u8
+    assert s.hooks.ui.ui_auto_off_keep_msgs == 0u8
+    assert s.hooks.ui.ui_nd_name == 0u8
+    assert s.hooks.ui.ui_gps_action == 1u8
+
+    // loading never marks the prefs dirty
+    assert !meshblood.core.ConfigSerializer.is_dirty(s)
+}
+
+test "node_prefs: save -> load -> save is byte-identical" {
+    let r1: meshblood.core.MemoryStream = np_reader(np_sample())
+    let s1: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+    assert meshblood.core.ConfigSerializer.load_serial(mut s1, mut r1)
+
+    let o1: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    assert meshblood.core.ConfigSerializer.save_serial(mut s1, mut o1)
+
+    // the saved text formats the values upstream's way: f32 with 4 decimals, f64 with 6
+    assert np_contains(o1.output.view_of(), "lat:51.500000")
+    assert np_contains(o1.output.view_of(), "lon:-0.120000")
+    assert np_contains(o1.output.view_of(), "freq:869.5000")
+    assert np_contains(o1.output.view_of(), "bw:125.0000")
+    assert np_contains(o1.output.view_of(), "adc_mult:2.7500")
+    assert np_contains(o1.output.view_of(), "defs_key:\"000102030405060708090A0B0C0D0E0F\"")
+
+    let r2: meshblood.core.MemoryStream = np_reader_bytes(o1.output.view_of())
+    let s2: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+    assert meshblood.core.ConfigSerializer.load_serial(mut s2, mut r2)
+
+    let o2: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    assert meshblood.core.ConfigSerializer.save_serial(mut s2, mut o2)
+    assert np_bytes_eq(o1.output.view_of(), o2.output.view_of())
+
+    // the second load restored the same values
+    assert s2.hooks.radio.freq == 869.5f32
+    assert s2.hooks.gps.gps_fence == 500i32
+    assert s2.hooks.companion.ble_pin == 123456u32
+    assert s2.hooks.ui.ui_gps_action == 1u8
+    assert s2.hooks.custom.config == "foo:bar"
+}
+
+test "node_prefs: load_serial ignores unknown keys at both depths" {
+    let r: meshblood.core.MemoryStream = np_reader("{name:\"x\",bogus:1,radio:{freq:1,bogus2:9,sf:7},gps:{en:1,warp:2}}")
+    let s: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+
+    assert meshblood.core.ConfigSerializer.load_serial(mut s, mut r)
+
+    assert np_str_is(s.hooks.node_name, "x")
+    assert s.hooks.radio.freq == 1.0f32
+    assert s.hooks.radio.sf == 7u8
+    // the unknown keys change nothing: the untouched fields keep their defaults
+    assert s.hooks.radio.bw == 0.0f32
+    assert s.hooks.radio.cr == 0u8
+    assert s.hooks.gps.gps_enabled == 1u8
+    assert s.hooks.gps.gps_period == 0u32
+    assert s.hooks.gps.gps_guard == 1u8
+    assert s.hooks.ui.ui_auto_off_delay == 15u32
+    assert s.hooks.repeat.disable_fwd == 1u8
+}
+
+test "node_prefs: load_serial restores only the nested objects present" {
+    let r: meshblood.core.MemoryStream = np_reader("{radio:{freq:915.0,bw:250.0,sf:9,cr:7,tx:20},gps:{en:1,period:300},ui:{auto_off:20},wifi:{enabled:0}}")
+    let s: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+
+    assert meshblood.core.ConfigSerializer.load_serial(mut s, mut r)
+
+    assert s.hooks.radio.freq == 915.0f32
+    assert s.hooks.radio.bw == 250.0f32
+    assert s.hooks.radio.sf == 9u8
+    assert s.hooks.radio.cr == 7u8
+    assert s.hooks.radio.tx_power_dbm == 20i8
+    assert s.hooks.radio.multi_acks == 0u8
+    assert s.hooks.radio.airtime_factor == 0.0f32
+
+    assert s.hooks.gps.gps_enabled == 1u8
+    assert s.hooks.gps.gps_period == 300u32
+    assert s.hooks.gps.gps_first_fix == -1i32
+    assert s.hooks.gps.gps_guard == 1u8
+
+    assert s.hooks.ui.ui_auto_off_delay == 20u32
+    assert s.hooks.ui.ui_backlight_delay == 5i32
+    assert s.hooks.ui.ui_nd_name == 1u8
+
+    assert s.hooks.wifi.wifi_enabled == 0u8
+    assert s.hooks.wifi.wifi_ssid[0u64] == 0u8
+
+    // untouched members keep their defaults (a load merges into the current values)
+    assert s.hooks.node_name[0u64] == 0u8
+    assert s.hooks.node_lat == 0.0f64
+    assert s.hooks.repeat.disable_fwd == 1u8
+    assert s.hooks.companion.ble_pin == 0u32
+    assert s.hooks.custom.config == ""
+    assert !meshblood.core.ConfigSerializer.is_dirty(s)
+}
+
+test "node_prefs: load_serial rejects truncated and unterminated input" {
+    // radio object never closed
+    let a: meshblood.core.MemoryStream = np_reader("{name:\"x\",radio:{freq:869.5")
+    let sa: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+    assert !meshblood.core.ConfigSerializer.load_serial(mut sa, mut a)
+
+    // radio closed, root never closed
+    let b: meshblood.core.MemoryStream = np_reader("{name:\"x\",radio:{freq:869.5}")
+    let sb: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+    assert !meshblood.core.ConfigSerializer.load_serial(mut sb, mut b)
+
+    // quoted string never closed: the '}' is a string byte and the text ends inside it
+    let c: meshblood.core.MemoryStream = np_reader("{name:\"unterminated}")
+    let sc: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+    assert !meshblood.core.ConfigSerializer.load_serial(mut sc, mut c)
+}
+
+test "node_prefs: load_serial rejects a malformed token" {
+    // '!' is not a value character and cannot end a bare value
+    let a: meshblood.core.MemoryStream = np_reader("{name:\"x\",lat:5!}")
+    let sa: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+    assert !meshblood.core.ConfigSerializer.load_serial(mut sa, mut a)
+
+    // '!' where a key or a closing brace is required
+    let b: meshblood.core.MemoryStream = np_reader("{name:\"x\",!}")
+    let sb: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+    assert !meshblood.core.ConfigSerializer.load_serial(mut sb, mut b)
+}
+
+// ── dirty flag ──────────────────────────────────────────────────────────────
+
+test "node_prefs: dirty flag ORs radio, gps and custom only" {
+    let s: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+    assert !meshblood.core.ConfigSerializer.is_dirty(s)
+
+    // repeat's own flag is not part of upstream's NodePrefs::isDirty override
+    s.hooks.repeat.dirty = true
+    assert !meshblood.core.ConfigSerializer.is_dirty(s)
+
+    // radio's flag is
+    s.hooks.radio.dirty = true
+    assert meshblood.core.ConfigSerializer.is_dirty(s)
+
+    // clearDirty clears the base, radio, gps and custom flags, not repeat's
+    s.hooks.dirty = true
+    meshblood.core.ConfigSerializer.clear_dirty(mut s)
+    assert !s.hooks.dirty && !s.hooks.radio.dirty && !s.hooks.gps.dirty && !s.hooks.custom.dirty
+    assert !meshblood.core.ConfigSerializer.is_dirty(s)
+    assert s.hooks.repeat.dirty
+
+    // gps alone keeps the prefs dirty
+    s.hooks.gps.dirty = true
+    assert meshblood.core.ConfigSerializer.is_dirty(s)
+    s.hooks.gps.dirty = false
+    assert !meshblood.core.ConfigSerializer.is_dirty(s)
+
+    // custom alone keeps the prefs dirty
+    s.hooks.custom.dirty = true
+    assert meshblood.core.ConfigSerializer.is_dirty(s)
+    meshblood.core.ConfigSerializer.clear_dirty(mut s)
+    assert !meshblood.core.ConfigSerializer.is_dirty(s)
+
+    // markDirty sets the NodePrefs base flag (upstream's protected markDirty)
+    meshblood.core.ConfigSerializer.mark_dirty(mut s)
+    assert s.hooks.dirty
+    assert meshblood.core.ConfigSerializer.is_dirty(s)
+}
+
+// ── accessors ───────────────────────────────────────────────────────────────
+
+test "node_prefs: radio accessors write the parent fields and mark dirty" {
+    let r: meshblood.core.RadioPrefs = meshblood.core.RadioPrefs.new()
+    assert !r.dirty
+
+    r.set_freq(869.5f32)
+    r.set_bandwidth(125.0f32)
+    r.set_spread_factor(11u8)
+    r.set_coding_rate(5u8)
+    r.set_airtime_factor(1.5f32)
+    r.set_cad_enabled(true)
+    r.set_int_thresh(7u8)
+    r.set_rx_gain(1u8)
+    r.set_tx_power(-5i8)
+    r.set_rx_delay(2.5f32)
+    r.set_agc_reset_int(1000u16)
+    r.set_hash_mode(2u8)
+    r.set_multi_acks(3u8)
+    r.set_flood_tx_delay(0.5f32)
+    r.set_direct_tx_delay(1.25f32)
+    r.set_fem_rx_gain(2u8)
+    r.set_fem_tx_gain(1u8)
+
+    assert r.get_freq() == 869.5f32 && r.freq == 869.5f32
+    assert r.get_bandwidth() == 125.0f32 && r.bw == 125.0f32
+    assert r.get_spread_factor() == 11u8 && r.sf == 11u8
+    assert r.get_coding_rate() == 5u8 && r.cr == 5u8
+    assert r.get_airtime_factor() == 1.5f32 && r.airtime_factor == 1.5f32
+    assert r.is_cad_enabled() && r.cad_enabled == 1u8
+    assert r.get_int_thresh() == 7u8 && r.interference_threshold == 7u8
+    assert r.get_rx_gain() == 1u8 && r.rx_boosted_gain == 1u8
+    assert r.get_tx_power() == -5i8 && r.tx_power_dbm == -5i8
+    assert r.get_rx_delay() == 2.5f32 && r.rx_delay_base == 2.5f32
+    // set 1000 s -> stored as 1000 / 4 = 250, read back as 250 * 4 = 1000
+    assert r.get_agc_reset_int() == 1000u16 && r.agc_reset_interval == 250u8
+    assert r.get_hash_mode() == 2u8 && r.path_hash_mode == 2u8
+    assert r.get_multi_acks() == 3u8 && r.multi_acks == 3u8
+    assert r.get_flood_tx_delay() == 0.5f32 && r.tx_delay_factor == 0.5f32
+    assert r.get_direct_tx_delay() == 1.25f32 && r.direct_tx_delay_factor == 1.25f32
+    assert r.get_fem_rx_gain() == 2u8 && r.radio_fem_rxgain == 2u8
+    assert r.get_fem_tx_gain() == 1u8 && r.radio_fem_txgain == 1u8
+    assert r.dirty
+
+    // Ported from upstream test_companion_node_prefs (RxGainSettingsRoundTripIndependently,
+    // inside its `#if 0`): rx_boosted_gain, radio_fem_rxgain and radio_fem_txgain are
+    // independent settings and round trip under rxgain / fem_rxgain / fem_txgain.
+    let s: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+    s.hooks.radio.rx_boosted_gain = 0u8
+    s.hooks.radio.radio_fem_rxgain = 1u8
+    s.hooks.radio.radio_fem_txgain = 0u8
+    let o: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    assert meshblood.core.ConfigSerializer.save_serial(mut s, mut o)
+    assert np_contains(o.output.view_of(), "rxgain:0")
+    assert np_contains(o.output.view_of(), "fem_rxgain:1")
+    assert np_contains(o.output.view_of(), "fem_txgain:0")
+
+    let r2: meshblood.core.MemoryStream = np_reader("{radio:{rxgain:1,fem_rxgain:0,fem_txgain:1}}")
+    let s2: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+    s2.hooks.radio.rx_boosted_gain = 0u8
+    s2.hooks.radio.radio_fem_rxgain = 1u8
+    s2.hooks.radio.radio_fem_txgain = 0u8
+    assert meshblood.core.ConfigSerializer.load_serial(mut s2, mut r2)
+    assert s2.hooks.radio.rx_boosted_gain == 1u8
+    assert s2.hooks.radio.radio_fem_rxgain == 0u8
+    assert s2.hooks.radio.radio_fem_txgain == 1u8
+}
+
+test "node_prefs: gps accessors report unset values as none" {
+    let g: meshblood.core.GpsPrefs = meshblood.core.GpsPrefs.new()
+
+    // defaults: disabled, no first-fix timeout (-1), no fence (-1), guard on (1)
+    assert !g.is_gps_enabled()
+    assert g.get_first_fix_timeout().is_none()
+    assert g.get_guard_fence().is_none()
+    assert (g.get_guard_enabled() ?? false) == true
+    // CommonGpsPrefs::getGuardReference's default body: not set
+    assert g.get_guard_reference().is_none()
+    assert !g.dirty
+
+    g.set_gps_enabled(true)
+    assert g.gps_enabled == 1u8
+    assert g.is_gps_enabled()
+    assert g.dirty
+
+    g.set_gps_period(300u32)
+    assert g.gps_period == 300u32
+    assert g.get_gps_period() == 300u32
+
+    g.set_first_fix_timeout(120u32)
+    assert g.gps_first_fix == 120i32
+    assert (g.get_first_fix_timeout() ?? 0u32) == 120u32
+
+    g.set_guard_fence(250u32)
+    assert g.gps_fence == 250i32
+    assert (g.get_guard_fence() ?? 0u32) == 250u32
+
+    g.set_guard_enabled(false)
+    assert g.gps_guard == 0u8
+    assert (g.get_guard_enabled() ?? true) == false
+
+    // back to the "build default" value (-1): both answer None again
+    g.gps_first_fix = -1i32
+    assert g.get_first_fix_timeout().is_none()
+    g.gps_fence = -1i32
+    assert g.get_guard_fence().is_none()
+}
+
+test "node_prefs: repeat enable toggles disable_fwd" {
+    let p: meshblood.core.NodePrefs = meshblood.core.NodePrefs.new()
+    // disable_fwd defaults to 1, so repeating is off
+    assert p.repeat.disable_fwd == 1u8
+    assert !p.is_repeat_en()
+
+    p.set_repeat_en(true)
+    assert p.repeat.disable_fwd == 0u8
+    assert p.is_repeat_en()
+
+    p.set_repeat_en(false)
+    assert p.repeat.disable_fwd == 1u8
+    assert !p.is_repeat_en()
+
+    // upstream setRepeatEn only assigns: no dirty flag is set
+    assert !p.dirty && !p.repeat.dirty
+}
+
+// ── nested dynamic store, string limits ─────────────────────────────────────
+
+test "node_prefs: custom dynamic prefs round trip inside the custom object" {
+    let r: meshblood.core.MemoryStream = np_reader("{custom:{alpha:\"1\",beta:\"two\"}}")
+    let s: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+
+    assert meshblood.core.ConfigSerializer.load_serial(mut s, mut r)
+    // DynamicConfigSerializer stores the parts in its `key:value|key:value` text
+    assert s.hooks.custom.config == "alpha:1|beta:two"
+    // the load goes through setByKeyPrv, so the custom store is not marked dirty
+    assert !s.hooks.custom.dirty
+    assert !meshblood.core.ConfigSerializer.is_dirty(s)
+
+    let o: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    assert meshblood.core.ConfigSerializer.save_serial(mut s, mut o)
+    assert np_contains(o.output.view_of(), "custom:{alpha:\"1\",beta:\"two\"}")
+}
+
+test "node_prefs: strings truncate at the upstream buffer sizes" {
+    // 70 digits: longer than every member buffer
+    let long: str = "0123456789012345678901234567890123456789012345678901234567890123456789"
+    let text: str = "{name:\"0123456789012345678901234567890123456789012345678901234567890123456789\",comp:{defs_nm:\"0123456789012345678901234567890123456789012345678901234567890123456789\",ble_name:\"0123456789012345678901234567890123456789012345678901234567890123456789\"},wifi:{ssid:\"0123456789012345678901234567890123456789012345678901234567890123456789\",pwd:\"0123456789012345678901234567890123456789012345678901234567890123456789\"}}"
+    let r: meshblood.core.MemoryStream = np_reader(text)
+    let s: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+
+    assert meshblood.core.ConfigSerializer.load_serial(mut s, mut r)
+
+    // name[32] and ble_name[32] keep 31 bytes; defs_nm[31] keeps 30; ssid[33] keeps 32;
+    // pwd[64] keeps 63 (def_str copies len - 1 bytes and terminates)
+    assert np_str_is(s.hooks.node_name, long[0u64..31u64])
+    assert np_str_is(s.hooks.companion.default_scope_name, long[0u64..30u64])
+    assert np_str_is(s.hooks.companion.ble_name, long[0u64..31u64])
+    assert np_str_is(s.hooks.wifi.wifi_ssid, long[0u64..32u64])
+    assert np_str_is(s.hooks.wifi.wifi_pwd, long[0u64..63u64])
+
+    // NodePrefs::getWifiSSID: the saved ssid when set, the build default ("") when empty
+    let p: meshblood.core.NodePrefs = meshblood.core.NodePrefs.new()
+    assert p.get_wifi_ssid() == ""
+
+    let w: meshblood.core.WifiPrefs = meshblood.core.WifiPrefs.new()
+    assert w.get_wifi_ssid() == ""
+    let t: str = "test"
+    let i: u64 = 0u64
+    while i < t.len() {
+        w.wifi_ssid[i] = t.byte(i)
+        i += 1u64
+    }
+    assert w.get_wifi_ssid() == "test"
+    assert meshblood.core.WifiPrefs.get_wifi_ssid(w) == "test"
+}

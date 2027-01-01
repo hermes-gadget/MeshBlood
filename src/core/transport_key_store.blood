@@ -1,0 +1,178 @@
+// MeshBlood translation of upstream MeshCore src/helpers/TransportKeyStore.h + .cpp.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/contract-drafts/slice15.md ("TransportKeyStore").
+//
+// TransportKey is a 16-byte shared key for one region and calcTransportCode() is the
+// 16-bit transport code a packet carries: HMAC-SHA256(key, payload_type || payload),
+// first two bytes (little-endian), reserving 0000 and FFFF. TransportKeyStore resolves a
+// region id to its keys: auto ("hashtag") keys are SHA-256 of the region name, cached in
+// a 16-entry list; the hardware keystore of the upstream (`TODO` bodies) does not exist,
+// so the private-key operations report failure exactly as the upstream stubs do.
+//
+// Differences from upstream (also in the contract):
+//  * The 16-entry cache is two Vec columns (ids, keys) instead of fixed C arrays + an int
+//    count; cache_ids.len() is upstream's num_cache.
+//  * getAutoKeyFor(..., TransportKey& dest) returns the TransportKey (Blood has no
+//    non-const reference out-parameter); its `const char* name` is raw bytes here
+//    (`name: [u8]`), because a Blood str is UTF-8 and the hashed bytes are whatever the
+//    caller's name bytes are (upstream hashes strlen(name) raw bytes).
+//  * loadKeysFor's `TransportKey keys[], int max_num` becomes one slice; the slice length
+//    is max_num.
+//  * The dead fill loop after the "TODO: retrieve from difficult-to-copy keystore" in
+//    loadKeysFor (it runs `for (i = 0; i < n; i++)` with n == 0, since n > 0 already
+//    returned) is not written out.
+namespace meshblood.core;
+
+// Upstream `#define MAX_TKS_ENTRIES 16`: capacity of the auto-key cache.
+pub const MAX_TKS_ENTRIES: u64 = 16
+
+// Upstream `struct TransportKey { uint8_t key[16]; ... }`: one 16-byte region transport key.
+@derive(Copy)
+pub struct TransportKey {
+    pub key: [u8; 16],
+}
+
+// Zeroed key (upstream leaves an automatic TransportKey uninitialised; the contract
+// fixes zero here so `is_null()` is true for a fresh value).
+pub fn TransportKey.new() -> TransportKey {
+    TransportKey { key: [0u8; 16] }
+}
+
+// Upstream TransportKey::isNull() const: true when all 16 bytes are zero.
+pub fn TransportKey.is_null(k: TransportKey) -> bool {
+    let i: u64 = 0u64
+    while i < 16u64 {
+        if k.key[i] != 0u8 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+// Upstream TransportKey::calcTransportCode(const mesh::Packet* packet) const:
+//   SHA256 sha; sha.resetHMAC(key, 16);
+//   sha.update(&type, 1); sha.update(packet->payload, packet->payload_len);
+//   sha.finalizeHMAC(key, 16, &code, 2);
+// i.e. HMAC-SHA256(key, payload_type || payload) truncated to its first two bytes, read
+// as a little-endian uint16_t (the memcpy into the uint16_t of the LE target).
+// Code 0000 is turned into 0001 and FFFF into FFFE (the two reserved codes).
+//
+// Bound added: payload_len is clamped to the 184-byte payload array (upstream reads past
+// it if a caller left payload_len > MAX_PACKET_PAYLOAD).
+pub fn TransportKey.calc_transport_code(k: TransportKey, packet: Packet) -> u16 {
+    let msg: std.bytes.Bytes = std.bytes.Bytes.new()
+    msg.push_byte(packet.payload_type())
+    let n: u64 = if packet.payload_len > 184u16 { 184u64 } else { packet.payload_len.to_u64() }
+    let i: u64 = 0u64
+    while i < n {
+        msg.push_byte(packet.payload[i])
+        i += 1u64
+    }
+
+    let m: std.crypto.HmacSha256 = std.crypto.HmacSha256.new(k.key[0u64..16u64])
+    m.update(msg.view_of())
+    let tag: [u8; 32] = m.finish()
+    let code: u16 = tag[0u64].to_u16() | (tag[1u64].to_u16() << 8u16)
+    if code == 0u16 {
+        return 1u16
+    }
+    if code == 0xFFFFu16 {
+        return 0xFFFEu16
+    }
+    code
+}
+
+// Upstream class TransportKeyStore: the auto-key cache plus the (absent) hardware store.
+pub struct TransportKeyStore {
+    pub cache_ids: Vec<u16>,
+    pub cache_keys: Vec<TransportKey>,
+}
+
+// Upstream TransportKeyStore(): num_cache = 0.
+pub fn TransportKeyStore.new() -> TransportKeyStore {
+    TransportKeyStore {
+        cache_ids: [],
+        cache_keys: [],
+    }
+}
+
+// Upstream TransportKeyStore::putCache(uint16_t id, const TransportKey& key): append
+// while there is room; when the 16 slots are full the entry is dropped (upstream's
+// `// TODO: evict oldest cache entry` leaves the table unchanged).
+priv fn tks_put_cache(mut s: TransportKeyStore, id: u16, key: TransportKey) {
+    if s.cache_ids.len() < MAX_TKS_ENTRIES {
+        s.cache_ids.push(id)
+        s.cache_keys.push(key)
+    }
+}
+
+// Upstream void TransportKeyStore::getAutoKeyFor(uint16_t id, const char* name,
+// TransportKey& dest): the cached key for `id` when present, otherwise the first 16
+// bytes of SHA-256(name) (the publicly-known hashtag key), stored in the cache.
+pub fn TransportKeyStore.get_auto_key_for(mut s: TransportKeyStore, id: u16, name: [u8]) -> TransportKey {
+    let i: u64 = 0u64
+    while i < s.cache_ids.len() {
+        if s.cache_ids[i] == id {
+            return s.cache_keys[i]
+        }
+        i += 1u64
+    }
+
+    let sha: std.crypto.Sha256 = std.crypto.Sha256.new()
+    sha.update(name)
+    let digest: [u8; 32] = sha.finish()
+    let k: TransportKey = TransportKey.new()
+    let j: u64 = 0u64
+    while j < 16u64 {
+        k.key[j] = digest[j]
+        j += 1u64
+    }
+    tks_put_cache(mut s, id, k)
+    k
+}
+
+// Upstream int TransportKeyStore::loadKeysFor(uint16_t id, TransportKey keys[],
+// int max_num): every cached key for `id`, up to max_num (here keys.len()). The hardware
+// keystore lookup that follows the cache scan is a TODO returning nothing upstream, so a
+// cache miss answers 0.
+pub fn TransportKeyStore.load_keys_for(s: TransportKeyStore, id: u16, mut keys: [TransportKey]) -> i64 {
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.cache_ids.len() && n < keys.len() {
+        if s.cache_ids[i] == id {
+            keys[n] = s.cache_keys[i]
+            n += 1u64
+        }
+        i += 1u64
+    }
+    if n > 0u64 {
+        return n.to_i64()
+    }
+    // TODO: retrieve from difficult-to-copy keystore (absent; upstream also returns 0 here)
+    0i64
+}
+
+// Upstream bool TransportKeyStore::saveKeysFor(uint16_t id, const TransportKey keys[],
+// int num): invalidateCache(), then the hardware keystore update (TODO), then false.
+pub fn TransportKeyStore.save_keys_for(mut s: TransportKeyStore, id: u16, keys: [TransportKey]) -> bool {
+    s.cache_ids.truncate(0u64)
+    s.cache_keys.truncate(0u64)
+    false
+}
+
+// Upstream bool TransportKeyStore::removeKeys(uint16_t id): invalidateCache(), hardware
+// keystore removal (TODO), then false.
+pub fn TransportKeyStore.remove_keys(mut s: TransportKeyStore, id: u16) -> bool {
+    s.cache_ids.truncate(0u64)
+    s.cache_keys.truncate(0u64)
+    false
+}
+
+// Upstream bool TransportKeyStore::clear(): invalidateCache(), hardware keystore clear
+// (TODO), then false.
+pub fn TransportKeyStore.clear(mut s: TransportKeyStore) -> bool {
+    s.cache_ids.truncate(0u64)
+    s.cache_keys.truncate(0u64)
+    false
+}

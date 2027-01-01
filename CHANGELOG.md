@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.34 — 2027-01-01 (M3 slices 14+15: node prefs, ACL, region map, stats, echo guard, transport keys)
+
+- `src/core/node_prefs.blood`: `NodePrefs` + `RadioPrefs` (CommonRadioPrefs.h), `GpsPrefs`
+  (CommonGpsPrefs.h), `RepeatPrefs`, `CompanionPrefs`, `WifiPrefs`, `UiPrefs`, `DynamicConfigSerializer`
+  `custom`, `GuardReference`, `TELEM_MODE_*`/`ADVERT_LOC_*`/`NODE_PREFS_*` constants, accessors.
+- `src/core/client_acl.blood`: `ClientInfo`/`ClientACL` (load/save/save_filtered/clear/get_client_idx/
+  put_client/apply_permissions) with the 136-byte `/s_contacts` record layout.
+- `src/core/region_map.blood`: `RegionEntry`/`RegionMap` on the `TransportKeyStore` (put/find/by
+  name/by id/home/default/remove/clear/reset, text + buffer exports).
+- `src/core/stats_format_helper.blood` (`format_core_stats`/`format_radio_stats`/`format_packet_stats`,
+  `StatsBoard`/`OutboundTotal`/`RadioDriverStats`), `src/core/reply_echo_guard.blood`
+  (`ReplyEchoGuard`, FNV-1a hash), `src/core/transport_key_store.blood` (`TransportKey`,
+  `TransportKeyStore`, HMAC transport codes 0000/FFFF reservation).
+- Tests: `node_prefs_tests.blood` 14, `helpers_extra_tests.blood` 30; suite 329/329.
+  Ledger host verified: HELP-0013/0014 (ClientACL), HELP-0018 (CommonGpsPrefs.h), HELP-0020
+  (CommonRadioPrefs.h), HELP-0021 (CompanionNodePrefs.h), HELP-0041/0042 (RegionMap),
+  HELP-0043 (ReplyEchoGuard), HELP-0049 (StatsFormatHelper), HELP-0050/0051 (TransportKeyStore).
+  `CommonGpsPrefs.cpp`, `CommonRadioPrefs.cpp` and the `CompanionNodePrefs` .cpp slices remain
+  inventoried (CLI/key-value/apply paths).
+
 ## 0.0.33 — 2027-01-01 (M3 slice 13: ConfigSerializer + DynamicConfigSerializer)
 
 - `src/core/config_serializer.blood`: `ConfigSerializerHooks` (`structure(ConfigContext)`, dirty

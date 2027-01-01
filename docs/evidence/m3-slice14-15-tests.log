@@ -1,0 +1,16 @@
+# M3 slices 14+15 test record (controller run): NodePrefs prefs layer + helper modules (ClientACL, ReplyEchoGuard, StatsFormatHelper, TransportKeyStore, RegionMap)
+# date: 2027-01-01T21:35:04Z
+# compiler: /tmp/blood-cb, BLOOD_NO_VERDICT_CACHE=1
+# ---
+# tests/unit/node_prefs_tests.blood (14):
+ok listed=0 picked=14 executed=14 passed=14 failed=0 skipped=0 refused=0
+# tests/unit/helpers_extra_tests.blood (30):
+ok listed=0 picked=30 executed=30 passed=30 failed=0 skipped=0 refused=0
+# whole unit+golden suite:
+ok listed=0 picked=329 executed=329 passed=329 failed=0 skipped=0 refused=0
+# ---
+# check: ok on src/core/node_prefs.blood client_acl.blood reply_echo_guard.blood stats_format_helper.blood transport_key_store.blood region_map.blood
+# lint: 0 findings after removing @derive(Copy) from the 204-byte ClientInfo (large_copy_struct) and adding @derive(Copy) to StatsFormatHelper and the test helper mocks
+# controller fixes: region_map remove_region parameter renamed (keyword `region`); ClientInfo.new shared_secret literal [0u8; 32]; test literal "$$priv"; helpers_extra stats tests pass the clock through a mut binding (convention_mismatch)
+# KAT corrections from upstream: TransportKey.calc_transport_code GRP_TXT is 0x05 at this pin -> 0x626B (test had assumed 6); ClientACL.put_client sets out_path_len=OUT_PATH_UNKNOWN 0xFF in saved record (byte 175); eviction test checks the evicted slot 5 (upstream evicts the first unsaved, not slot 0)
+# upstream files NOT covered here (still inventoried): CommonGpsPrefs.cpp, CommonRadioPrefs.cpp (handleCommand/setByKey/getByKey/apply/applyGuardReference/onClockSetManually/SensorManager setters), CompanionNodePrefs .cpp slices

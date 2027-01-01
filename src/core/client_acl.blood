@@ -1,0 +1,432 @@
+// MeshBlood translation of upstream MeshCore src/helpers/ClientACL.h + .cpp.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/contract-drafts/slice15.md ("ClientACL").
+//
+// ClientACL is the companion / room-server contact table: up to MAX_CLIENTS (32) clients
+// keyed by public key, each with a permission role, an outbound path, a shared secret and
+// per-connection transient state. `load` reads /s_contacts and recomputes every shared
+// secret with `self_id`; `save` writes the persistent entries back; `putClient` allocates
+// or evicts a slot; `applyPermissions` changes a role (guest entries are deleted, never
+// persisted).
+//
+// Differences from upstream (also in the contract):
+//  * ClientInfo::extra is a C union of `room` and `sensor` state. Blood has no unions, so
+//    ClientExtra carries both members side by side and callers use `extra.room.*` or
+//    `extra.sensor.*` for the client kind in hand. The file record always stores
+//    `extra.room.sync_since`, as upstream reads and writes that union member.
+//  * Pointer returns become 0-based indices or -1 (NULL): get_client_idx, put_client.
+//    `clients` is public, so a caller writes through the index exactly as upstream wrote
+//    through the pointer. get_client_by_idx returns a copy (a snapshot; assign it back
+//    into `clients[idx]` to commit changes, the slice-12 contact pattern).
+//  * The ClientACL no longer keeps the FILESYSTEM pointer (`_fs`): load/save/clear take
+//    the FileStore seam (slice 10, storage.blood) explicitly. clear() therefore cannot
+//    return false for "no filesystem", and because FileStore has no remove() it truncates
+//    /s_contacts to zero bytes instead of deleting it (load of a missing and of an empty
+//    file both produce an empty table).
+//  * save()'s optional `bool (*filter)(ClientInfo*)` is split into `save` (no filter) and
+//    `save_filtered` (closure parameter).
+//  * load's file buffer is the maximum 32 * 136-byte record table; a file with more than
+//    32 records reads the first 32 (upstream stops at MAX_CLIENTS the same way).
+//  * OUT_PATH_UNKNOWN (ClientACL.h) is 0xFF and is already published by slice 11 in
+//    base_chat_mesh.blood; it is used here and not declared again.
+namespace meshblood.core;
+
+// ClientACL.h permission constants (PERM_ACL_ROLE_MASK / PERM_ACL_GUEST / READ_ONLY /
+// READ_WRITE / ADMIN).
+pub const PERM_ACL_ROLE_MASK: u8 = 3
+pub const PERM_ACL_GUEST: u8 = 0
+pub const PERM_ACL_READ_ONLY: u8 = 1
+pub const PERM_ACL_READ_WRITE: u8 = 2
+pub const PERM_ACL_ADMIN: u8 = 3
+
+// ClientACL.h MAX_CLIENTS (32 by default; the table size).
+pub const MAX_CLIENTS: u64 = 32
+
+// Upstream ClientInfo::extra.room — used by room-server clients.
+@derive(Copy)
+pub struct ClientRoomExtra {
+    pub sync_since: u32,          // sync messages SINCE this timestamp (by OUR clock)
+    pub pending_ack: u32,
+    pub push_post_timestamp: u32,
+    pub ack_timeout: u32,         // upstream `unsigned long` (32-bit on the target)
+    pub push_failures: u8,
+}
+
+// Upstream ClientInfo::extra.sensor — used by sensor subscribers.
+@derive(Copy)
+pub struct ClientSensorExtra {
+    pub expiry_timestamp: u32,    // epoch seconds
+    pub push_tag: u32,
+    pub scope_region_id: u16,     // scope to use when sending telemetry to this subscriber
+    pub min_deltas_len: u8,
+    pub min_deltas: [u8; 14],     // LPP encoded
+    pub prev_telem: [u8; 14],     // LPP encoded
+}
+
+// Upstream `union { room; sensor; } extra`. Blood has no unions: both members are kept
+// (each starts zeroed) and the caller uses the one matching the client kind.
+@derive(Copy)
+pub struct ClientExtra {
+    pub room: ClientRoomExtra,
+    pub sensor: ClientSensorExtra,
+}
+
+// Upstream struct ClientInfo (ClientACL.h). Field order follows the struct; `extra` is the
+// union above. `last_timestamp` is by the client's clock, `last_activity` by ours
+// (transient); `shared_login` marks a guest/read-only password login (never saved).
+pub struct ClientInfo {
+    pub id: Identity,
+    pub permissions: u8,
+    pub out_path_len: u8,
+    pub out_path: [u8; 64],          // MAX_PATH_SIZE
+    pub shared_secret: [u8; 32],     // PUB_KEY_SIZE
+    pub last_timestamp: u32,
+    pub last_req_timestamp: u32,
+    pub last_activity: u32,
+    pub shared_login: bool,
+    pub extra: ClientExtra,
+}
+
+// Upstream ClientInfo has no constructor (a local is memset to 0 before use in load and
+// putClient). new() is that zeroed value.
+pub fn ClientRoomExtra.new() -> ClientRoomExtra {
+    ClientRoomExtra {
+        sync_since: 0u32,
+        pending_ack: 0u32,
+        push_post_timestamp: 0u32,
+        ack_timeout: 0u32,
+        push_failures: 0u8,
+    }
+}
+
+pub fn ClientSensorExtra.new() -> ClientSensorExtra {
+    ClientSensorExtra {
+        expiry_timestamp: 0u32,
+        push_tag: 0u32,
+        scope_region_id: 0u16,
+        min_deltas_len: 0u8,
+        min_deltas: [0u8; 14],
+        prev_telem: [0u8; 14],
+    }
+}
+
+pub fn ClientExtra.new() -> ClientExtra {
+    ClientExtra {
+        room: ClientRoomExtra.new(),
+        sensor: ClientSensorExtra.new(),
+    }
+}
+
+pub fn ClientInfo.new() -> ClientInfo {
+    ClientInfo {
+        id: Identity.new(),
+        permissions: 0u8,
+        out_path_len: 0u8,
+        out_path: [0u8; 64],
+        shared_secret: [0u8; 32],
+        last_timestamp: 0u32,
+        last_req_timestamp: 0u32,
+        last_activity: 0u32,
+        shared_login: false,
+        extra: ClientExtra.new(),
+    }
+}
+
+// Upstream `bool isAdmin() const { return (permissions & PERM_ACL_ROLE_MASK) == PERM_ACL_ADMIN; }`
+pub fn ClientInfo.is_admin(c: ClientInfo) -> bool {
+    (c.permissions & PERM_ACL_ROLE_MASK) == PERM_ACL_ADMIN
+}
+
+// Upstream class ClientACL (ClientACL.h): the contacts table plus `int num_clients`
+// (= clients.len()). `_fs` is not stored; see the file header.
+pub struct ClientACL {
+    pub clients: Vec<ClientInfo>,
+}
+
+// Upstream ClientACL(): memset(clients, 0), num_clients = 0.
+pub fn ClientACL.new() -> ClientACL {
+    ClientACL { clients: [] }
+}
+
+// Upstream void ClientACL::load(FILESYSTEM* fs, const mesh::LocalIdentity& self_id):
+// reset the table; when /s_contacts exists read 136-byte records until a short record
+// (EOF or truncation) or MAX_CLIENTS entries:
+//   pub_key(32) permissions(1) sync_since(4, LE) unused(2) out_path_len(1)
+//   out_path(64) shared_secret(32)
+// Every loaded record gets its shared_secret recalculated from self_id (so a changed
+// private key does not invalidate contacts), exactly upstream's calcSharedSecret call.
+// The stored shared_secret bytes are overwritten, so they are not copied out of the file.
+pub fn ClientACL.load<F: FileStore>(mut a: ClientACL, mut fs: F, self_id: LocalIdentity) {
+    a.clients.truncate(0u64)
+    if !fs.exists("/s_contacts") {
+        return
+    }
+    let buf: [u8; 4352] = [0u8; 4352]        // MAX_CLIENTS * 136
+    let n: u64 = fs.read_file("/s_contacts", mut buf)
+    let rec: u64 = 136u64
+    let pos: u64 = 0u64
+    while pos + rec <= n && a.clients.len() < MAX_CLIENTS {
+        let c: ClientInfo = ClientInfo.new()
+
+        let pub_key: [u8; 32] = [0u8; 32]
+        let k: u64 = 0u64
+        while k < 32u64 {
+            pub_key[k] = buf[pos + k]
+            k += 1u64
+        }
+        c.id = Identity.from_bytes(pub_key)
+        c.permissions = buf[pos + 32u64]
+        c.extra.room.sync_since = client_read_u32_le(buf, pos + 33u64)
+        // bytes pos+37, pos+38 are the two unused bytes
+        c.out_path_len = buf[pos + 39u64]
+        k = 0u64
+        while k < 64u64 {
+            c.out_path[k] = buf[pos + 40u64 + k]
+            k += 1u64
+        }
+        // file bytes pos+104..pos+136 hold the saved shared secret; upstream reads them
+        // and immediately overwrites the field with the recalculated secret.
+        c.shared_secret = self_id.calc_shared_secret(pub_key)
+        a.clients.push(c)
+        pos += rec
+    }
+}
+
+// Upstream void ClientACL::save(FILESYSTEM* fs, bool (*filter)(ClientInfo*) = NULL):
+// write every client with permissions != 0, that is not a shared login, and (when a
+// filter is given) that the filter keeps, in the 136-byte record layout load reads.
+pub fn ClientACL.save<F: FileStore>(a: ClientACL, mut fs: F) {
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < a.clients.len() {
+        let c: ClientInfo = a.clients[i]
+        if c.permissions != 0u8 && !c.shared_login {
+            client_acl_append_record(mut out, c)
+        }
+        i += 1u64
+    }
+    let _ = fs.write_file("/s_contacts", out.view_of())
+}
+
+// Upstream save(fs, filter) with the filter given: same loop, also skipping entries the
+// closure answers false for. `keep` receives a copy of the entry (filter(ClientInfo*)).
+pub fn ClientACL.save_filtered<F: FileStore>(a: ClientACL, mut fs: F, keep: |ClientInfo| -> bool) {
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < a.clients.len() {
+        let c: ClientInfo = a.clients[i]
+        if c.permissions != 0u8 && !c.shared_login && keep(c) {
+            client_acl_append_record(mut out, c)
+        }
+        i += 1u64
+    }
+    let _ = fs.write_file("/s_contacts", out.view_of())
+}
+
+// Upstream bool ClientACL::clear(): remove /s_contacts and empty the table, true.
+// FileStore has no remove: an existing /s_contacts is truncated to zero bytes instead
+// (a later load yields an empty table either way). The `if (!_fs) return false;` branch
+// cannot occur without the stored pointer.
+pub fn ClientACL.clear<F: FileStore>(mut a: ClientACL, mut fs: F) -> bool {
+    if fs.exists("/s_contacts") {
+        let none: [u8; 0] = []
+        let _ = fs.write_file("/s_contacts", none)
+    }
+    a.clients.truncate(0u64)
+    true
+}
+
+// Upstream ClientInfo* ClientACL::getClient(const uint8_t* pubkey, int key_len):
+// first client whose public key starts with `pubkey` (memcmp of key_len bytes). The slice
+// length is key_len: a partial path-hash key finds the client, an empty key matches the
+// first client (memcmp of 0 bytes), and a key longer than 32 bytes compares its first 32.
+// Returns the index or -1 for NULL.
+pub fn ClientACL.get_client_idx(a: ClientACL, pubkey: [u8]) -> i64 {
+    let n: u64 = if pubkey.len() > 32u64 { 32u64 } else { pubkey.len() }
+    let i: u64 = 0u64
+    while i < a.clients.len() {
+        let k: u64 = 0u64
+        let eq: bool = true
+        while k < n {
+            if pubkey[k] != a.clients[i].id.pub_key[k] {
+                eq = false
+            }
+            k += 1u64
+        }
+        if eq {
+            return i.to_i64()
+        }
+        i += 1u64
+    }
+    -1i64
+}
+
+// Upstream ClientInfo* ClientACL::putClient(const mesh::Identity& id, uint8_t init_perms,
+// bool shared_login = false): the existing entry for `id` (Identity::matches) when there
+// is one; otherwise a new entry (permissions init_perms, shared_login, out_path_len
+// OUT_PATH_UNKNOWN, everything else zero) in a free slot while the table has fewer than
+// MAX_CLIENTS entries.
+// When the table is full the victim is chosen as upstream does: the oldest non-admin
+// entry with permissions 0 or shared_login (oldest_unsaved) first; otherwise, unless this
+// is a shared_login, the oldest non-admin entry (last_activity, strict < against
+// 0xFFFFFFFF, so an entry at 0xFFFFFFFF is never "oldest"). Every entry an admin, or no
+// evictable entry: NULL (-1). Shared logins never evict saved entries.
+// Returns the index or -1 for NULL.
+pub fn ClientACL.put_client(mut a: ClientACL, id: Identity, init_perms: u8, shared_login: bool = false) -> i64 {
+    let min_time: u32 = 0xFFFFFFFFu32
+    let min_unsaved_time: u32 = 0xFFFFFFFFu32
+    let oldest: i64 = -1i64
+    let oldest_unsaved: i64 = -1i64
+    let i: u64 = 0u64
+    while i < a.clients.len() {
+        if id.matches(a.clients[i].id) {
+            return i.to_i64()
+        }
+        if !a.clients[i].is_admin() {
+            let perms: u8 = a.clients[i].permissions
+            let shared: bool = a.clients[i].shared_login
+            let act: u32 = a.clients[i].last_activity
+            if (perms == 0u8 || shared) && act < min_unsaved_time {
+                oldest_unsaved = i.to_i64()
+                min_unsaved_time = act
+            }
+            if act < min_time {
+                oldest = i.to_i64()
+                min_time = act
+            }
+        }
+        i += 1u64
+    }
+
+    if a.clients.len() < MAX_CLIENTS {
+        let c: ClientInfo = ClientInfo.new()
+        c.permissions = init_perms
+        c.shared_login = shared_login
+        c.id = id
+        c.out_path_len = OUT_PATH_UNKNOWN
+        a.clients.push(c)
+        return (a.clients.len() - 1u64).to_i64()
+    }
+
+    let at: i64 = -1i64
+    if oldest_unsaved >= 0i64 {
+        at = oldest_unsaved
+    } else if shared_login {
+        return -1i64
+    } else if oldest >= 0i64 {
+        at = oldest
+    } else {
+        return -1i64
+    }
+
+    // memset(c, 0, sizeof(*c)) then the four field writes, as upstream.
+    let c: ClientInfo = ClientInfo.new()
+    c.permissions = init_perms
+    c.shared_login = shared_login
+    c.id = id
+    c.out_path_len = OUT_PATH_UNKNOWN
+    a.clients[at.to_u64()] = c
+    at
+}
+
+// Upstream bool ClientACL::applyPermissions(const mesh::LocalIdentity& self_id,
+// const uint8_t* pubkey, int key_len, uint8_t perms):
+//  * guest role (perms & PERM_ACL_ROLE_MASK == PERM_ACL_GUEST): find the client by the
+//    (possibly partial) key and delete it from contacts[] (guest logins are not
+//    persisted); false when the key is not found;
+//  * any other role: needs the full 32-byte key; putClient(id, 0) creates or finds the
+//    entry, then sets permissions, clears shared_login and stores the recalculated
+//    shared secret; false when the key is short or putClient fails.
+// The slice length is key_len.
+pub fn ClientACL.apply_permissions(mut a: ClientACL, self_id: LocalIdentity, pubkey: [u8], perms: u8) -> bool {
+    if (perms & PERM_ACL_ROLE_MASK) == PERM_ACL_GUEST {
+        let idx: i64 = a.get_client_idx(pubkey)
+        if idx < 0i64 {
+            return false
+        }
+        let at: u64 = idx.to_u64()
+        let last: u64 = a.clients.len() - 1u64
+        let i: u64 = at
+        while i < last {
+            let moved: ClientInfo = a.clients[i + 1u64]
+            a.clients[i] = moved
+            i += 1u64
+        }
+        a.clients.truncate(last)
+        return true
+    }
+
+    if pubkey.len() < 32u64 {
+        return false
+    }
+    let pk: [u8; 32] = [0u8; 32]
+    let k: u64 = 0u64
+    while k < 32u64 {
+        pk[k] = pubkey[k]
+        k += 1u64
+    }
+    let id: Identity = Identity.from_bytes(pk)
+    let idx: i64 = a.put_client(id, 0u8)
+    if idx < 0i64 {
+        return false
+    }
+    let at: u64 = idx.to_u64()
+    let c: ClientInfo = a.clients[at]
+    c.permissions = perms
+    c.shared_login = false
+    c.shared_secret = self_id.calc_shared_secret(pk)
+    a.clients[at] = c
+    true
+}
+
+// Upstream `int getNumClients() const`
+pub fn ClientACL.get_num_clients(a: ClientACL) -> i64 {
+    a.clients.len().to_i64()
+}
+
+// Upstream `ClientInfo* getClientByIdx(int idx) { return &clients[idx]; }`
+// Returns a copy of the entry; an out-of-range index yields a zeroed entry (upstream
+// would read past the table). Mutate a snapshot and store it back into `clients[idx]`.
+pub fn ClientACL.get_client_by_idx(a: ClientACL, idx: i64) -> ClientInfo {
+    if idx < 0i64 || idx.to_u64() >= a.clients.len() {
+        return ClientInfo.new()
+    }
+    a.clients[idx.to_u64()]
+}
+
+// ── record helpers (ClientACL.cpp file layout) ───────────────────────────────
+
+// The 136-byte record: pub_key(32) permissions(1) sync_since(4, LE) unused(2) out_path_len(1)
+// out_path(64) shared_secret(32).
+priv fn client_acl_append_record(mut out: Vec<u8>, c: ClientInfo) {
+    let i: u64 = 0u64
+    while i < 32u64 {
+        out.push(c.id.pub_key[i])
+        i += 1u64
+    }
+    out.push(c.permissions)
+    out.push((c.extra.room.sync_since & 0xFFu32).to_u8())
+    out.push(((c.extra.room.sync_since >> 8u32) & 0xFFu32).to_u8())
+    out.push(((c.extra.room.sync_since >> 16u32) & 0xFFu32).to_u8())
+    out.push(((c.extra.room.sync_since >> 24u32) & 0xFFu32).to_u8())
+    out.push(0u8)
+    out.push(0u8)
+    out.push(c.out_path_len)
+    i = 0u64
+    while i < 64u64 {
+        out.push(c.out_path[i])
+        i += 1u64
+    }
+    i = 0u64
+    while i < 32u64 {
+        out.push(c.shared_secret[i])
+        i += 1u64
+    }
+}
+
+priv fn client_read_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}

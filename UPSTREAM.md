@@ -61,9 +61,9 @@ trees, and `examples/` holds the six roles: `companion_radio`, `simple_repeater`
   was run with this binary; a local study copy of the v0.0.25 tree on a private Forge branch (not an
   upstream commit) was read alongside it. Neither is an upstream baseline for pinning.
 
-MeshBlood pins **Blood-ESP32** commit `6cad219c3` (Phase D/E compiler `ecd949451`, Phase F
-`frame-pointer=none`, cold-boot/heap/trap evidence and documentation; a development pin, not a
-release).
+MeshBlood pins **Blood-ESP32** commit `bb6ef86df0caf11708c7c3cea161d992442e73f1` (Phase D/E
+compiler `ecd949451`, Phase F `frame-pointer=none`, heap/trap evidence, a record-validated
+cold-boot log and review-2 fixes; a development pin, not a release).
 
 ## Toolchain (to pin in M1)
 
@@ -71,7 +71,7 @@ release).
 | --- | --- | --- |
 | ESP-IDF | v6.1.1 (clang toolchain) | used by Blood-ESP32 for the first boot demos |
 | Espressif LLVM/Clang | esp-21.1.3_20260408 (ESP-IDF v6.1.1 tool) | used by Blood-ESP32 as `BLOOD_CC` |
-| Blood-ESP32 | `04de073dcc474ee8741ee1d41c3b77ba1d11dde0` (development pin, not a release) |
+| Blood-ESP32 | `bb6ef86df0caf11708c7c3cea161d992442e73f1` (development pin, not a release) |
 | Blood (upstream baseline) | `f7d9eb3e638c7ec3cf9be08106c6a36b1f4e230d` (`dev`) | pinned |
 | Probe compiler (build host) | `blood 0.0.25` | used for the M1 probe only |
 
@@ -97,9 +97,11 @@ MeshBlood is a fresh standalone repository, not a fork. This fork is not modifie
 ## Known limitations at baseline
 
 - No Blood source exists in this repository yet (M0).
-- Upstream Blood has no ESP32-S3 target; Blood-ESP32 adds `esp32s3` (pinned above). After a chip reset the Heltec V4 runs Blood loops from runtime arguments, a timer callback and
-  a software-triggered second boot (docs/toolchain-feasibility.md); that is still reset-boot
-  evidence only — no cold power-on, no heap allocation and no radio code yet.
+- Upstream Blood has no ESP32-S3 target; Blood-ESP32 adds `esp32s3` (pinned above). On the Heltec
+  V4 a Blood static library runs loops from runtime arguments, a timer callback, a software
+  restart, a `std.buf` heap demo and two trap paths; two cold power-on boots each recorded the
+  Blood results after the calls returned (docs/toolchain-feasibility.md). No radio code yet, and
+  heap code only at `--opt 0`.
 - The designated lab board is the Heltec WiFi LoRa 32 V4 attached to the Raspberry Pi (see
   [docs/legacy-rf-test-policy.md](docs/legacy-rf-test-policy.md)).
 
@@ -115,5 +117,7 @@ MeshBlood is a fresh standalone repository, not a fork. This fork is not modifie
 public heads of MeshCore `main`, Blood `dev` and Blood-ESP32 `main` through the GitHub API and
 exits non-zero when a newer head is observed. It never fetches into the tree or moves a pin.
 
-Latest run (2027-01-01): MeshCore `main` is the pin; Blood `dev` has a newer head
-`3399ca87435428073cce844229d14c20bdd4ac9c` (observed only — the pin stays at `f7d9eb3e`); Blood-ESP32 `main` is the pinned `6cad219c3`.
+Latest run (2027-01-01): all three pins were found in this file and compared; MeshCore `main`
+equals its pin, Blood-ESP32 `main` equals its pin, and upstream Blood `dev` has newer heads
+(a new commit lands every few minutes — observed only, the pin stays at `f7d9eb3e`). Re-run the
+command to see the current heads.

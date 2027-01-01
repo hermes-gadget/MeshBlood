@@ -89,7 +89,8 @@ execution brief §3.3:
 
 ## Update — 2027-01-01: the target exists in Blood-ESP32
 
-Blood-ESP32 pin `04de073dcc474ee8741ee1d41c3b77ba1d11dde0` adds the ESP32-S3 target. Measured:
+Blood-ESP32 pin `bb6ef86df0caf11708c7c3cea161d992442e73f1` (compiler state `5466e3cf6`) adds the
+ESP32-S3 target. Measured:
 
 | Check | Result |
 | --- | --- |
@@ -98,7 +99,7 @@ Blood-ESP32 pin `04de073dcc474ee8741ee1d41c3b77ba1d11dde0` adds the ESP32-S3 tar
 | ESP-IDF v6.1.1 app (C `app_main` shim) linking the archive | `idf.py build` → 224,128-byte app image, flashed over USB |
 | Non-trivial exports (`blood_sum(n)`, `blood_fact(n)`, `blood_tick_scale(t)`), ESP-IDF link | `idf.py build` -> 228,368-byte app image, flashed over USB |
 | Run on Heltec WiFi LoRa 32 V4 after a **chip reset** (rst:0x15) | `blood_sum(100) = 5050`, `blood_fact(10) = 3628800` (runtime arguments, loops on the MCU), three periodic timer ticks (`blood_tick_scale = 8/15/22`), then a software-triggered second boot |
-| Cold power-on boot | after a hand unplug/replug the next attach printed `previous boot reset reason: 1 (POWERON)` with the two Blood results — a genuine power-on reset, stored in NVS by the test shim |
+| Cold power-on boot | `examples/esp32s3-coldboot-record` writes reset reason, both Blood results, a completion marker and a CRC32 to NVS *after* the calls return; after two hand power cycles the next attach printed two POWERON records (`seq=2/3 reset=1 sum(100)=5050 fact(10)=3628800 complete=0x600d0001 crc=ok`) |
 | Heap allocation (`std.buf`, `--opt 0`, compiler-matched std store) | works: `buf_push_len = 1`, `buf_one_len = 1`, `blood_heap_sum(50) = 1225` on the board; at `--opt 1+` esp-clang 21.1.3 crashes in PEI on `blood$std.rt.slab_free` |
 | Multi-word ABI | fixed in Phase F: LLVM's Xtensa frame pointer sat in `a7` (the 6th argument register), corrupting a 24-byte record's high words; `frame-pointer=none` restores `a2..a7` |
 | Error paths | `@overflow(trap)` and `std.buf.get` bounds traps both reach LLVM's trap → ESP-IDF `IllegalInstruction` panic with a backtrace (reset-boot evidence; no message writer yet) |

@@ -114,3 +114,165 @@ pub fn parse_text_parts(text: str, max_num: u64, separator: u8) -> Vec<str> {
     }
     parts
 }
+
+// ---------------------------------------------------------------------------
+// Crypto wrappers (Utils.cpp: Utils::sha256, encrypt, decrypt, encryptThenMAC,
+// MACThenDecrypt). Contract: docs/core-translation.md, "Slice 4".
+//
+// AES-128 is meshblood.core.Aes128 (FIPS 197, the block cipher behind the Arduino
+// AES library upstream uses); SHA-256 and HMAC-SHA-256 come from std.crypto.
+// Upstream passes explicit byte lengths; Blood uses the slice lengths, so
+// `hash.len()` is upstream's `hash_len`.
+//
+// Added bounds (upstream trusts its caller's buffer sizes):
+//  - sha256/sha256_two copy at most 32 digest bytes when hash is longer.
+//  - encrypt/decrypt/encrypt_then_mac return 0 when dest cannot hold the output,
+//    and when shared_secret is shorter than the key they read (16 or 32 bytes).
+//  - mac_then_decrypt rejects short or non-block-aligned src before touching the
+//    MAC or dest, exactly as upstream does.
+// ---------------------------------------------------------------------------
+
+// Upstream Utils::sha256(hash, hash_len, msg, msg_len): the first hash.len() bytes
+// of SHA-256(msg). The digest is computed in full into a local 32-byte array, so
+// any shorter destination slice is copied without overrunning.
+pub fn sha256(mut hash: [u8], msg: [u8]) {
+    let h: std.crypto.Sha256 = std.crypto.Sha256.new()
+    h.update(msg)
+    let digest: [u8; 32] = h.finish()
+    let n: u64 = if hash.len() > 32u64 { 32u64 } else { hash.len() }
+    let i: u64 = 0u64
+    while i < n {
+        hash[i] = digest[i]
+        i += 1u64
+    }
+}
+
+// Upstream Utils::sha256(hash, hash_len, frag1, frag1_len, frag2, frag2_len): the
+// same digest over the two fragments in order (SHA-256 is streaming, so this is
+// SHA-256(frag1 || frag2)).
+pub fn sha256_two(mut hash: [u8], frag1: [u8], frag2: [u8]) {
+    let h: std.crypto.Sha256 = std.crypto.Sha256.new()
+    h.update(frag1)
+    h.update(frag2)
+    let digest: [u8; 32] = h.finish()
+    let n: u64 = if hash.len() > 32u64 { 32u64 } else { hash.len() }
+    let i: u64 = 0u64
+    while i < n {
+        hash[i] = digest[i]
+        i += 1u64
+    }
+}
+
+// Upstream Utils::encrypt: AES-128-ECB with key shared_secret[0..16]. Every full
+// 16-byte block is encrypted; if bytes remain, the final partial block is copied
+// into a zero-filled 16-byte block and encrypted. Returns the bytes written, a
+// multiple of 16: ((src.len() + 15) / 16) * 16. dest must have that much room; the
+// guard returns 0 without writing when it does not.
+pub fn encrypt(shared_secret: [u8], mut dest: [u8], src: [u8]) -> u64 {
+    if shared_secret.len() < 16u64 { return 0u64 }
+    let blocks: u64 = (src.len() + 15u64) / 16u64
+    let needed: u64 = blocks * 16u64
+    if dest.len() < needed { return 0u64 }
+    let aes: Aes128 = Aes128.new(shared_secret[0u64..16u64])
+    let full: u64 = (src.len() / 16u64) * 16u64
+    let off: u64 = 0u64
+    while off < full {
+        let blk: [u8; 16] = [0u8; 16]
+        let j: u64 = 0u64
+        while j < 16u64 {
+            blk[j] = src[off + j]
+            j += 1u64
+        }
+        let enc: [u8; 16] = Aes128.encrypt_block(aes, blk)
+        j = 0u64
+        while j < 16u64 {
+            dest[off + j] = enc[j]
+            j += 1u64
+        }
+        off += 16u64
+    }
+    if off < src.len() {
+        let blk: [u8; 16] = [0u8; 16]
+        let rem: u64 = src.len() - off
+        let j: u64 = 0u64
+        while j < rem {
+            blk[j] = src[off + j]
+            j += 1u64
+        }
+        let enc: [u8; 16] = Aes128.encrypt_block(aes, blk)
+        j = 0u64
+        while j < 16u64 {
+            dest[off + j] = enc[j]
+            j += 1u64
+        }
+    }
+    needed
+}
+
+// Upstream Utils::decrypt: AES-128-ECB with key shared_secret[0..16] over
+// src.len() / 16 full blocks (useful callers pass block-aligned input; upstream's
+// unaligned loop would read past the source, so no partial block is read here).
+// Returns blocks * 16, or 0 when dest is too small.
+pub fn decrypt(shared_secret: [u8], mut dest: [u8], src: [u8]) -> u64 {
+    if shared_secret.len() < 16u64 { return 0u64 }
+    let blocks: u64 = src.len() / 16u64
+    let needed: u64 = blocks * 16u64
+    if dest.len() < needed { return 0u64 }
+    let aes: Aes128 = Aes128.new(shared_secret[0u64..16u64])
+    let off: u64 = 0u64
+    while off < needed {
+        let blk: [u8; 16] = [0u8; 16]
+        let j: u64 = 0u64
+        while j < 16u64 {
+            blk[j] = src[off + j]
+            j += 1u64
+        }
+        let dec: [u8; 16] = Aes128.decrypt_block(aes, blk)
+        j = 0u64
+        while j < 16u64 {
+            dest[off + j] = dec[j]
+            j += 1u64
+        }
+        off += 16u64
+    }
+    needed
+}
+
+// Upstream Utils::encryptThenMAC: encrypt into dest[2..], then write the first
+// CIPHER_MAC_SIZE (2) bytes of HMAC-SHA256(shared_secret[0..32], ciphertext) at
+// dest[0..2]. Returns 2 + enc_len. dest must hold 2 + the padded ciphertext; the
+// guard returns 0 without writing when it does not.
+pub fn encrypt_then_mac(shared_secret: [u8], mut dest: [u8], src: [u8]) -> u64 {
+    if shared_secret.len() < 32u64 { return 0u64 }
+    let blocks: u64 = (src.len() + 15u64) / 16u64
+    let needed: u64 = blocks * 16u64
+    let dlen: u64 = dest.len()
+    if dlen < 2u64 + needed { return 0u64 }
+    let enc_len: u64 = encrypt(shared_secret, mut dest[2u64..dlen], src)
+    let m: std.crypto.HmacSha256 = std.crypto.HmacSha256.new(shared_secret[0u64..32u64])
+    m.update(dest[2u64..2u64 + enc_len])
+    let tag: [u8; 32] = m.finish()
+    dest[0u64] = tag[0u64]
+    dest[1u64] = tag[1u64]
+    2u64 + enc_len
+}
+
+// Upstream Utils::MACThenDecrypt: reject src.len() <= 2 or a ciphertext length
+// (src.len() - 2) that is not a multiple of 16; otherwise recompute the 2-byte
+// HMAC-SHA256(shared_secret[0..32], src[2..]) and compare it with src[0..2]
+// (byte-wise difference loop in place of upstream's memcmp - same result). On a
+// match decrypt src[2..] into dest and return the block-aligned length; on any
+// mismatch (or an undersized dest, per decrypt's guard) return 0.
+pub fn mac_then_decrypt(shared_secret: [u8], mut dest: [u8], src: [u8]) -> u64 {
+    if shared_secret.len() < 32u64 { return 0u64 }
+    let src_len: u64 = src.len()
+    if src_len <= 2u64 { return 0u64 }
+    let enc_len: u64 = src_len - 2u64
+    if enc_len % 16u64 != 0u64 { return 0u64 }
+    let m: std.crypto.HmacSha256 = std.crypto.HmacSha256.new(shared_secret[0u64..32u64])
+    m.update(src[2u64..src_len])
+    let tag: [u8; 32] = m.finish()
+    let diff: u8 = (tag[0u64] ^ src[0u64]) | (tag[1u64] ^ src[1u64])
+    if diff != 0u8 { return 0u64 }
+    decrypt(shared_secret, mut dest, src[2u64..src_len])
+}

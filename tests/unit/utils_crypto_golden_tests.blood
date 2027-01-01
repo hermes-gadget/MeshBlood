@@ -1,0 +1,99 @@
+// Golden replay of tools/oracle/crypto_kat.py vectors (22 lines) against the Blood
+// implementations of Aes128 and the Utils crypto wrappers.
+namespace meshblood.tests;
+
+priv fn kat_hexval(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10u8 }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10u8 }
+    255u8
+}
+
+priv fn kat_hex(s: str) -> Vec<u8> {
+    let v: Vec<u8> = []
+    let i: u64 = 0u64
+    while i + 1u64 < s.len() {
+        let hi: u8 = kat_hexval(s.byte(i))
+        let lo: u8 = kat_hexval(s.byte(i + 1u64))
+        v.push((hi << 4u8) | lo)
+        i += 2u64
+    }
+    v
+}
+
+priv fn kat_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+// value of the "key=" style field in a vector line; "" when the field is absent.
+priv fn kat_field(line: str, name: str) -> str {
+    let parts = line.split(" ")
+    let i: u64 = 0u64
+    while i < parts.len() {
+        let kv = parts[i].split("=")
+        if kv.len() == 2u64 && kv[0] == name {
+            return kv[1].clone()
+        }
+        i += 1u64
+    }
+    ""
+}
+
+test "crypto golden: replay all 22 KAT vectors" {
+    let n: u64 = meshblood.golden.CRYPTO_KAT_VECTORS.len()
+    assert n == 22u64
+    let i: u64 = 0u64
+    while i < n {
+        let line: str = meshblood.golden.CRYPTO_KAT_VECTORS[i]
+        let kind: str = line.split(" ")[0].clone()
+        if kind == "AES128" {
+            let key = kat_hex(kat_field(line, "key"))
+            let pt = kat_hex(kat_field(line, "pt"))
+            let ct = kat_hex(kat_field(line, "ct"))
+            let k16: [u8; 16] = [0u8; 16]
+            let b16: [u8; 16] = [0u8; 16]
+            let j: u64 = 0u64
+            while j < 16u64 {
+                k16[j] = key[j]
+                b16[j] = pt[j]
+                j += 1u64
+            }
+            let a = meshblood.core.Aes128.new(k16)
+            let got = a.encrypt_block(b16)
+            assert kat_eq(got, ct)
+            let back = a.decrypt_block(got)
+            assert kat_eq(back, pt)
+        } else if kind == "ETM" {
+            let secret = kat_hex(kat_field(line, "secret"))
+            let src = kat_hex(kat_field(line, "src"))
+            let want = kat_hex(kat_field(line, "out"))
+            let dest: [u8; 256] = [0u8; 256]
+            let got_n: u64 = meshblood.core.encrypt_then_mac(secret, mut dest, src)
+            assert got_n == want.len()
+            assert kat_eq(dest[0u64..got_n], want)
+        } else if kind == "MTD" {
+            let secret = kat_hex(kat_field(line, "secret"))
+            let src = kat_hex(kat_field(line, "src"))
+            let want = kat_hex(kat_field(line, "out"))
+            let dest: [u8; 256] = [0u8; 256]
+            let got_n: u64 = meshblood.core.mac_then_decrypt(secret, mut dest, src)
+            assert got_n == want.len()
+            assert kat_eq(dest[0u64..got_n], want)
+        } else if kind == "MTDBAD" {
+            let secret = kat_hex(kat_field(line, "secret"))
+            let src = kat_hex(kat_field(line, "src"))
+            let dest: [u8; 256] = [0u8; 256]
+            let got_n: u64 = meshblood.core.mac_then_decrypt(secret, mut dest, src)
+            assert got_n == 0u64
+        } else {
+            assert false
+        }
+        i += 1u64
+    }
+}

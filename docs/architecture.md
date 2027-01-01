@@ -1,7 +1,8 @@
 # Initial architecture
 
-Status: M0 design sketch (2027-01-01). No Blood code exists yet; this describes how the pinned
-upstream layers map into the MeshBlood layout so translation can start from a named structure.
+Status: M0 design sketch (2027-01-01), updated for the M2 core slice: `src/core/` and `src/routing/`
+now hold the first Blood modules (see docs/core-translation.md). This describes how the pinned
+upstream layers map into the MeshBlood layout.
 
 ## Upstream layers (pinned at `0ec90837…`)
 
@@ -53,9 +54,11 @@ tests/
   unit/  golden/  differential/  simulated/  hardware/
 ```
 
-The planned layout keeps a 1:1 correspondence with the upstream path in each `parity-manifest.json`
-entry; that mapping will be recorded in the entry's `destination` field, which is **currently null
-for every entry** (no translation has happened yet). Interfaces around clock, random, storage, radio
+The layout keeps a 1:1 correspondence with the upstream path in each `parity-manifest.json`
+entry, recorded in the entry's `destination` field. Translated entries so far: `src/Packet.*` ->
+`src/core/packet.blood` (host verified), `src/MeshCore.h` constants -> `src/core/meshcore.blood`,
+`src/Utils.*` hex/text -> `src/core/utils.blood`, `src/helpers/SimpleMeshTables.h` ->
+`src/routing/simple_mesh_tables.blood`; all other entries still have a null `destination`. Interfaces around clock, random, storage, radio
 and host transports let deterministic tests substitute controlled services without changing real
 runtime behaviour; board code stays separate from simulation code.
 

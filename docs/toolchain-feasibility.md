@@ -105,5 +105,6 @@ ESP32-S3 target. Measured:
 | Error paths | `@overflow(trap)` and `std.buf.get` bounds traps both reach LLVM's trap → ESP-IDF `IllegalInstruction` panic with a backtrace (reset-boot evidence; no message writer yet) |
 | Heap (`std.buf`) compile | compiles for `esp32s3` only with `--opt 0`; at `--opt 1+` esp-clang 21.1.3 crashes in PEI (`Cannot scavenge register` in `blood$std.rt.slab_free`) |
 
-The boot record, logs and checksums are in Blood-ESP32 `docs/esp32s3-boot.md`. MeshBlood itself has
-no translated code yet: this is toolchain capability only.
+The boot record, logs and checksums are in Blood-ESP32 `docs/esp32s3-boot.md`. This page is about
+toolchain capability only; the Blood core translation started in M2 and is recorded in
+[docs/core-translation.md](core-translation.md).

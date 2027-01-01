@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.5 — 2027-01-01 (M0.5 corrections after fourth Astra review)
+
+- `CONTRIBUTING.md` and `docs/platform-support.md`: the remaining "RF disabled by default" statements
+  replaced by the requirement wording — RF-off required for future lab firmware, not implemented or
+  validated, no RF transmission authorised.
+- `tools/check_ledger.py`: id and blob patterns use `fullmatch` with ASCII digits, rejecting a
+  trailing newline.
+- Blood-ESP32 (`fd96f3c`): its platform-support Heltec row uses the same requirement wording.
+
 ## 0.0.4 — 2027-01-01 (M0.4 corrections after third Astra review)
 
 - `THIRD_PARTY_NOTICES.md`: corrected the meshtiny note (`variants/meshtiny/variant.h` exists but

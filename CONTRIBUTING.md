@@ -13,8 +13,9 @@ ledger forward are welcome; contributions that quietly change protocol behaviour
 - Every change updates `parity-manifest.json` (status, destination, tests, evidence) and
   `docs/PARITY.md` in the same commit, and records tests actually run.
 - Keep secret material, real identities, coordinates and private traffic out of the repository.
-- RF work follows `docs/legacy-rf-test-policy.md`: RF is disabled by default and the current UK
-  main/narrow profile is never used for testing.
+- RF work follows `docs/legacy-rf-test-policy.md`: RF-off is a requirement for future lab
+  firmware (not yet implemented or validated), no RF transmission is authorised, and the current
+  UK main/narrow profile is never used for testing.
 - Do not claim a capability that has no evidence. `blocked` is an acceptable, honest status.
 
 ## Checks before a pull request

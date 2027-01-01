@@ -15,8 +15,9 @@ production firmware and cannot substitute for real physical hardware evidence.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | M0 review 2 | Source baseline, public repository, scope | MeshBlood `af78634`, Blood-ESP32 `bd188ff` | repos, docs, ledger, CI runs, upstream checkouts, branch protection, concept art file | `gpt-6.3-astra` | 2027-01-01 | **FAIL** — sign-off withheld | B1 public docs claimed capabilities and mappings that do not exist; B2 source-header third-party notices incomplete | addressed in M0.2; re-reviewed |
 | M0 review 3 | Source baseline, public repository, scope | MeshBlood `36eff47`, Blood-ESP32 `cbeda559` | repos, docs, ledger, CI run, upstream checkouts, repo descriptions | `gpt-6.3-astra` | 2027-01-01 | **FAIL** — sign-off withheld | B1 residual overclaims (MeshBlood README line 49, GitHub About descriptions); B2 LGPL-2.1-or-later headers not classified (20 files) | addressed in M0.3; re-reviewed |
-| M0 review 4 | Source baseline, public repository, scope | MeshBlood `c9587a9`, Blood-ESP32 `3ff731d` | repos, docs, ledger, CI run, upstream checkouts | `gpt-6.3-astra` | 2027-01-01 | **FAIL** — sign-off withheld | B3 incorrect notice statements (meshtiny note, 60 uncopyrighted variant files, Espressif notices wording); B4 RF enforcement presented as implemented/validated | addressed in M0.4; re-review requested |
-| M0 re-review | Source baseline (M0.4 revision) | pending | pending | — | — | requested | — | — |
+| M0 review 4 | Source baseline, public repository, scope | MeshBlood `c9587a9`, Blood-ESP32 `3ff731d` | repos, docs, ledger, CI run, upstream checkouts | `gpt-6.3-astra` | 2027-01-01 | **FAIL** — sign-off withheld | B3 incorrect notice statements (meshtiny note, 60 uncopyrighted variant files, Espressif notices wording); B4 RF enforcement presented as implemented/validated | addressed in M0.4; re-reviewed |
+| M0 review 5 | Source baseline, public repository, scope | MeshBlood `da09608`, Blood-ESP32 `f601ef2` | repos, docs, ledger, CI run, upstream checkouts | `gpt-6.3-astra` | 2027-01-01 | **FAIL** — sign-off withheld | B4 residual "RF disabled by default" statements in CONTRIBUTING.md, MeshBlood platform-support and Blood-ESP32 platform-support; B3 closed | addressed in M0.5; re-review requested |
+| M0 re-review | Source baseline (M0.5 revision) | pending | pending | — | — | requested | — | — |
 | M1 | Blood and hardware feasibility / Blood-ESP32 target | — | — | — | — | not yet requested | — | — |
 | M2 | Core semantics | — | — | — | — | not yet requested | — | — |
 | M3 | Identity, storage, interface contracts | — | — | — | — | not yet requested | — | — |
@@ -34,7 +35,8 @@ M0.3: validator required-type and status-consistency checks, regeneration limits
 reset when an upstream file's blob changes, persistent `id_counters`, computed coverage snapshot),
 and the Blood-ESP32 toolchain/licence wording (`3ff731d`). M0.4: id-format, blob-identity and
 non-blank evidence checks, fail-closed regeneration on a missing prior blob, notice corrections
-and RF-policy wording; observed Blood revision and probe wording in Blood-ESP32 `f601ef2`.
+and RF-policy wording; observed Blood revision and probe wording in Blood-ESP32 `f601ef2`. M0.5:
+residual RF-default wording fixed and the id/blob regex edge case closed with `fullmatch`/ASCII.
 
 ## Required review inputs
 

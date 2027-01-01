@@ -1,0 +1,201 @@
+// Unit tests for meshblood.core.TxtDataHelpers: upstream src/helpers/TxtDataHelpers.h
+// and src/helpers/TxtDataHelpers.cpp
+// (pinned at 0ec908371c9e3e6c9244edff323990cfcf794a88).
+//
+// Covers the TXT_TYPE_* / DATA_TYPE_* constants and the StrHelper text helpers
+// (strncpy, strzcpy, isBlank, fromHex). ftoa and ftoa3 are not translated in this
+// module, so they are not tested here.
+// Upstream passes NUL-terminated C strings and sizeof(buffer); in Blood the slice bound
+// (dest.len(), src.len()) is the bound the C code works out from its buf_sz and the
+// terminator, and the buffers below are the slice contents themselves.
+// Authored from the pinned upstream source; not compiled or run by the author.
+namespace meshblood.tests;
+
+// ---------------------------------------------------------------------------
+// TXT_TYPE_* / DATA_TYPE_* constants
+// ---------------------------------------------------------------------------
+
+test "txt_data_helpers: TXT_TYPE and DATA_TYPE constants match TxtDataHelpers.h" {
+    assert meshblood.core.TXT_TYPE_PLAIN == 0u8
+    assert meshblood.core.TXT_TYPE_CLI_DATA == 1u8
+    assert meshblood.core.TXT_TYPE_SIGNED_PLAIN == 2u8
+    assert meshblood.core.TXT_TYPE_CLI_COMMAND == 3u8
+    assert meshblood.core.DATA_TYPE_RESERVED == 0u16
+    assert meshblood.core.DATA_TYPE_DEV == 0xFFFFu16
+}
+
+// ---------------------------------------------------------------------------
+// strncpy
+// ---------------------------------------------------------------------------
+
+test "txt_data_helpers: strncpy truncates to len-1 + NUL" {
+    // Short source: copied in full, NUL at the next byte, everything after left
+    // untouched (upstream writes only the terminator; strzcpy is the padding one).
+    let dest: [u8; 8] = [0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8]
+    meshblood.core.str_helper_strncpy(mut dest, "hello")
+    assert dest[0] == 'h' && dest[1] == 'e' && dest[2] == 'l' && dest[3] == 'l' && dest[4] == 'o'
+    assert dest[5] == 0u8
+    assert dest[6] == 0xAAu8 && dest[7] == 0xAAu8
+
+    // Truncation: dest.len() - 1 == 4 bytes fit, so "hello world" becomes "hell".
+    let small: [u8; 5] = [0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8]
+    meshblood.core.str_helper_strncpy(mut small, "hello world")
+    assert small[0] == 'h' && small[1] == 'e' && small[2] == 'l' && small[3] == 'l'
+    assert small[4] == 0u8
+
+    // An exact fit ("hello" in 6 bytes) keeps all five characters plus the terminator.
+    let exact: [u8; 6] = [0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8]
+    meshblood.core.str_helper_strncpy(mut exact, "hello")
+    assert exact[0] == 'h' && exact[1] == 'e' && exact[4] == 'o'
+    assert exact[5] == 0u8
+
+    // dest.len() == 1 has room for the terminator only.
+    let one: [u8; 1] = [0xAAu8]
+    meshblood.core.str_helper_strncpy(mut one, "hello")
+    assert one[0] == 0u8
+
+    // An empty source writes just the terminator.
+    let blank: [u8; 4] = [0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8]
+    meshblood.core.str_helper_strncpy(mut blank, "")
+    assert blank[0] == 0u8
+    assert blank[1] == 0xAAu8 && blank[2] == 0xAAu8 && blank[3] == 0xAAu8
+}
+
+test "txt_data_helpers: strncpy with an empty dest slice does nothing" {
+    // dest.len() == 0: upstream's copy loop never runs, and its trailing `*dest = 0`
+    // would write past the buffer. The translation returns without touching anything.
+    let empty: [u8; 0] = []
+    meshblood.core.str_helper_strncpy(mut empty, "hello")
+    assert empty.len() == 0u64
+
+    // The same guard holds when there is no source text either.
+    let empty_src: [u8; 0] = []
+    meshblood.core.str_helper_strncpy(mut empty_src, "")
+    assert empty_src.len() == 0u64
+}
+
+// ---------------------------------------------------------------------------
+// strzcpy
+// ---------------------------------------------------------------------------
+
+test "txt_data_helpers: strzcpy pads the tail with zeros" {
+    // Short source: the text, then zeros through the end of dest.
+    let dest: [u8; 8] = [0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8]
+    meshblood.core.str_helper_strzcpy(mut dest, "hi")
+    assert dest[0] == 'h' && dest[1] == 'i'
+    let i: u64 = 2u64
+    while i < 8u64 {
+        assert dest[i] == 0u8
+        i += 1u64
+    }
+
+    // Exact fit in 3 bytes: "hi" fills the two text bytes, the last byte is the
+    // terminator (also a pad byte).
+    let exact: [u8; 3] = [0xAAu8, 0xAAu8, 0xAAu8]
+    meshblood.core.str_helper_strzcpy(mut exact, "hi")
+    assert exact[0] == 'h' && exact[1] == 'i' && exact[2] == 0u8
+
+    // dest.len() == 1: nothing is copied and the single byte is zeroed.
+    let one: [u8; 1] = [0xAAu8]
+    meshblood.core.str_helper_strzcpy(mut one, "hi")
+    assert one[0] == 0u8
+
+    // An empty source zero-fills the whole destination.
+    let zeros: [u8; 4] = [0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8]
+    meshblood.core.str_helper_strzcpy(mut zeros, "")
+    assert zeros[0] == 0u8 && zeros[1] == 0u8 && zeros[2] == 0u8 && zeros[3] == 0u8
+
+    // dest.len() == 0 is a no-op.
+    let empty: [u8; 0] = []
+    meshblood.core.str_helper_strzcpy(mut empty, "hi")
+    assert empty.len() == 0u64
+}
+
+test "txt_data_helpers: strzcpy truncation" {
+    // 5 bytes: only 4 characters fit; the 4th byte becomes the terminator, not 'o'.
+    let small: [u8; 5] = [0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8]
+    meshblood.core.str_helper_strzcpy(mut small, "hello world")
+    assert small[0] == 'h' && small[1] == 'e' && small[2] == 'l' && small[3] == 'l'
+    assert small[4] == 0u8
+
+    // 2 bytes: one character then the terminator.
+    let two: [u8; 2] = [0xAAu8, 0xAAu8]
+    meshblood.core.str_helper_strzcpy(mut two, "hello")
+    assert two[0] == 'h' && two[1] == 0u8
+
+    // Exact fit: "hello" in 6 bytes is the five characters plus the terminator.
+    let exact: [u8; 6] = [0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8]
+    meshblood.core.str_helper_strzcpy(mut exact, "hello")
+    assert exact[0] == 'h' && exact[1] == 'e' && exact[4] == 'o'
+    assert exact[5] == 0u8
+}
+
+// ---------------------------------------------------------------------------
+// is_blank
+// ---------------------------------------------------------------------------
+
+test "txt_data_helpers: is_blank is true for empty and spaces, false for anything else" {
+    assert meshblood.core.str_helper_is_blank("")
+    assert meshblood.core.str_helper_is_blank(" ")
+    assert meshblood.core.str_helper_is_blank("    ")
+
+    // A full 32-byte run of spaces (one name field) is still blank.
+    let spaces: str = ""
+    let k: u64 = 0u64
+    while k < 32u64 {
+        std.text.push(mut spaces, " ")
+        k += 1u64
+    }
+    assert meshblood.core.str_helper_is_blank(spaces)
+
+    assert !meshblood.core.str_helper_is_blank("a")
+    assert !meshblood.core.str_helper_is_blank(" a")
+    assert !meshblood.core.str_helper_is_blank("a ")
+    assert !meshblood.core.str_helper_is_blank("  a  ")
+
+    // Only the space byte 0x20 is blank; tab, CR and LF are not.
+    assert !meshblood.core.str_helper_is_blank("\t")
+    assert !meshblood.core.str_helper_is_blank(" \t ")
+    assert !meshblood.core.str_helper_is_blank(" \r")
+    assert !meshblood.core.str_helper_is_blank("\n ")
+}
+
+// ---------------------------------------------------------------------------
+// from_hex
+// ---------------------------------------------------------------------------
+
+test "txt_data_helpers: from_hex parses upper and lower case, stops at non-hex, wraps at 32 bits" {
+    // Empty input and single digits.
+    assert meshblood.core.str_helper_from_hex("") == 0u32
+    assert meshblood.core.str_helper_from_hex("0") == 0u32
+    assert meshblood.core.str_helper_from_hex("1") == 1u32
+    // Upper and lower case digits decode alike.
+    assert meshblood.core.str_helper_from_hex("A") == 10u32
+    assert meshblood.core.str_helper_from_hex("a") == 10u32
+    assert meshblood.core.str_helper_from_hex("F") == 15u32
+    assert meshblood.core.str_helper_from_hex("f") == 15u32
+    assert meshblood.core.str_helper_from_hex("0FF") == 0xFFu32
+    assert meshblood.core.str_helper_from_hex("DEADBEEF") == 0xDEADBEEFu32
+    assert meshblood.core.str_helper_from_hex("deadbeef") == 0xDEADBEEFu32
+    assert meshblood.core.str_helper_from_hex("deadBEEF") == 0xDEADBEEFu32
+    assert meshblood.core.str_helper_from_hex("aBcDeF") == 0xABCDEFu32
+
+    // The scan stops at the first byte that is not 0-9, A-F or a-f; the rest is ignored.
+    assert meshblood.core.str_helper_from_hex("12g34") == 0x12u32
+    assert meshblood.core.str_helper_from_hex("12 34") == 0x12u32
+    assert meshblood.core.str_helper_from_hex("12:3") == 0x12u32
+    assert meshblood.core.str_helper_from_hex("G1") == 0u32
+    assert meshblood.core.str_helper_from_hex(" 12") == 0u32
+    assert meshblood.core.str_helper_from_hex("@1") == 0u32
+    // No "0x" prefix support: 'x' ends the scan after the single digit 0.
+    assert meshblood.core.str_helper_from_hex("0x1F") == 0u32
+
+    // Nine digits: the leading 1 is shifted out of the 32-bit accumulator.
+    assert meshblood.core.str_helper_from_hex("1FFFFFFFF") == 0xFFFFFFFFu32
+    // Ten F's: digits past the eighth keep the word saturated at all ones.
+    assert meshblood.core.str_helper_from_hex("FFFFFFFFFF") == 0xFFFFFFFFu32
+    // 2^32 truncates to 0.
+    assert meshblood.core.str_helper_from_hex("100000000") == 0u32
+    // The low 32 bits of a longer value are what remains.
+    assert meshblood.core.str_helper_from_hex("123456789") == 0x23456789u32
+}

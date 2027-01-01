@@ -7,6 +7,12 @@
 // MockClock, MockRadio, MockManager, MockRng; the tables are
 // meshblood.routing.SimpleMeshTables.
 //
+// BcmRole is the test-local role wrapper for the MeshNode composition: MeshNodeHost<H, T>
+// pairs a role implementing MeshHooks + HostServices with the Mesh state, and BaseChatMesh
+// implements only MeshHooks (it gains its own services in slice 12b). BcmRole holds the
+// BaseChatMesh chat state plus MockRng / MockClock / MockManager and forwards every
+// MeshHooks call to h.chat and every HostServices call to the mocks.
+//
 // Authored against the contract and upstream; NOT compiled or run by the author.
 namespace meshblood.tests;
 
@@ -83,25 +89,154 @@ priv fn bcm_load_frame(mut r: MockRadio, pkt: meshblood.core.Packet) {
     r.deliver = true
 }
 
-// MeshNode with the BaseChatMesh role, self identity bcm_self_id(), MockRng(1),
-// MockClock(1000), a fresh MockManager and a MockRadio tuned so a received flood
-// packet is processed in the same loop call (est airtime 0 -> delay 0 < 50).
-priv fn bcm_make_node(move role: meshblood.core.BaseChatMesh) -> meshblood.core.MeshNode<meshblood.core.BaseChatMesh, meshblood.routing.SimpleMeshTables, MockRng, MockClock, MockManager, MockRadio> {
+// ── BcmRole: test role wrapper for the MeshNode composition ──────────────────
+
+// MeshNodeHost<H, T> pairs a role implementing MeshHooks + HostServices with the Mesh
+// state. BaseChatMesh implements only MeshHooks (slice 12a; it gains its own services in
+// slice 12b), so this test-local role wraps the chat state together with the MockRng,
+// MockClock and MockManager services: MeshHooks forwards to h.chat, HostServices to the
+// mocks (same delegation as MeshTestHost in mesh_tests.blood).
+priv struct BcmRole {
+    pub chat: meshblood.core.BaseChatMesh,
+    pub rng: MockRng,
+    pub clock: MockClock,
+    pub mgr: MockManager
+}
+
+impl meshblood.core.MeshHooks for BcmRole {
+    fn allow_packet_forward(h: Self, pkt: meshblood.core.Packet) -> bool {
+        h.chat.allow_packet_forward(pkt)
+    }
+
+    fn get_retransmit_delay(mut h: Self, pkt: meshblood.core.Packet) -> u32 {
+        h.chat.get_retransmit_delay(pkt)
+    }
+
+    fn get_direct_retransmit_delay(mut h: Self, pkt: meshblood.core.Packet) -> u32 {
+        h.chat.get_direct_retransmit_delay(pkt)
+    }
+
+    fn get_extra_ack_transmit_count(h: Self) -> u8 {
+        h.chat.get_extra_ack_transmit_count()
+    }
+
+    fn filter_recv_flood_packet(mut h: Self, pkt: meshblood.core.Packet) -> bool {
+        h.chat.filter_recv_flood_packet(pkt)
+    }
+
+    fn search_peers_by_hash(mut h: Self, hash: [u8]) -> i64 {
+        h.chat.search_peers_by_hash(hash)
+    }
+
+    fn get_peer_shared_secret(mut h: Self, mut dest_secret: [u8], peer_idx: i64) {
+        h.chat.get_peer_shared_secret(mut dest_secret, peer_idx)
+    }
+
+    fn on_peer_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8]) {
+        h.chat.on_peer_data_recv(mut pkt, typ, sender_idx, secret, data)
+    }
+
+    fn on_trace_recv(mut h: Self, mut pkt: meshblood.core.Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8) {
+        h.chat.on_trace_recv(mut pkt, tag, auth_code, flags, path_snrs, path_hashes, path_len)
+    }
+
+    fn on_peer_path_recv(mut h: Self, mut pkt: meshblood.core.Packet, sender_idx: i64, secret: [u8], path: [u8], path_len: u8, extra_type: u8, extra: [u8]) -> bool {
+        h.chat.on_peer_path_recv(mut pkt, sender_idx, secret, path, path_len, extra_type, extra)
+    }
+
+    fn on_advert_recv(mut h: Self, mut pkt: meshblood.core.Packet, id: meshblood.core.Identity, timestamp: u32, app_data: [u8]) {
+        h.chat.on_advert_recv(mut pkt, id, timestamp, app_data)
+    }
+
+    fn on_anon_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, secret: [u8], sender: meshblood.core.Identity, data: [u8]) {
+        h.chat.on_anon_data_recv(mut pkt, secret, sender, data)
+    }
+
+    fn on_path_recv(mut h: Self, mut pkt: meshblood.core.Packet, sender: meshblood.core.Identity, path: [u8], path_len: u8, extra_type: u8, extra: [u8]) {
+        h.chat.on_path_recv(mut pkt, sender, path, path_len, extra_type, extra)
+    }
+
+    fn on_control_data_recv(mut h: Self, mut pkt: meshblood.core.Packet) {
+        h.chat.on_control_data_recv(mut pkt)
+    }
+
+    fn on_raw_data_recv(mut h: Self, mut pkt: meshblood.core.Packet) {
+        h.chat.on_raw_data_recv(mut pkt)
+    }
+
+    fn search_channels_by_hash(mut h: Self, hash: [u8], mut channels: [meshblood.core.GroupChannel], max_matches: i64) -> i64 {
+        h.chat.search_channels_by_hash(hash, mut channels, max_matches)
+    }
+
+    fn on_group_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, typ: u8, channel: meshblood.core.GroupChannel, data: [u8]) {
+        h.chat.on_group_data_recv(mut pkt, typ, channel, data)
+    }
+
+    fn on_ack_recv(mut h: Self, mut pkt: meshblood.core.Packet, ack_crc: u32) {
+        h.chat.on_ack_recv(mut pkt, ack_crc)
+    }
+}
+
+// HostServices: the clock, RNG and packet manager the role owns (same delegation as
+// MeshTestHost in mesh_tests.blood).
+impl meshblood.core.HostServices for BcmRole {
+    fn now_ms(mut s: Self) -> u64 {
+        s.clock.now
+    }
+
+    fn rng_next_int(mut s: Self, min: u32, max: u32) -> u32 {
+        meshblood.core.rng_next_int(mut s.rng, min, max)
+    }
+
+    fn rng_random(mut s: Self, mut dest: [u8]) {
+        s.rng.random(mut dest)
+    }
+
+    fn pkt_alloc(mut s: Self) -> Option<meshblood.core.Packet> {
+        s.mgr.alloc_new()
+    }
+
+    fn pkt_free(mut s: Self, move pkt: meshblood.core.Packet) {
+        s.mgr.free(move pkt)
+    }
+
+    fn pkt_queue_outbound(mut s: Self, move pkt: meshblood.core.Packet, priority: u8, scheduled_for: u64) {
+        s.mgr.queue_outbound(move pkt, priority, scheduled_for)
+    }
+
+    fn pkt_next_outbound(mut s: Self, now: u64) -> Option<meshblood.core.Packet> {
+        s.mgr.get_next_outbound(now)
+    }
+
+    fn pkt_outbound_count(mut s: Self, now: u64) -> i64 {
+        s.mgr.get_outbound_count(now)
+    }
+
+    fn pkt_queue_inbound(mut s: Self, move pkt: meshblood.core.Packet, scheduled_for: u64) {
+        s.mgr.queue_inbound(move pkt, scheduled_for)
+    }
+
+    fn pkt_next_inbound(mut s: Self, now: u64) -> Option<meshblood.core.Packet> {
+        s.mgr.get_next_inbound(now)
+    }
+}
+
+// MeshNode with the BcmRole (the BaseChatMesh chat state plus MockRng(1), MockClock(1000)
+// and a fresh MockManager), self identity bcm_self_id(), and a MockRadio tuned so a
+// received flood packet is processed in the same loop call (est airtime 0 -> delay 0 < 50).
+priv fn bcm_make_node(move chat: meshblood.core.BaseChatMesh) -> meshblood.core.MeshNode<BcmRole, meshblood.routing.SimpleMeshTables, MockRadio> {
     let tables: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
     let mesh: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(tables)
     mesh.self_id = bcm_self_id()
-    let rng: MockRng = MockRng.new(1u32)
-    let clock: MockClock = MockClock.new(1000u64)
-    let mgr: MockManager = MockManager.new()
-    let core: meshblood.core.MeshNodeCore<meshblood.core.BaseChatMesh, MockRng, MockClock, MockManager> = meshblood.core.MeshNodeCore.new(move role, move rng, move clock, move mgr)
-    let host: meshblood.core.MeshNodeHost<meshblood.core.BaseChatMesh, meshblood.routing.SimpleMeshTables, MockRng, MockClock, MockManager> = meshblood.core.MeshNodeHost.new(move core, move mesh)
+    let role: BcmRole = BcmRole { chat: move chat, rng: MockRng.new(1u32), clock: MockClock.new(1000u64), mgr: MockManager.new() }
+    let host: meshblood.core.MeshNodeHost<BcmRole, meshblood.routing.SimpleMeshTables> = meshblood.core.MeshNodeHost.new(move role, move mesh)
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
     let r: MockRadio = MockRadio.new()
     r.est_airtime_per_byte = 0u32
     r.score = 0.5f32
     r.last_snr = 6.0f32
     r.last_rssi = 0.0f32 - 90.0f32
-    let node: meshblood.core.MeshNode<meshblood.core.BaseChatMesh, meshblood.routing.SimpleMeshTables, MockRng, MockClock, MockManager, MockRadio> = meshblood.core.MeshNode.new(move host, move d, move r)
+    let node: meshblood.core.MeshNode<BcmRole, meshblood.routing.SimpleMeshTables, MockRadio> = meshblood.core.MeshNode.new(move host, move d, move r)
     node
 }
 
@@ -145,7 +280,7 @@ test "base_chat_mesh: contact flag helpers report the documented bits" {
 
 test "base_chat_mesh: a forged text packet under the zero secret is rejected when the anon slots are empty" {
     let role: meshblood.core.BaseChatMesh = meshblood.core.BaseChatMesh.new(bcm_self_id())
-    let node: meshblood.core.MeshNode<meshblood.core.BaseChatMesh, meshblood.routing.SimpleMeshTables, MockRng, MockClock, MockManager, MockRadio> = bcm_make_node(move role)
+    let node: meshblood.core.MeshNode<BcmRole, meshblood.routing.SimpleMeshTables, MockRadio> = bcm_make_node(move role)
 
     // PAYLOAD_TYPE_TXT_MSG addressed to self_id (0x42), src_hash 0x00, encrypted and
     // MAC'd under the all-zero 32-byte key that an empty ContactInfo slot derives.
@@ -186,9 +321,9 @@ test "base_chat_mesh: a forged text packet under the zero secret is rejected whe
     // the packet reached the mesh receive path ...
     assert node.d.n_recv_flood == 1u32
     // ... but no empty anon slot matched the null src_hash, so no peer data was delivered
-    assert node.host.core.role.peer_data_calls == 0u64
+    assert node.host.role.chat.peer_data_calls == 0u64
     let zero_hash: [u8; 1] = [0u8; 1]
-    assert node.host.core.role.search_peers_by_hash(zero_hash) == 0i64
+    assert node.host.role.chat.search_peers_by_hash(zero_hash) == 0i64
 }
 
 test "base_chat_mesh: search_peers_by_hash skips empty anon slots and finds a real zero-prefix peer" {

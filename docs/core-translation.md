@@ -1143,3 +1143,35 @@ anon slots, bootstrap_rtc_time.
 - Whole suite 233/233; evidence `docs/evidence/m3-slice11-tests.log`. Ledger: `ChannelDetails.h`
   and `ContactInfo.h` host verified; `BaseChatMesh.cpp/.h` stay inventoried (slice-12
   placeholders are listed in the module header and the evidence log).
+
+### Slice 12a — MeshNode composition change: roles own their services
+
+The M2 composition (`MeshNodeCore<H,G,C,M>` holding role + rng/clock/mgr, `MeshNodeHost`
+holding core + mesh) cannot support roles that send: upstream `BaseChatMesh` (and every role)
+calls `Mesh::sendFlood/sendDirect/createDatagram` from inside its hooks, and with the services
+inside the wrapper a role function could never call `Mesh.send_flood(mut m, mut h, mut d, …)`
+with a host that is not the role itself (`aliased_call_arguments`). Upstream roles ARE the
+`Mesh` subclass; the Blood shape that preserves that reach is:
+
+    pub struct MeshNodeHost<H: MeshHooks + HostServices, T: MeshTables> { pub role: H, pub mesh: Mesh<T> }
+    impl DispatcherHost for MeshNodeHost<H, T>        // on_recv_packet -> Mesh.on_recv_packet(mut h.mesh, mut h.role, mut d, mut pkt)
+    impl HostServices for MeshNodeHost<H, T>          // forwards to h.role
+    pub struct MeshNode<H: MeshHooks + HostServices, T: MeshTables, R: Radio> { pub host: MeshNodeHost<H,T>, pub d: Dispatcher, pub radio: R }
+    MeshNode.begin / MeshNode.r#loop -> Dispatcher.begin/r#loop(mut n.d, mut n.host, mut n.radio)
+
+`MeshNodeCore` is removed. A role struct now holds its platform services as fields (rng, clock,
+mgr; RTC clock where the role needs it) and implements `MeshHooks + HostServices` itself (the
+test role `MeshTestHost` already did). Any role method can then be called as
+`Role.method(mut n.host.role, mut n.host.mesh, mut n.d, …)` — all disjoint fields — and inside it
+`Mesh.send_flood(mut m, mut h.role, mut d, …)` type-checks with the role as the hook host.
+`DispatcherHost.get_cad_fail_retry_delay(mut h)` on `MeshNodeHost` uses
+`h.role.rng_next_int(1, 4) * 120` (HostServices), the same value as
+`default_mesh_cad_fail_retry_delay` for a role whose RNG is its `rng` field.
+
+#### Slice 12a result (2027-01-01)
+
+- `src/core/mesh_node.blood` rewritten to the shape above; `MeshNodeCore` deleted. `MeshNodeHost.new(role, mesh)`, `MeshNode.new(host, d, radio)`; `get_cad_fail_retry_delay` = `role.rng_next_int(1,4) * 120`.
+- `tests/unit/mesh_node_tests.blood`: role `MeshTestHost` (owns MockRng/MockClock/MockManager) goes straight into `MeshNodeHost`; clock set to 1000 as before.
+- `tests/unit/base_chat_mesh_tests.blood`: temporary test-local `BcmRole { chat, rng, clock, mgr }` implementing `MeshHooks` (forwards to `chat`) + `HostServices`; `BaseChatMesh` gains its own services in slice 12b.
+- `src/core/txt_data_helpers.blood`: TXT_TYPE_*/DATA_TYPE_* constants and `str_helper_strncpy`, `str_helper_strzcpy`, `str_helper_is_blank`, `str_helper_from_hex`; `ftoa`/`ftoa3` deferred to the CommonCLI slice (`HELP-0052`/`HELP-0053` stay inventoried). 7 tests.
+- Suite 240/240. Evidence `docs/evidence/m3-slice12a-tests.log`.

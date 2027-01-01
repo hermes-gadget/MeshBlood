@@ -1,0 +1,110 @@
+// MeshBlood translation of upstream src/helpers/TxtDataHelpers.h and
+// src/helpers/TxtDataHelpers.cpp
+// (pinned at 0ec908371c9e3e6c9244edff323990cfcf794a88).
+//
+// Scope: the TXT_TYPE_* / DATA_TYPE_* constants and the StrHelper text helpers
+// (strncpy, strzcpy, isBlank, fromHex). ftoa and ftoa3 are deliberately NOT translated
+// here: they are a custom STM32 float formatter (an integer-only mantissa/exponent
+// decoder, plus snprintf for the fixed 3-decimal variant), needed only by the
+// CommonCLI slice. This module therefore stays partial; the parity ledger entries for
+// TxtDataHelpers.h and TxtDataHelpers.cpp remain inventoried (HELP-0053, HELP-0052).
+//
+// Differences from upstream's `const char*` + `buf_sz` signatures:
+//  * `dest.len()` is upstream's `buf_sz`; `src` is a Blood `str`, so `src.len()` is the
+//    content bound upstream finds by scanning for the NUL terminator. A NUL inside a
+//    Blood str would be copied as data, which a C string cannot carry.
+//  * An empty destination (`dest.len() == 0`, upstream `buf_sz == 0`) does nothing.
+//    Upstream's strncpy would still run its trailing `*dest = 0` past a zero-length
+//    buffer.
+//  * strncpy writes the text and the one terminator only; bytes after the terminator
+//    are left untouched, exactly as the TxtDataHelpers.cpp loop does (strzcpy is the
+//    padding one).
+// Authored from the pinned upstream source; not compiled or run by the author.
+namespace meshblood.core;
+
+// Text datagram types (TxtDataHelpers.h TXT_TYPE_*).
+pub const TXT_TYPE_PLAIN: u8 = 0
+pub const TXT_TYPE_CLI_DATA: u8 = 1
+pub const TXT_TYPE_SIGNED_PLAIN: u8 = 2
+pub const TXT_TYPE_CLI_COMMAND: u8 = 3
+
+// Data datagram types (TxtDataHelpers.h DATA_TYPE_*).
+pub const DATA_TYPE_RESERVED: u16 = 0
+pub const DATA_TYPE_DEV: u16 = 0xFFFF
+
+// StrHelper::strncpy(char* dest, const char* src, size_t buf_sz): copy at most
+// dest.len() - 1 bytes of src, then write a NUL at the next byte. Upstream truncates
+// when the source is longer, and so does this. Bytes after the terminator are left as
+// they were. An empty dest is a no-op (see the header).
+pub fn str_helper_strncpy(mut dest: [u8], src: str) {
+    let n: u64 = dest.len()
+    if n == 0u64 { return }
+    let limit: u64 = n - 1u64
+    let count: u64 = if src.len() < limit { src.len() } else { limit }
+    let i: u64 = 0u64
+    while i < count {
+        dest[i] = src.byte(i)
+        i += 1u64
+    }
+    dest[count] = 0u8
+}
+
+// StrHelper::strzcpy(char* dest, const char* src, size_t buf_sz) ("pads with trailing
+// nulls"): copy at most dest.len() - 1 bytes of src, then zero every remaining byte of
+// dest. With a short source the whole tail is zeroed; with dest.len() == 1 the single
+// byte is zeroed and nothing is copied; an empty dest is a no-op.
+pub fn str_helper_strzcpy(mut dest: [u8], src: str) {
+    let n: u64 = dest.len()
+    if n == 0u64 { return }
+    let limit: u64 = n - 1u64
+    let count: u64 = if src.len() < limit { src.len() } else { limit }
+    let i: u64 = 0u64
+    while i < count {
+        dest[i] = src.byte(i)
+        i += 1u64
+    }
+    while i < n {
+        dest[i] = 0u8
+        i += 1u64
+    }
+}
+
+// StrHelper::isBlank(const char* str): true when every byte is a space (0x20); the
+// empty string is blank. Upstream's scan ends at the NUL terminator, which is
+// `s.len()` here; any other byte - tab, CR, a letter - makes the string non-blank.
+pub fn str_helper_is_blank(s: str) -> bool {
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        if s.byte(i) != ' ' { return false }
+        i += 1u64
+    }
+    true
+}
+
+// StrHelper::fromHex(const char* src): read the leading hex digits ('0'..'9', 'A'..'F',
+// 'a'..'f') into a u32, shifting the accumulator left 4 bits and OR-ing each digit in.
+// Scanning stops at the first byte that is not a hex digit, so a "0x" prefix parses as
+// the single digit 0 and the empty string is 0. Digits shifted past bit 31 drop off,
+// matching C's unsigned uint32_t arithmetic ("1FFFFFFFF" -> 0xFFFFFFFF).
+pub fn str_helper_from_hex(s: str) -> u32 {
+    let n: u64 = s.len()
+    let value: u32 = 0u32
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = s.byte(i)
+        let digit: u32 = 0u32
+        if c >= '0' && c <= '9' {
+            digit = (c - '0').to_u32()
+        } else if c >= 'A' && c <= 'F' {
+            digit = (c - 'A').to_u32() + 10u32
+        } else if c >= 'a' && c <= 'f' {
+            digit = (c - 'a').to_u32() + 10u32
+        } else {
+            break
+        }
+        value = (value << 4u32) | digit
+        i += 1u64
+    }
+    value
+}

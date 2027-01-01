@@ -160,7 +160,12 @@ def main() -> int:
                 upstream_blob=new_blob,
             )
             old_blob = old_e.get("upstream_blob")
-            if old_blob and new_blob and old_blob != new_blob:
+            blob_missing = not isinstance(old_blob, str) or len(old_blob) != 40
+            blob_changed = bool(new_blob) and old_blob != new_blob
+            was_verified = (old_e.get("status") != "inventoried"
+                            or bool(old_e.get("evidence"))
+                            or bool(old_e.get("last_verified_commit")))
+            if (blob_missing or blob_changed) and was_verified:
                 entry.update(
                     status="inventoried",
                     reviewer=None,
@@ -169,8 +174,12 @@ def main() -> int:
                     evidence=[],
                 )
                 prev_notes = (old_e.get("notes") or "").strip()
-                note = (f"upstream blob changed {old_blob[:12]} -> {new_blob[:12]} "
-                        f"at pin {commit[:12]}; verification reset")
+                if blob_missing:
+                    note = ("upstream blob identity missing or invalid in the previous "
+                            f"manifest at pin {commit[:12]}; verification reset")
+                else:
+                    note = (f"upstream blob changed {old_blob[:12]} -> {new_blob[:12]} "
+                            f"at pin {commit[:12]}; verification reset")
                 entry["notes"] = f"{prev_notes}; {note}" if prev_notes else note
         else:
             counters[prefix] = counters.get(prefix, 0) + 1

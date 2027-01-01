@@ -17,12 +17,17 @@ transmit.
   occupied bandwidth and duty cycle against the applicable Ofcom technical conditions
   (IR 2030) and the device's limits.
 
-## Default state
+## Default state — requirements (not yet implemented)
 
-- RF is **disabled by default** at boot in every lab firmware and test harness.
-- Transmit is refused unless a verified allowlisted legacy profile is explicitly selected.
-- The refusal is validated offline, after cold boot, after reset, after configuration restore and
+The following are requirements for the lab firmware and test harnesses once they exist:
+
+- RF **disabled by default** at boot.
+- Transmit refused unless a verified allowlisted legacy profile is explicitly selected.
+- The refusal validated offline, after cold boot, after reset, after configuration restore and
   after any role change.
+
+**Status: none of this is implemented or validated.** No MeshBlood firmware or test harness exists
+yet, the allowlist below is empty, and no RF transmission is authorised.
 
 ## Allowlist
 
@@ -48,6 +53,7 @@ conditions and the lab hardware, and the result is recorded in this table with i
 
 ## Scope of this policy
 
-This is a lab-test restriction. The general MeshBlood release preserves upstream configuration
-parity, including support for the narrow profile; the restriction lives in the lab test
-configuration and in the test procedure, not in the product feature set.
+This is a lab-test restriction. No general MeshBlood release or lab configuration exists yet. A
+general release, when prepared, is intended to preserve upstream configuration parity, including
+support for the narrow profile, with the restriction living in the lab test configuration and the
+test procedure rather than the product feature set.

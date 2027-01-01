@@ -59,6 +59,13 @@ pub fn Identity.from_hex(pub_hex: str) -> Identity {
     Identity { pub_key: key }
 }
 
+// Upstream Identity::Identity(const uint8_t* _pub) (Identity.cpp): memcpy(pub_key, _pub,
+// PUB_KEY_SIZE) — the 32 raw public-key bytes become the identity (no validation upstream
+// either). Slice 7 addition; used by Mesh.cpp where a peer's public key is already a buffer.
+pub fn Identity.from_bytes(pub_key: [u8; 32]) -> Identity {
+    Identity { pub_key: pub_key }
+}
+
 // Upstream Identity::copyHashTo(uint8_t* dest[, uint8_t len]): the path hash is
 // just a prefix of pub_key, so this copies the first dest.len() bytes of
 // pub_key and returns the number of bytes copied. Upstream has a fixed

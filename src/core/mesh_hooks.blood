@@ -1,0 +1,221 @@
+// MeshBlood translation of the upstream Mesh.h hook interfaces — MeshTables, RNG, RTCClock,
+// GroupChannel and the Mesh class virtuals — plus the generic Mesh state that carries them.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/core-translation.md, "Slice 7 — src/core/mesh_hooks.blood and
+// src/core/mesh.blood".
+//
+// C++ virtual interfaces become Blood traits with named receivers (the slice-3 pattern).
+// Blood traits have no default bodies, so each upstream default body is described in the doc
+// comment of its method, and the two defaults that need an RNG are published as helper
+// functions at the end of this file. A role implementing MeshHooks either calls those helpers
+// or returns its own answer.
+//
+// Authored against the contract; not compiled or run by the author.
+namespace meshblood.core;
+
+// Upstream Mesh.h class GroupChannel: the channel's 1-byte hash (PATH_HASH_SIZE) and its
+// 32-byte secret (PUB_KEY_SIZE).
+@derive(Copy)
+pub struct GroupChannel {
+    pub hash: [u8; 1],
+    pub secret: [u8; 32]
+}
+
+// Upstream Mesh.h class MeshTables: the duplicate-detection table Mesh consults for every
+// packet it may forward or re-seen packet it receives.
+pub trait MeshTables {
+    // Upstream MeshTables::wasSeen(const Packet*) (pure virtual). True when the packet's hash
+    // is already recorded; SimpleMeshTables also counts the hit in its per-route-type duplicate
+    // counters. The query itself does not insert the hash.
+    fn was_seen(mut t: Self, pkt: Packet) -> bool;
+
+    // Upstream MeshTables::markSeen(const Packet*) (pure virtual): record the packet's hash.
+    fn mark_seen(mut t: Self, pkt: Packet);
+
+    // Upstream MeshTables::clear(const Packet*) (pure virtual): remove the packet's hash from
+    // the table.
+    fn clear(mut t: Self, pkt: Packet);
+}
+
+// Upstream Utils.h class RNG: the platform random source.
+pub trait Rng {
+    // Upstream RNG::nextInt(uint32_t _min, uint32_t _max) (Utils.cpp): draws one u32 from
+    // random() and returns (num % (_max - _min)) + _min, i.e. _min inclusive, _max exclusive.
+    // The modulo arithmetic is the implementation's; this trait only fixes the contract.
+    fn next_int(mut g: Self, min: u32, max: u32) -> u32;
+
+    // Upstream RNG::random(uint8_t* dest, size_t sz) (pure virtual): fill dest with random
+    // bytes. Slice length plays upstream's sz.
+    fn random(mut g: Self, mut dest: [u8]);
+}
+
+// Upstream MeshCore.h class RTCClock: the real-time clock source (concrete there, a trait here
+// because the platform supplies it).
+pub trait RtcClock {
+    // Upstream RTCClock::getCurrentTime(): the current time in UNIX epoch seconds.
+    fn get_current_time(mut c: Self) -> u32;
+}
+
+// Upstream Mesh.h class Mesh virtual hooks. These are the calls Mesh.cpp makes back into the
+// role (a repeater, a room server, a companion, ...) while routing a received packet and while
+// preparing a retransmission. Parameter notes from Mesh.h:
+//  * `pkt` is always the packet being processed; the role may read it freely.
+//  * `secret` slices hold the ECDH shared secret (PUB_KEY_SIZE = 32 bytes).
+//  * `data` / `extra` / `path` slices carry upstream's (pointer, len) pairs; the slice length
+//    already bounds the bytes that were actually received or decoded.
+//  * `sender_idx` / `peer_idx` are indices in [0, n) where n is what the matching
+//    search_peers_by_hash call returned.
+//
+// Upstream defaults (Mesh.cpp lines 14-39 and the inline bodies in Mesh.h) are noted per
+// method. Mesh.cpp's own overrides — allowPacketForward, getRetransmitDelay,
+// getDirectRetransmitDelay, getExtraAckTransmitCount, searchPeersByHash,
+// searchChannelsByHash and the DispatcherHost.getCADFailRetryDelay override — are the
+// defaults a role inherits unless it overrides them.
+pub trait MeshHooks {
+    // Upstream Mesh::allowPacketForward(const Packet*) -> false ("Transport NOT enabled").
+    // Return true when this node is willing to forward (retransmit) the given packet; it is the
+    // role's job to make sure any packet is transmitted only once per node.
+    fn allow_packet_forward(h: Self, pkt: Packet) -> bool;
+
+    // Upstream Mesh::getRetransmitDelay(const Packet*): the flood retransmit delay in
+    // milliseconds. Default body (Mesh.cpp 17-20):
+    //   t = (_radio->getEstAirtimeFor(packet->getRawLength()) * 52 / 50) / 2;
+    //   return _rng->nextInt(0, 5) * t;
+    // i.e. a random 0..4 multiple of half the estimated airtime (plus 4%). The helper
+    // default_get_retransmit_delay below reproduces that default exactly.
+    fn get_retransmit_delay(mut h: Self, pkt: Packet) -> u32;
+
+    // Upstream Mesh::getDirectRetransmitDelay(const Packet*) -> 0 (by default no delay): the
+    // delay in milliseconds applied to a DIRECT-mode retransmission.
+    fn get_direct_retransmit_delay(mut h: Self, pkt: Packet) -> u32;
+
+    // Upstream Mesh::getExtraAckTransmitCount() const -> 0: the number of extra direct ACK
+    // transmissions wanted in addition to the normal one.
+    fn get_extra_ack_transmit_count(h: Self) -> u8;
+
+    // Upstream Mesh::filterRecvFloodPacket(Packet*) (inline body in Mesh.h) -> false. Called
+    // before the packet is dispatched to the on_* methods; return true if the given packet
+    // should NOT be processed.
+    fn filter_recv_flood_packet(mut h: Self, pkt: Packet) -> bool;
+
+    // Upstream Mesh::searchPeersByHash(const uint8_t* hash) -> 0 ("not found"): number of
+    // peers whose hash matches. `hash` is the PATH_HASH_SIZE-byte prefix (the slice length is
+    // the length to compare). The returned count defines the index range handed to
+    // get_peer_shared_secret, on_peer_data_recv, on_peer_path_recv and on_trace_recv.
+    fn search_peers_by_hash(mut h: Self, hash: [u8]) -> i64;
+
+    // Upstream Mesh::getPeerSharedSecret(uint8_t* dest_secret, int peer_idx) { } (empty): copy
+    // the ECDH shared secret for `peer_idx` into dest_secret (PUB_KEY_SIZE bytes; it is the
+    // already-computed secret when available). Default leaves dest_secret untouched.
+    fn get_peer_shared_secret(mut h: Self, mut dest_secret: [u8], peer_idx: i64);
+
+    // Upstream Mesh::onPeerDataRecv(Packet*, uint8_t type, int sender_idx, const uint8_t*
+    // secret, uint8_t* data, size_t len) { } (empty): a decrypted data packet from a known
+    // peer. `typ` is PAYLOAD_TYPE_TXT_MSG, PAYLOAD_TYPE_REQ or PAYLOAD_TYPE_RESPONSE;
+    // `sender_idx` is a peer index from search_peers_by_hash; `secret` is the shared secret
+    // (handy for sending a response); `data` is the decrypted payload. May arrive multiple
+    // times per sender/message id through different routes.
+    fn on_peer_data_recv(mut h: Self, pkt: Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8]);
+
+    // Upstream Mesh::onTraceRecv(Packet*, uint32_t tag, uint32_t auth_code, uint8_t flags,
+    // const uint8_t* path_snrs, const uint8_t* path_hashes, uint8_t path_len) { } (empty): a
+    // TRACE packet has reached the end of its given path (possibly initiated by another node).
+    // `path_snrs` holds one SNR*4 byte per hop and `path_hashes` one hash per hop, both
+    // `path_len` bytes long.
+    fn on_trace_recv(mut h: Self, pkt: Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8);
+
+    // Upstream Mesh::onPeerPathRecv(Packet*, int sender_idx, const uint8_t* secret, uint8_t*
+    // path, uint8_t path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len) ->
+    // false: a path TO peer `sender_idx` has been received (with optional `extra` data
+    // encoded). Return true when the path is accepted and a reciprocal path should be sent.
+    // May arrive multiple times per sender through different routes.
+    fn on_peer_path_recv(mut h: Self, pkt: Packet, sender_idx: i64, secret: [u8], path: [u8], path_len: u8, extra_type: u8, extra: [u8]) -> bool;
+
+    // Upstream Mesh::onAdvertRecv(Packet*, const Identity& id, uint32_t timestamp, const
+    // uint8_t* app_data, size_t app_data_len) { } (empty): a new incoming advertisement. May
+    // arrive multiple times per id/timestamp through different routes.
+    fn on_advert_recv(mut h: Self, pkt: Packet, id: Identity, timestamp: u32, app_data: [u8]);
+
+    // Upstream Mesh::onAnonDataRecv(Packet*, const uint8_t* secret, const Identity& sender,
+    // uint8_t* data, size_t len) { } (empty): a decrypted (now plain) data packet. `secret` is
+    // the ECDH shared secret, `sender` the public key the sender supplied, `data` the
+    // decrypted payload. May arrive multiple times per sender/contents through different
+    // routes.
+    fn on_anon_data_recv(mut h: Self, pkt: Packet, secret: [u8], sender: Identity, data: [u8]);
+
+    // Upstream Mesh::onPathRecv(Packet*, Identity& sender, uint8_t* path, uint8_t path_len,
+    // uint8_t extra_type, uint8_t* extra, uint8_t extra_len) { } (empty): a path TO `sender`
+    // has been received (with optional `extra` data encoded). May arrive multiple times per
+    // sender through different routes. Declared upstream but never called by Mesh.cpp
+    // (contract note); implemented for completeness.
+    fn on_path_recv(mut h: Self, pkt: Packet, sender: Identity, path: [u8], path_len: u8, extra_type: u8, extra: [u8]);
+
+    // Upstream Mesh::onControlDataRecv(Packet*) { } (empty): a control packet (direct,
+    // zero-hop) has been received.
+    fn on_control_data_recv(mut h: Self, pkt: Packet);
+
+    // Upstream Mesh::onRawDataRecv(Packet*) { } (empty): a packet with
+    // PAYLOAD_TYPE_RAW_CUSTOM has been received.
+    fn on_raw_data_recv(mut h: Self, pkt: Packet);
+
+    // Upstream Mesh::searchChannelsByHash(const uint8_t* hash, GroupChannel channels[], int
+    // max_matches) -> 0 ("not found"): fill `channels` with up to `max_matches` matching
+    // GroupChannels and return the number of channels whose hash matches. `channels` is a
+    // caller-provided buffer; matches are written at 0..n.
+    fn search_channels_by_hash(mut h: Self, hash: [u8], mut channels: [GroupChannel], max_matches: i64) -> i64;
+
+    // Upstream Mesh::onGroupDataRecv(Packet*, uint8_t type, const GroupChannel& channel, uint8_t*
+    // data, size_t len) { } (empty): an encrypted group data packet has been decrypted.
+    // `typ` is PAYLOAD_TYPE_GRP_TXT or PAYLOAD_TYPE_GRP_DATA, `channel` the matching
+    // GroupChannel, `data` the decrypted payload. The same payload may arrive multiple times
+    // through different routes.
+    fn on_group_data_recv(mut h: Self, pkt: Packet, typ: u8, channel: GroupChannel, data: [u8]);
+
+    // Upstream Mesh::onAckRecv(Packet*, uint32_t ack_crc) { } (empty): a simple ACK packet has
+    // been received; `ack_crc` is the 4-byte CRC of the packet being acknowledged. The same
+    // ACK may arrive multiple times through different routes.
+    fn on_ack_recv(mut h: Self, pkt: Packet, ack_crc: u32);
+}
+
+// ── Upstream Mesh.cpp default bodies (traits have no default bodies) ──────────
+
+// Mesh::getRetransmitDelay default (Mesh.cpp 17-20):
+//   uint32_t t = (_radio->getEstAirtimeFor(packet->getRawLength()) * 52 / 50) / 2;
+//   return _rng->nextInt(0, 5)*t;
+// The arithmetic order is upstream's (multiply by 52, divide by 50, halve, then scale by the
+// random 0..4 draw). @overflow(wrap) keeps upstream's uint32_t wrap semantics; for real radio
+// airtimes the intermediate values are small.
+@overflow(wrap)
+pub fn default_get_retransmit_delay<R: Radio, G: Rng>(mut r: R, mut g: G, pkt: Packet) -> u32 {
+    let air: u32 = r.get_est_airtime_for(pkt.get_raw_length().to_i64())
+    let t: u32 = ((air * 52u32) / 50u32) / 2u32
+    g.next_int(0u32, 5u32) * t
+}
+
+// Mesh::getCADFailRetryDelay (Mesh.cpp 29-31), Mesh's override of the DispatcherHost hook:
+//   return _rng->nextInt(1, 4)*120;
+// 120 ms times a random 1..3 draw (next_int's max is exclusive).
+@overflow(wrap)
+pub fn default_mesh_cad_fail_retry_delay<G: Rng>(mut g: G) -> u32 {
+    g.next_int(1u32, 4u32) * 120u32
+}
+
+// ── Mesh state ───────────────────────────────────────────────────────────────
+
+// Upstream Mesh holds references to the RTC, RNG, MeshTables, Radio, clock and PacketManager
+// (Mesh.h members _rtc, _rng, _tables and the Dispatcher base). Here the Mesh state carries
+// only what Mesh.cpp itself reads directly — its own identity and the tables — and every
+// function takes the dispatcher state and the role host alongside (the slice-3 pattern).
+pub struct Mesh<T: MeshTables> {
+    pub self_id: LocalIdentity,
+    pub tables: T
+}
+
+// Upstream Mesh's constructor leaves self_id unset (the role assigns it); it starts zeroed
+// here. `tables` is moved into the struct.
+pub fn Mesh.new<T: MeshTables>(move tables: T) -> Mesh<T> {
+    Mesh {
+        self_id: LocalIdentity.new(),
+        tables: tables
+    }
+}

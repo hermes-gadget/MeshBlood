@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.23 — 2027-01-01 (slice 7: Mesh.cpp / Mesh.h)
+
+- `src/core/mesh_hooks.blood`: `GroupChannel`, `MeshTables`/`Rng`/`RtcClock` traits, `MeshHooks`
+  (18 hooks), `Mesh<T: MeshTables>` state, `default_get_retransmit_delay`, `default_mesh_cad_fail_retry_delay`.
+- `src/core/mesh.blood`: begin/loop, on_recv_packet (all payload types), route_recv_packet,
+  remove_self_from_path, forward_multipart_direct, route_direct_recv_acks, all create_* builders and
+  send_* functions; receive path uses the real Blood crypto/identity modules.
+- `Identity.from_bytes`, `impl MeshTables for SimpleMeshTables`, 21 mesh tests (`MeshTestHost`),
+  whole suite 175/175, check + lint clean. Ledger: `CORE-0005` (Mesh.cpp), `CORE-0006` (Mesh.h)
+  host verified. Evidence: `docs/evidence/m2-slice7-tests.log`.
+
 ## 0.0.22 — 2027-01-01 (slice 6: Stream port)
 
 - `src/core/stream.blood`: `Stream` trait (read_bytes, write_bytes, print_byte, print_str,

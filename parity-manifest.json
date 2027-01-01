@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T18:19:20Z",
+  "generated_at": "2027-01-01T18:39:40Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T18:19:20Z"
+    "latest_observed_checked_at": "2027-01-01T18:39:40Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -133,8 +133,8 @@
     "entries": 988,
     "lines": 128411,
     "by_status": {
-      "inventoried": 981,
-      "host verified": 7
+      "inventoried": 979,
+      "host verified": 9
     },
     "by_subsystem": {
       "arch:esp32": {
@@ -2473,19 +2473,67 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 740,
-      "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
+      "status": "host verified",
+      "requirement": "Mesh.cpp: receive dispatch for all payload types, flood/direct forwarding, ACK/multipart ACK handling, advert verification, peer/group/anon crypto, packet builders, sendFlood/sendDirect/sendZeroHop (+transport-code variants).",
+      "behaviour": "Complete. Mesh state is Mesh<T: MeshTables>{self_id, tables}; C++ virtuals are the MeshHooks trait (18 hooks) implemented by the role host; upstream default bodies published as default_get_retransmit_delay<R,G>, default_mesh_cad_fail_retry_delay<G> and documented per hook. Bounds guards only where upstream would read past a slice (documented in docs/core-translation.md slice 7). 21 host tests over the real crypto/identity path. C++ differential oracle pending.",
+      "destination": "src/core/mesh.blood; src/core/mesh_hooks.blood",
+      "symbols": [
+        "meshblood.core.Mesh.begin",
+        "meshblood.core.Mesh.r#loop",
+        "meshblood.core.Mesh.on_recv_packet",
+        "meshblood.core.Mesh.route_recv_packet",
+        "meshblood.core.Mesh.remove_self_from_path",
+        "meshblood.core.Mesh.forward_multipart_direct",
+        "meshblood.core.Mesh.route_direct_recv_acks",
+        "meshblood.core.Mesh.create_advert",
+        "meshblood.core.Mesh.create_path_return",
+        "meshblood.core.Mesh.create_path_return_hash",
+        "meshblood.core.Mesh.create_datagram",
+        "meshblood.core.Mesh.create_anon_datagram",
+        "meshblood.core.Mesh.create_group_datagram",
+        "meshblood.core.Mesh.create_ack",
+        "meshblood.core.Mesh.create_multi_ack",
+        "meshblood.core.Mesh.create_raw_data",
+        "meshblood.core.Mesh.create_trace",
+        "meshblood.core.Mesh.create_control_data",
+        "meshblood.core.Mesh.send_flood",
+        "meshblood.core.Mesh.send_flood_codes",
+        "meshblood.core.Mesh.send_direct",
+        "meshblood.core.Mesh.send_zero_hop",
+        "meshblood.core.Mesh.send_zero_hop_codes"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.mesh: create_ack and create_multi_ack lay out the payload",
+        "meshblood.tests.mesh: create_advert builds and signs the advert payload",
+        "meshblood.tests.mesh: create_advert rejects app data longer than MAX_ADVERT_DATA_SIZE",
+        "meshblood.tests.mesh: create_path_return appends a dummy type and four random bytes when extra is empty",
+        "meshblood.tests.mesh: create_path_return encrypts the path and the extra data",
+        "meshblood.tests.mesh: on_recv_packet ACK flood reports the crc",
+        "meshblood.tests.mesh: on_recv_packet ANON_REQ to self decrypts with the sender key",
+        "meshblood.tests.mesh: on_recv_packet GRP_TXT decrypts with the matching channel secret",
+        "meshblood.tests.mesh: on_recv_packet TRACE direct ending at self calls on_trace_recv",
+        "meshblood.tests.mesh: on_recv_packet TRACE direct through self retransmits with an SNR byte",
+        "meshblood.tests.mesh: on_recv_packet TXT_MSG to self decrypts the peer datagram and marks it do-not-retransmit",
+        "meshblood.tests.mesh: on_recv_packet advert calls on_advert_recv and releases when forwarding is off",
+        "meshblood.tests.mesh: on_recv_packet advert forwards with a delay and appends the self hash",
+        "meshblood.tests.mesh: on_recv_packet duplicate advert is dropped by the tables",
+        "meshblood.tests.mesh: remove_self_from_path drops the leading path entry",
+        "meshblood.tests.mesh: route_recv_packet appends the self hash and returns a delayed retransmit",
+        "meshblood.tests.mesh: send_direct TRACE appends the path to the payload at priority 5",
+        "meshblood.tests.mesh: send_direct copies the path and queues at priority 0",
+        "meshblood.tests.mesh: send_flood drops TRACE packets and invalid path_hash_size without queueing",
+        "meshblood.tests.mesh: send_flood marks flood routing, records the packet and queues by type",
+        "meshblood.tests.mesh: send_zero_hop clears the path and queues at priority 0"
+      ],
+      "evidence": [
+        "docs/evidence/m2-slice7-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "b6a0c43733f5c3f468a4860ed662fe5165843e68",
+      "notes": "Host-verified at b6a0c43: 21 mesh tests + dispatcher co-compile, whole suite 175/175. Differential oracle against unmodified Mesh.cpp still to be added.",
       "upstream_blob": "9dc42f0b04b59f8b70b91f611eda7d2078d71cc8"
     },
     {
@@ -2496,19 +2544,47 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 228,
-      "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
+      "status": "host verified",
+      "requirement": "Mesh.h: Mesh class interface \u2014 GroupChannel, virtual hooks, protected state (self_id, tables, rng, rtc), builders and senders.",
+      "behaviour": "Complete: class \u2192 generic struct Mesh<T> + MeshHooks trait; GroupChannel in mesh_hooks.blood; hooks and defaults as documented in the trait.",
+      "destination": "src/core/mesh.blood; src/core/mesh_hooks.blood",
+      "symbols": [
+        "meshblood.core.Mesh",
+        "meshblood.core.MeshHooks",
+        "meshblood.core.GroupChannel"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.mesh: create_ack and create_multi_ack lay out the payload",
+        "meshblood.tests.mesh: create_advert builds and signs the advert payload",
+        "meshblood.tests.mesh: create_advert rejects app data longer than MAX_ADVERT_DATA_SIZE",
+        "meshblood.tests.mesh: create_path_return appends a dummy type and four random bytes when extra is empty",
+        "meshblood.tests.mesh: create_path_return encrypts the path and the extra data",
+        "meshblood.tests.mesh: on_recv_packet ACK flood reports the crc",
+        "meshblood.tests.mesh: on_recv_packet ANON_REQ to self decrypts with the sender key",
+        "meshblood.tests.mesh: on_recv_packet GRP_TXT decrypts with the matching channel secret",
+        "meshblood.tests.mesh: on_recv_packet TRACE direct ending at self calls on_trace_recv",
+        "meshblood.tests.mesh: on_recv_packet TRACE direct through self retransmits with an SNR byte",
+        "meshblood.tests.mesh: on_recv_packet TXT_MSG to self decrypts the peer datagram and marks it do-not-retransmit",
+        "meshblood.tests.mesh: on_recv_packet advert calls on_advert_recv and releases when forwarding is off",
+        "meshblood.tests.mesh: on_recv_packet advert forwards with a delay and appends the self hash",
+        "meshblood.tests.mesh: on_recv_packet duplicate advert is dropped by the tables",
+        "meshblood.tests.mesh: remove_self_from_path drops the leading path entry",
+        "meshblood.tests.mesh: route_recv_packet appends the self hash and returns a delayed retransmit",
+        "meshblood.tests.mesh: send_direct TRACE appends the path to the payload at priority 5",
+        "meshblood.tests.mesh: send_direct copies the path and queues at priority 0",
+        "meshblood.tests.mesh: send_flood drops TRACE packets and invalid path_hash_size without queueing",
+        "meshblood.tests.mesh: send_flood marks flood routing, records the packet and queues by type",
+        "meshblood.tests.mesh: send_zero_hop clears the path and queues at priority 0"
+      ],
+      "evidence": [
+        "docs/evidence/m2-slice7-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "b6a0c43733f5c3f468a4860ed662fe5165843e68",
+      "notes": "Host-verified at b6a0c43.",
       "upstream_blob": "22bb5c6d5924fe0c183cc4ce69816f9bb0a78041"
     },
     {
@@ -4298,7 +4374,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "Partial at cfbdc96: full behaviour host-tested (11 tests); ESP32 File restoreFrom/saveTo deferred to the storage slice.",
+      "notes": "Partial: SimpleMeshTables packet dedup translated and MeshTables trait impl added (slice 7); saveTo/restoreFrom persistent storage still to come.",
       "upstream_blob": "956f36faa6ecf2260a7fbae981f3b970682197b7"
     },
     {

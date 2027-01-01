@@ -1,0 +1,873 @@
+// MeshBlood translation of upstream MeshCore src/Mesh.h + src/Mesh.cpp.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/core-translation.md, section "Slice 7 — src/core/mesh_hooks.blood
+// and src/core/mesh.blood".
+//
+// Mesh is the layer above Dispatcher. The C++ virtual hooks are the MeshHooks
+// trait, the tables are the T: MeshTables type parameter, and the dispatcher state,
+// millisecond clock, RNG and packet manager are passed alongside (the slice-3
+// pattern). Every MESH_DEBUG_PRINTLN call upstream is compiled out and omitted;
+// getLogDateTime() is not translated.
+//
+// Added bounds guards (upstream reads or writes past a slice; the upstream
+// arithmetic — the values stored into payload_len / path_len and the return codes —
+// is unchanged):
+//  * sub-slices handed to hooks, verify() and MACThenDecrypt are clamped to the
+//    184-byte payload (payload_len is only ever <= 184 in upstream use).
+//  * the TRACE self-hash compare is skipped when its [i+offset, i+offset+size)
+//    window would leave the payload.
+//  * the multipart / GRP channel index loops stop at the fixed table size.
+//  * create_multi_ack returns None when 1 + len would pass the payload end.
+//  * the peer PATH `extra_len` is clamped to 0 instead of wrapping when the
+//    decrypted length is shorter than the decoded header (malformed packet).
+namespace meshblood.core;
+
+// Mesh.cpp: #define MAX_COMBINED_PATH (MAX_PACKET_PAYLOAD - 2 - CIPHER_BLOCK_SIZE)
+priv const MAX_COMBINED_PATH: u64 = 166u64
+
+// ── helpers (upstream memcpy / uint32_t stores) ───────────────────────────────
+
+// memcpy(dest[off..off+n], src[0..n]). Upstream trusts its caller's buffer sizes;
+// this clamps to both slices so a short buffer cannot be overrun (every upstream
+// call site is in bounds).
+priv fn mesh_copy_into(mut dest: [u8], off: u64, src: [u8], n: u64) {
+    let dlen: u64 = dest.len()
+    let slen: u64 = src.len()
+    let i: u64 = 0u64
+    while i < n && i < slen && off + i < dlen {
+        dest[off + i] = src[i]
+        i += 1u64
+    }
+}
+
+// memcpy of a uint32_t on a little-endian target.
+priv fn mesh_read_u32_le(buf: [u8], off: u64) -> u32 {
+    let v: u32 = buf[off].to_u32()
+    v = v | (buf[off + 1u64].to_u32() << 8u32)
+    v = v | (buf[off + 2u64].to_u32() << 16u32)
+    v = v | (buf[off + 3u64].to_u32() << 24u32)
+    v
+}
+
+priv fn mesh_write_u32_le(mut buf: [u8], off: u64, v: u32) {
+    buf[off] = (v & 0xFFu32).to_u8()
+    buf[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    buf[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    buf[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+// (uint8_t)(int8_t)v: the low byte of a signed value (upstream
+// `pkt->path[pkt->path_len++] = (int8_t)(pkt->getSNR()*4)`).
+priv fn mesh_i8_byte(v: i8) -> u8 {
+    let w: i64 = v.to_i64()
+    if w < 0i64 { (256i64 + w).to_u8() } else { w.to_u8() }
+}
+
+// A zeroed GroupChannel array (upstream `GroupChannel channels[4]`).
+priv fn mesh_empty_channels() -> [GroupChannel; 4] {
+    [
+        GroupChannel { hash: [0u8; 1], secret: [0u8; 32] },
+        GroupChannel { hash: [0u8; 1], secret: [0u8; 32] },
+        GroupChannel { hash: [0u8; 1], secret: [0u8; 32] },
+        GroupChannel { hash: [0u8; 1], secret: [0u8; 32] }
+    ]
+}
+
+// ── Mesh.h / Mesh.cpp ────────────────────────────────────────────────────────
+
+// void Mesh::begin() { Dispatcher::begin(); }
+pub fn Mesh.begin<T: MeshTables, H: DispatcherHost, R: Radio, C: MillisecondClock, M: PacketManager>(
+    m: Mesh<T>, mut h: H, mut d: Dispatcher, mut r: R, mut c: C, mut mgr: M) {
+    Dispatcher.begin(mut d, mut h, mut r, mut c, mut mgr)
+}
+
+// void Mesh::loop() { Dispatcher::loop(); }
+pub fn Mesh.r#loop<T: MeshTables, H: DispatcherHost, R: Radio, C: MillisecondClock, M: PacketManager>(
+    m: Mesh<T>, mut h: H, mut d: Dispatcher, mut r: R, mut c: C, mut mgr: M) {
+    Dispatcher.r#loop(mut d, mut h, mut r, mut c, mut mgr)
+}
+
+// DispatcherAction Mesh::onRecvPacket(Packet* pkt)
+pub fn Mesh.on_recv_packet<T: MeshTables, H: MeshHooks, C: MillisecondClock, G: Rng, M: PacketManager>(
+    mut m: Mesh<T>, mut h: H, mut d: Dispatcher, mut c: C, mut g: G, mut mgr: M, mut pkt: Packet) -> u32 {
+    // plen is upstream's pkt->payload_len; pend clamps slices to the payload array.
+    let plen: u64 = pkt.payload_len.to_u64()
+    let pend: u64 = if plen > MAX_PACKET_PAYLOAD { MAX_PACKET_PAYLOAD } else { plen }
+    // upstream uses self_id (a LocalIdentity) through its Identity base methods.
+    let me: Identity = Identity.from_bytes(m.self_id.pub_key)
+
+    // TRACE packets are different: path_snrs live in path[], path_hashes in payload[i..]
+    if pkt.is_route_direct() && pkt.payload_type() == PAYLOAD_TYPE_TRACE {
+        if pkt.path_len.to_u64() < MAX_PATH_SIZE {
+            let i: u64 = 0u64
+            let trace_tag: u32 = mesh_read_u32_le(pkt.payload, i)
+            i += 4u64
+            let auth_code: u32 = mesh_read_u32_le(pkt.payload, i)
+            i += 4u64
+            let flags: u8 = pkt.payload[i]
+            i += 1u64
+            let path_sz: u8 = flags & 3u8   // NEW v1.11+: lower 2 bits is path hash size
+
+            // uint8_t len = pkt->payload_len - i; (u8 wrap kept, as upstream)
+            let len: u8 = plen.wrapping_sub(i).to_u8()
+            // uint16_t offset = (uint16_t)pkt->path_len << path_sz;  (raw path_len)
+            let offset: u16 = pkt.path_len << path_sz.to_u16()
+            if offset.to_u64() >= len.to_u64() {
+                // TRACE has reached end of given path
+                let avail: u64 = MAX_PACKET_PAYLOAD - i
+                let hlen: u64 = if len.to_u64() > avail { avail } else { len.to_u64() }
+                h.on_trace_recv(pkt, trace_tag, auth_code, flags, pkt.path, pkt.payload[i..i + hlen], len)
+            } else {
+                let hash_sz: u64 = 1u64 << path_sz.to_u64()
+                let at: u64 = i + offset.to_u64()
+                // upstream: self_id.isHashMatch(&pkt->payload[i + offset], 1 << path_sz)
+                // && allowPacketForward(pkt) && !_tables->wasSeen(pkt)
+                if at + hash_sz <= MAX_PACKET_PAYLOAD {
+                    if me.is_hash_match(pkt.payload[at..at + hash_sz]) {
+                        if h.allow_packet_forward(pkt) {
+                            if !m.tables.was_seen(pkt) {
+                                m.tables.mark_seen(pkt)
+                                // append SNR (Not hash!)
+                                pkt.path[pkt.path_len.to_u64()] = mesh_i8_byte((pkt.get_snr() * 4.0f32).to_i8())
+                                pkt.path_len = pkt.path_len + 1u16
+                                // schedule with priority 5 (for now), maybe make configurable?
+                                let dly: u32 = h.get_direct_retransmit_delay(pkt)
+                                return action_retransmit_delayed(5u8, dly)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return ACTION_RELEASE
+    }
+
+    // zero-hop control packets only (for this subset of payloads)
+    if pkt.is_route_direct() && pkt.payload_type() == PAYLOAD_TYPE_CONTROL && (pkt.payload[0] & 0x80u8) != 0u8 {
+        if pkt.path_hash_count() == 0u8 {
+            h.on_control_data_recv(pkt)
+        }
+        return ACTION_RELEASE
+    }
+
+    if pkt.is_route_direct() && pkt.path_hash_count() > 0u8 {
+        // check for 'early received' ACK
+        if pkt.payload_type() == PAYLOAD_TYPE_ACK {
+            let ai: u64 = 0u64
+            let ack_crc: u32 = mesh_read_u32_le(pkt.payload, ai)
+            ai += 4u64
+            if ai <= plen {
+                h.on_ack_recv(pkt, ack_crc)
+            }
+        }
+
+        // self_id.isHashMatch(pkt->path, pkt->getPathHashSize()) && allowPacketForward(pkt)
+        if me.is_hash_match(pkt.path[0u64..pkt.path_hash_size().to_u64()]) {
+            if h.allow_packet_forward(pkt) {
+                let dly: u32 = h.get_direct_retransmit_delay(pkt)
+                if pkt.payload_type() == PAYLOAD_TYPE_MULTIPART {
+                    return Mesh.forward_multipart_direct(mut m, mut h, mut d, mut c, mut mgr, mut pkt, dly)
+                } else if pkt.payload_type() == PAYLOAD_TYPE_ACK {
+                    if !m.tables.was_seen(pkt) {   // don't retransmit!
+                        m.tables.mark_seen(pkt)
+                        Mesh.remove_self_from_path(mut pkt)
+                        Mesh.route_direct_recv_acks(mut m, mut h, mut d, mut c, mut mgr, mut pkt, dly)
+                    }
+                    return ACTION_RELEASE
+                }
+
+                if !m.tables.was_seen(pkt) {
+                    m.tables.mark_seen(pkt)
+                    Mesh.remove_self_from_path(mut pkt)
+                    return action_retransmit_delayed(0u8, dly)   // Routed traffic is HIGHEST priority
+                }
+            }
+        }
+        // this node is NOT the next hop (OR this packet has already been forwarded)
+        return ACTION_RELEASE
+    }
+
+    if pkt.is_route_flood() {
+        if h.filter_recv_flood_packet(pkt) {
+            return ACTION_RELEASE
+        }
+    }
+
+    let action: u32 = ACTION_RELEASE
+    let typ: u8 = pkt.payload_type()
+
+    if typ == PAYLOAD_TYPE_ACK {
+        let ai: u64 = 0u64
+        let ack_crc: u32 = mesh_read_u32_le(pkt.payload, ai)
+        ai += 4u64
+        if ai <= plen {   // else: incomplete ACK packet
+            if !m.tables.was_seen(pkt) {
+                m.tables.mark_seen(pkt)
+                h.on_ack_recv(pkt, ack_crc)
+                action = Mesh.route_recv_packet(m, mut h, mut pkt)
+            }
+        }
+    } else if typ == PAYLOAD_TYPE_PATH || typ == PAYLOAD_TYPE_REQ || typ == PAYLOAD_TYPE_RESPONSE || typ == PAYLOAD_TYPE_TXT_MSG {
+        // uint8_t dest_hash = payload[i++]; uint8_t src_hash = payload[i++]; i is 2 here
+        let di: u64 = 2u64
+        if di + CIPHER_MAC_SIZE >= plen {
+            // incomplete data packet
+        } else if !m.tables.was_seen(pkt) {
+            m.tables.mark_seen(pkt)
+            // NOTE: upstream 'first packet wins' for flood paths; see Mesh.cpp comments.
+            if me.is_hash_match(pkt.payload[0u64..1u64]) {
+                // scan contacts DB for all matching hashes of src_hash (max 4 matches ATM)
+                let num: i64 = h.search_peers_by_hash(pkt.payload[1u64..2u64])
+                // for each matching contact, try to decrypt data
+                let found: bool = false
+                let j: i64 = 0i64
+                while j < num {
+                    let secret: [u8; 32] = [0u8; 32]
+                    h.get_peer_shared_secret(mut secret, j)
+
+                    // decrypt, checking MAC is valid
+                    let data: [u8; 184] = [0u8; 184]
+                    let dlen: u64 = mac_then_decrypt(secret, mut data, pkt.payload[di..pend])
+                    if dlen > 0u64 {   // success!
+                        if typ == PAYLOAD_TYPE_PATH {
+                            let k: u64 = 0u64
+                            let path_len8: u8 = data[k]
+                            k += 1u64
+                            if !Packet.is_valid_path_len(path_len8) {
+                                break   // reject bad encoding
+                            }
+                            let hsz: u8 = (path_len8 >> 6u8) + 1u8
+                            let hcnt: u8 = path_len8 & 63u8
+                            let pbytes: u64 = hsz.to_u64() * hcnt.to_u64()
+                            let path_off: u64 = k
+                            k += pbytes
+                            let extra_type: u8 = data[k] & 15u8   // upper 4 bits reserved for future use
+                            k += 1u64
+                            let extra_off: u64 = k
+                            // uint8_t extra_len = len - k; remainder of packet (may be zero padded)
+                            let extra_len: u8 = if dlen > k { (dlen - k).to_u8() } else { 0u8 }
+                            if h.on_peer_path_recv(pkt, j, secret, data[path_off..path_off + pbytes], path_len8, extra_type, data[extra_off..extra_off + extra_len.to_u64()]) {
+                                if pkt.is_route_flood() {
+                                    // send a reciprocal return path to sender, but send DIRECTLY!
+                                    let rp: Option<Packet> = Mesh.create_path_return_hash(
+                                        m, mut d, mut g, mut mgr, pkt.payload[1u64..2u64], secret, pkt.path,
+                                        pkt.path_len.to_u8(), 0u8, pkt.path[0u64..0u64])
+                                    match rp {
+                                        .Some(rpath) => {
+                                            Mesh.send_direct(mut m, mut d, mut c, mut mgr, move rpath, data[path_off..path_off + pbytes], path_len8, 500u32)
+                                        },
+                                        .None => {}
+                                    }
+                                }
+                            }
+                        } else {
+                            h.on_peer_data_recv(pkt, typ, j, secret, data[0u64..dlen])
+                        }
+                        found = true
+                        break
+                    }
+                    j += 1i64
+                }
+                if found {
+                    // packet was for this node, so don't retransmit
+                    pkt.mark_do_not_retransmit()
+                }
+            }
+            action = Mesh.route_recv_packet(m, mut h, mut pkt)
+        }
+    } else if typ == PAYLOAD_TYPE_ANON_REQ {
+        // uint8_t dest_hash = payload[0]; sender_pub_key = payload[1..33]; i = 33
+        let ai: u64 = 1u64 + PUB_KEY_SIZE
+        if ai + 2u64 >= plen {
+            // incomplete data packet
+        } else if !m.tables.was_seen(pkt) {
+            m.tables.mark_seen(pkt)
+            if me.is_hash_match(pkt.payload[0u64..1u64]) {
+                let sender_key: [u8; 32] = [0u8; 32]
+                mesh_copy_into(mut sender_key, 0u64, pkt.payload[1u64..1u64 + PUB_KEY_SIZE], PUB_KEY_SIZE)
+                let sender: Identity = Identity.from_bytes(sender_key)
+                let secret: [u8; 32] = m.self_id.calc_shared_secret(sender.pub_key)
+
+                // decrypt, checking MAC is valid
+                let data: [u8; 184] = [0u8; 184]
+                let dlen: u64 = mac_then_decrypt(secret, mut data, pkt.payload[ai..pend])
+                if dlen > 0u64 {   // success!
+                    h.on_anon_data_recv(pkt, secret, sender, data[0u64..dlen])
+                    pkt.mark_do_not_retransmit()
+                }
+            }
+            action = Mesh.route_recv_packet(m, mut h, mut pkt)
+        }
+    } else if typ == PAYLOAD_TYPE_GRP_DATA || typ == PAYLOAD_TYPE_GRP_TXT {
+        // uint8_t channel_hash = payload[0]; macAndData = payload[1..]; i = 1
+        let gi: u64 = 1u64
+        if gi + 2u64 >= plen {
+            // incomplete data packet
+        } else if !m.tables.was_seen(pkt) {
+            m.tables.mark_seen(pkt)
+            // scan channels DB for all matching hashes of channel_hash (max 4 matches ATM)
+            let channels: [GroupChannel; 4] = mesh_empty_channels()
+            let num: i64 = h.search_channels_by_hash(pkt.payload[0u64..1u64], mut channels, 4i64)
+            let j: i64 = 0i64
+            while j < num && j < 4i64 {
+                // decrypt, checking MAC is valid
+                let data: [u8; 184] = [0u8; 184]
+                let dlen: u64 = mac_then_decrypt(channels[j.to_u64()].secret, mut data, pkt.payload[gi..pend])
+                if dlen > 0u64 {   // success!
+                    let ch: GroupChannel = GroupChannel { hash: channels[j.to_u64()].hash, secret: channels[j.to_u64()].secret }
+                    h.on_group_data_recv(pkt, typ, ch, data[0u64..dlen])
+                    break
+                }
+                j += 1i64
+            }
+            action = Mesh.route_recv_packet(m, mut h, mut pkt)
+        }
+    } else if typ == PAYLOAD_TYPE_ADVERT {
+        let i: u64 = 0u64
+        let pub32: [u8; 32] = [0u8; 32]
+        mesh_copy_into(mut pub32, 0u64, pkt.payload[0u64..PUB_KEY_SIZE], PUB_KEY_SIZE)
+        i += PUB_KEY_SIZE
+        let timestamp: u32 = mesh_read_u32_le(pkt.payload, i)
+        i += 4u64
+        let sig_off: u64 = i
+        i += SIGNATURE_SIZE
+
+        if i <= plen {   // else: incomplete advertisement packet
+            let id: Identity = Identity.from_bytes(pub32)
+            // self_id.matches(id.pub_key) skips a SELF advert packet
+            if !me.matches_pub_key(pub32) && !m.tables.was_seen(pkt) {
+                m.tables.mark_seen(pkt)
+                let app_off: u64 = i
+                let avail: u64 = plen - i
+                let app_len: u64 = if avail > MAX_ADVERT_DATA_SIZE { MAX_ADVERT_DATA_SIZE } else { avail }
+
+                // check that signature is valid: message = pub_key || timestamp || app_data
+                let message: [u8; 68] = [0u8; 68]
+                mesh_copy_into(mut message, 0u64, pub32, PUB_KEY_SIZE)
+                mesh_write_u32_le(mut message, PUB_KEY_SIZE, timestamp)
+                mesh_copy_into(mut message, PUB_KEY_SIZE + 4u64, pkt.payload[app_off..app_off + app_len], app_len)
+
+                if id.verify(pkt.payload[sig_off..sig_off + SIGNATURE_SIZE], message[0u64..PUB_KEY_SIZE + 4u64 + app_len]) {
+                    h.on_advert_recv(pkt, id, timestamp, pkt.payload[app_off..app_off + app_len])
+                    action = Mesh.route_recv_packet(m, mut h, mut pkt)
+                }
+            }
+        }
+    } else if typ == PAYLOAD_TYPE_RAW_CUSTOM {
+        if pkt.is_route_direct() {
+            if !m.tables.was_seen(pkt) {
+                m.tables.mark_seen(pkt)
+                h.on_raw_data_recv(pkt)
+                // action = routeRecvPacket(pkt);    don't flood route these (yet)
+            }
+        }
+    } else if typ == PAYLOAD_TYPE_MULTIPART {
+        if plen > 2u64 {
+            // num of packets in this multipart sequence still to be sent is payload[0] >> 4
+            let mtype: u8 = pkt.payload[0] & 15u8
+            if mtype == PAYLOAD_TYPE_ACK && plen >= 5u64 {   // a multipart ACK
+                let tmp: Packet = Packet.new()
+                tmp.header = pkt.header
+                tmp.path_len = Packet.copy_path(mut tmp.path, pkt.path, pkt.path_len.to_u8()).to_u16()
+                tmp.payload_len = (plen - 1u64).to_u16()
+                mesh_copy_into(mut tmp.payload, 0u64, pkt.payload[1u64..pend], plen - 1u64)
+
+                if !m.tables.was_seen(tmp) {
+                    m.tables.mark_seen(tmp)
+                    let ack_crc: u32 = mesh_read_u32_le(tmp.payload, 0u64)
+                    h.on_ack_recv(tmp, ack_crc)
+                    // action = routeRecvPacket(&tmp);  not needed: multipart ACKs not sent Flood
+                }
+            }
+        }
+    }
+    // default: unknown payload type — don't flood route unknown packet types either
+    action
+}
+
+// void Mesh::removeSelfFromPath(Packet* pkt)
+pub fn Mesh.remove_self_from_path(mut pkt: Packet) {
+    // remove our hash from 'path'
+    pkt.set_path_hash_count(pkt.path_hash_count().wrapping_sub(1u8))   // decrement the count
+
+    let sz: u8 = pkt.path_hash_size()
+    let step: u64 = sz.to_u64()
+    let total: u64 = pkt.path_hash_count().to_u64() * step
+    let k: u64 = 0u64
+    while k < total {   // shuffle path by 1 'entry'
+        // memcpy(&pkt->path[k], &pkt->path[k + sz], sz)
+        let j: u64 = 0u64
+        while j < step && k + step + j < MAX_PATH_SIZE {
+            pkt.path[k + j] = pkt.path[k + step + j]
+            j += 1u64
+        }
+        k += step
+    }
+}
+
+// DispatcherAction Mesh::routeRecvPacket(Packet* packet)
+pub fn Mesh.route_recv_packet<T: MeshTables, H: MeshHooks>(m: Mesh<T>, mut h: H, mut pkt: Packet) -> u32 {
+    let n: u8 = pkt.path_hash_count()
+    let sz: u8 = pkt.path_hash_size()
+    if pkt.is_route_flood() && !pkt.is_marked_do_not_retransmit() && (n.to_u64() + 1u64) * sz.to_u64() <= MAX_PATH_SIZE {
+        if h.allow_packet_forward(pkt) {
+            // append this node's hash to 'path'
+            let me: Identity = Identity.from_bytes(m.self_id.pub_key)
+            let off: u64 = n.to_u64() * sz.to_u64()
+            let _ = me.copy_hash_to(mut pkt.path[off..off + sz.to_u64()])
+            pkt.set_path_hash_count(n + 1u8)
+
+            let d: u32 = h.get_retransmit_delay(pkt)
+            // as this propagates outwards, give it lower and lower priority
+            return action_retransmit_delayed(pkt.path_hash_count(), d)
+        }
+    }
+    ACTION_RELEASE
+}
+
+// DispatcherAction Mesh::forwardMultipartDirect(Packet* pkt, uint32_t delay_millis)
+pub fn Mesh.forward_multipart_direct<T: MeshTables, H: MeshHooks, C: MillisecondClock, M: PacketManager>(
+    mut m: Mesh<T>, mut h: H, mut d: Dispatcher, mut c: C, mut mgr: M, mut pkt: Packet, delay_millis: u32) -> u32 {
+    let remaining: u8 = pkt.payload[0] >> 4u8   // num of packets in this multipart sequence still to be sent
+    let mtype: u8 = pkt.payload[0] & 15u8
+    let plen: u64 = pkt.payload_len.to_u64()
+    let pend: u64 = if plen > MAX_PACKET_PAYLOAD { MAX_PACKET_PAYLOAD } else { plen }
+
+    if mtype == PAYLOAD_TYPE_ACK && plen >= 5u64 {   // a multipart ACK
+        let tmp: Packet = Packet.new()
+        tmp.header = pkt.header
+        tmp.path_len = Packet.copy_path(mut tmp.path, pkt.path, pkt.path_len.to_u8()).to_u16()
+        tmp.payload_len = (plen - 1u64).to_u16()
+        mesh_copy_into(mut tmp.payload, 0u64, pkt.payload[1u64..pend], plen - 1u64)
+
+        if !m.tables.was_seen(tmp) {   // don't retransmit!
+            m.tables.mark_seen(tmp)
+            Mesh.remove_self_from_path(mut tmp)
+            // expect multipart ACKs 300ms apart (x2)
+            let dly: u32 = delay_millis + (remaining.to_u32() + 1u32) * 300u32
+            Mesh.route_direct_recv_acks(mut m, mut h, mut d, mut c, mut mgr, mut tmp, dly)
+        }
+    }
+    ACTION_RELEASE
+}
+
+// void Mesh::routeDirectRecvAcks(Packet* packet, uint32_t delay_millis)
+pub fn Mesh.route_direct_recv_acks<T: MeshTables, H: MeshHooks, C: MillisecondClock, M: PacketManager>(
+    mut m: Mesh<T>, mut h: H, mut d: Dispatcher, mut c: C, mut mgr: M, mut pkt: Packet, delay_millis: u32) {
+    if !pkt.is_marked_do_not_retransmit() {
+        let dly: u32 = delay_millis
+        let plen: u64 = if pkt.payload_len.to_u64() > MAX_PACKET_PAYLOAD { MAX_PACKET_PAYLOAD } else { pkt.payload_len.to_u64() }
+        let extra: u8 = h.get_extra_ack_transmit_count()
+        let e: u8 = extra
+        while e > 0u8 {
+            let a1: Option<Packet> = Mesh.create_multi_ack(m, mut d, mut mgr, pkt.payload[0u64..plen], e)
+            match a1 {
+                .Some(ap) => {
+                    ap.path_len = Packet.copy_path(mut ap.path, pkt.path, pkt.path_len.to_u8()).to_u16()
+                    ap.header = (ap.header & 0xFCu8) | ROUTE_TYPE_DIRECT   // &= ~PH_ROUTE_MASK
+                    Dispatcher.send_packet(mut d, mut c, mut mgr, move ap, 0u8, dly)
+                    dly = dly + 300u32
+                },
+                .None => {}
+            }
+            e -= 1u8
+        }
+
+        let a2: Option<Packet> = Mesh.create_ack(m, mut d, mut mgr, pkt.payload[0u64..plen])
+        match a2 {
+            .Some(ap2) => {
+                ap2.path_len = Packet.copy_path(mut ap2.path, pkt.path, pkt.path_len.to_u8()).to_u16()
+                ap2.header = (ap2.header & 0xFCu8) | ROUTE_TYPE_DIRECT   // &= ~PH_ROUTE_MASK
+                Dispatcher.send_packet(mut d, mut c, mut mgr, move ap2, 0u8, dly)
+            },
+            .None => {}
+        }
+    }
+}
+
+// Packet* Mesh::createAdvert(const LocalIdentity& id, const uint8_t* app_data, size_t app_data_len)
+pub fn Mesh.create_advert<T: MeshTables, K: RtcClock, M: PacketManager>(
+    m: Mesh<T>, mut d: Dispatcher, mut mgr: M, mut rtc: K, id: LocalIdentity, app_data: [u8]) -> Option<Packet> {
+    let app_len: u64 = app_data.len()
+    if app_len > MAX_ADVERT_DATA_SIZE { return Option.None }
+
+    let out: Option<Packet> = Option.None
+    match Dispatcher.obtain_new_packet(mut d, mut mgr) {
+        .Some(packet) => {
+            packet.header = PAYLOAD_TYPE_ADVERT << PH_TYPE_SHIFT   // ROUTE_TYPE_* is set later
+            let len: u64 = 0u64
+            mesh_copy_into(mut packet.payload, len, id.pub_key, PUB_KEY_SIZE)
+            len += PUB_KEY_SIZE
+
+            let emitted_timestamp: u32 = rtc.get_current_time()
+            mesh_write_u32_le(mut packet.payload, len, emitted_timestamp)
+            len += 4u64
+
+            let sig_off: u64 = len   // signature will fill this in later
+            len += SIGNATURE_SIZE
+
+            mesh_copy_into(mut packet.payload, len, app_data, app_len)
+            len += app_len
+            packet.payload_len = len.to_u16()
+
+            // message = pub_key || emitted_timestamp || app_data
+            let message: [u8; 68] = [0u8; 68]
+            mesh_copy_into(mut message, 0u64, id.pub_key, PUB_KEY_SIZE)
+            mesh_write_u32_le(mut message, PUB_KEY_SIZE, emitted_timestamp)
+            mesh_copy_into(mut message, PUB_KEY_SIZE + 4u64, app_data, app_len)
+            let sig: [u8; 64] = id.sign(message[0u64..PUB_KEY_SIZE + 4u64 + app_len])
+            mesh_copy_into(mut packet.payload, sig_off, sig, SIGNATURE_SIZE)
+            out = Option.Some(packet)
+        },
+        .None => {}
+    }
+    out
+}
+
+// Packet* Mesh::createPathReturn(const uint8_t* dest_hash, const uint8_t* secret,
+//                                const uint8_t* path, uint8_t path_len, uint8_t extra_type,
+//                                const uint8_t* extra, size_t extra_len)
+pub fn Mesh.create_path_return_hash<T: MeshTables, G: Rng, M: PacketManager>(
+    m: Mesh<T>, mut d: Dispatcher, mut g: G, mut mgr: M, dest_hash: [u8], secret: [u8], path: [u8],
+    path_len: u8, extra_type: u8, extra: [u8]) -> Option<Packet> {
+    let path_hash_size: u8 = (path_len >> 6u8) + 1u8
+    let path_hash_count: u8 = path_len & 63u8
+    let path_bytes: u64 = path_hash_size.to_u64() * path_hash_count.to_u64()
+    let extra_len: u64 = extra.len()
+
+    if path_bytes + extra_len + 5u64 > MAX_COMBINED_PATH { return Option.None }   // too long!!
+
+    let out: Option<Packet> = Option.None
+    match Dispatcher.obtain_new_packet(mut d, mut mgr) {
+        .Some(packet) => {
+            packet.header = PAYLOAD_TYPE_PATH << PH_TYPE_SHIFT   // ROUTE_TYPE_* set later
+            let len: u64 = 0u64
+            mesh_copy_into(mut packet.payload, len, dest_hash, PATH_HASH_SIZE)   // dest hash
+            len += PATH_HASH_SIZE
+            // len += self_id.copyHashTo(&packet->payload[len]);  src hash
+            let me: Identity = Identity.from_bytes(m.self_id.pub_key)
+            let _ = me.copy_hash_to(mut packet.payload[len..len + PATH_HASH_SIZE])
+            len += PATH_HASH_SIZE
+
+            let data: [u8; 184] = [0u8; 184]
+            let data_len: u64 = 0u64
+            data[data_len] = path_len
+            data_len += 1u64
+            mesh_copy_into(mut data, data_len, path, path_bytes)
+            data_len += path_bytes
+            if extra_len > 0u64 {
+                data[data_len] = extra_type
+                data_len += 1u64
+                mesh_copy_into(mut data, data_len, extra, extra_len)
+                data_len += extra_len
+            } else {
+                // append a timestamp, or random blob (to make packet_hash unique)
+                data[data_len] = 0xFFu8   // dummy payload type
+                data_len += 1u64
+                g.random(mut data[data_len..data_len + 4u64])
+                data_len += 4u64
+            }
+
+            let enc: u64 = encrypt_then_mac(secret, mut packet.payload[len..MAX_PACKET_PAYLOAD], data[0u64..data_len])
+            len += enc
+            packet.payload_len = len.to_u16()
+            out = Option.Some(packet)
+        },
+        .None => {}
+    }
+    out
+}
+
+// Packet* Mesh::createPathReturn(const Identity& dest, const uint8_t* secret,
+//                                const uint8_t* path, uint8_t path_len, uint8_t extra_type,
+//                                const uint8_t* extra, size_t extra_len)
+pub fn Mesh.create_path_return<T: MeshTables, G: Rng, M: PacketManager>(
+    m: Mesh<T>, mut d: Dispatcher, mut g: G, mut mgr: M, dest: Identity, secret: [u8], path: [u8],
+    path_len: u8, extra_type: u8, extra: [u8]) -> Option<Packet> {
+    let dest_hash: [u8; 1] = [dest.pub_key[0u64]]   // dest.copyHashTo(dest_hash), PATH_HASH_SIZE bytes
+    Mesh.create_path_return_hash(m, mut d, mut g, mut mgr, dest_hash, secret, path, path_len, extra_type, extra)
+}
+
+// Packet* Mesh::createDatagram(uint8_t type, const Identity& dest, const uint8_t* secret,
+//                              const uint8_t* data, size_t data_len)
+pub fn Mesh.create_datagram<T: MeshTables, M: PacketManager>(
+    m: Mesh<T>, mut d: Dispatcher, mut mgr: M, typ: u8, dest: Identity, secret: [u8], data: [u8]) -> Option<Packet> {
+    let data_len: u64 = data.len()
+    let type_ok: bool = typ == PAYLOAD_TYPE_TXT_MSG || typ == PAYLOAD_TYPE_REQ || typ == PAYLOAD_TYPE_RESPONSE
+    if !type_ok { return Option.None }   // invalid type
+    if data_len + CIPHER_MAC_SIZE + CIPHER_BLOCK_SIZE - 1u64 > MAX_PACKET_PAYLOAD { return Option.None }
+
+    let out: Option<Packet> = Option.None
+    match Dispatcher.obtain_new_packet(mut d, mut mgr) {
+        .Some(packet) => {
+            packet.header = typ << PH_TYPE_SHIFT   // ROUTE_TYPE_* set later
+            let len: u64 = 0u64
+            let _ = dest.copy_hash_to(mut packet.payload[len..len + PATH_HASH_SIZE])   // dest hash
+            len += PATH_HASH_SIZE
+            let me: Identity = Identity.from_bytes(m.self_id.pub_key)
+            let _ = me.copy_hash_to(mut packet.payload[len..len + PATH_HASH_SIZE])   // src hash
+            len += PATH_HASH_SIZE
+            let enc: u64 = encrypt_then_mac(secret, mut packet.payload[len..MAX_PACKET_PAYLOAD], data)
+            len += enc
+            packet.payload_len = len.to_u16()
+            out = Option.Some(packet)
+        },
+        .None => {}
+    }
+    out
+}
+
+// Packet* Mesh::createAnonDatagram(uint8_t type, const LocalIdentity& sender, const Identity& dest,
+//                                   const uint8_t* secret, const uint8_t* data, size_t data_len)
+pub fn Mesh.create_anon_datagram<T: MeshTables, M: PacketManager>(
+    m: Mesh<T>, mut d: Dispatcher, mut mgr: M, typ: u8, sender: LocalIdentity, dest: Identity,
+    secret: [u8], data: [u8]) -> Option<Packet> {
+    let data_len: u64 = data.len()
+    if typ == PAYLOAD_TYPE_ANON_REQ {
+        if data_len + 1u64 + PUB_KEY_SIZE + CIPHER_BLOCK_SIZE - 1u64 > MAX_PACKET_PAYLOAD { return Option.None }
+    } else {
+        return Option.None   // invalid type
+    }
+
+    let out: Option<Packet> = Option.None
+    match Dispatcher.obtain_new_packet(mut d, mut mgr) {
+        .Some(packet) => {
+            packet.header = typ << PH_TYPE_SHIFT   // ROUTE_TYPE_* set later
+            let len: u64 = 0u64
+            if typ == PAYLOAD_TYPE_ANON_REQ {
+                let _ = dest.copy_hash_to(mut packet.payload[len..len + PATH_HASH_SIZE])   // dest hash
+                len += PATH_HASH_SIZE
+                mesh_copy_into(mut packet.payload, len, sender.pub_key, PUB_KEY_SIZE)   // sender pub_key
+                len += PUB_KEY_SIZE
+            }
+            // (the upstream else branch is an empty FUTURE placeholder)
+            let enc: u64 = encrypt_then_mac(secret, mut packet.payload[len..MAX_PACKET_PAYLOAD], data)
+            len += enc
+            packet.payload_len = len.to_u16()
+            out = Option.Some(packet)
+        },
+        .None => {}
+    }
+    out
+}
+
+// Packet* Mesh::createGroupDatagram(uint8_t type, const GroupChannel& channel,
+//                                   const uint8_t* data, size_t data_len)
+pub fn Mesh.create_group_datagram<T: MeshTables, M: PacketManager>(
+    m: Mesh<T>, mut d: Dispatcher, mut mgr: M, typ: u8, channel: GroupChannel, data: [u8]) -> Option<Packet> {
+    let data_len: u64 = data.len()
+    if !(typ == PAYLOAD_TYPE_GRP_TXT || typ == PAYLOAD_TYPE_GRP_DATA) { return Option.None }   // invalid type
+    if data_len + 1u64 + CIPHER_BLOCK_SIZE - 1u64 > MAX_PACKET_PAYLOAD { return Option.None }   // too long
+
+    let out: Option<Packet> = Option.None
+    match Dispatcher.obtain_new_packet(mut d, mut mgr) {
+        .Some(packet) => {
+            packet.header = typ << PH_TYPE_SHIFT   // ROUTE_TYPE_* set later
+            let len: u64 = 0u64
+            mesh_copy_into(mut packet.payload, len, channel.hash, PATH_HASH_SIZE)
+            len += PATH_HASH_SIZE
+            let enc: u64 = encrypt_then_mac(channel.secret, mut packet.payload[len..MAX_PACKET_PAYLOAD], data)
+            len += enc
+            packet.payload_len = len.to_u16()
+            out = Option.Some(packet)
+        },
+        .None => {}
+    }
+    out
+}
+
+// Packet* Mesh::createAck(const uint8_t* ack, uint8_t len)
+pub fn Mesh.create_ack<T: MeshTables, M: PacketManager>(
+    m: Mesh<T>, mut d: Dispatcher, mut mgr: M, ack: [u8]) -> Option<Packet> {
+    let ack_len: u64 = ack.len()
+    let out: Option<Packet> = Option.None
+    match Dispatcher.obtain_new_packet(mut d, mut mgr) {
+        .Some(packet) => {
+            packet.header = PAYLOAD_TYPE_ACK << PH_TYPE_SHIFT   // ROUTE_TYPE_* set later
+            mesh_copy_into(mut packet.payload, 0u64, ack, ack_len)
+            packet.payload_len = ack_len.to_u16()
+            out = Option.Some(packet)
+        },
+        .None => {}
+    }
+    out
+}
+
+// Packet* Mesh::createMultiAck(const uint8_t* ack, uint8_t len, uint8_t remaining)
+pub fn Mesh.create_multi_ack<T: MeshTables, M: PacketManager>(
+    m: Mesh<T>, mut d: Dispatcher, mut mgr: M, ack: [u8], remaining: u8) -> Option<Packet> {
+    let ack_len: u64 = ack.len()
+    // upstream memcpy's 1 + len bytes at payload[0..]; guard the 184-byte payload
+    if ack_len > MAX_PACKET_PAYLOAD - 1u64 { return Option.None }
+    let out: Option<Packet> = Option.None
+    match Dispatcher.obtain_new_packet(mut d, mut mgr) {
+        .Some(packet) => {
+            packet.header = PAYLOAD_TYPE_MULTIPART << PH_TYPE_SHIFT   // ROUTE_TYPE_* set later
+            packet.payload[0u64] = (remaining << 4u8) | PAYLOAD_TYPE_ACK
+            mesh_copy_into(mut packet.payload, 1u64, ack, ack_len)
+            packet.payload_len = (1u64 + ack_len).to_u16()
+            out = Option.Some(packet)
+        },
+        .None => {}
+    }
+    out
+}
+
+// Packet* Mesh::createRawData(const uint8_t* data, size_t len)
+pub fn Mesh.create_raw_data<T: MeshTables, M: PacketManager>(
+    m: Mesh<T>, mut d: Dispatcher, mut mgr: M, data: [u8]) -> Option<Packet> {
+    let len: u64 = data.len()
+    if len > MAX_PACKET_PAYLOAD { return Option.None }   // invalid arg
+
+    let out: Option<Packet> = Option.None
+    match Dispatcher.obtain_new_packet(mut d, mut mgr) {
+        .Some(packet) => {
+            packet.header = PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT   // ROUTE_TYPE_* set later
+            mesh_copy_into(mut packet.payload, 0u64, data, len)
+            packet.payload_len = len.to_u16()
+            out = Option.Some(packet)
+        },
+        .None => {}
+    }
+    out
+}
+
+// Packet* Mesh::createTrace(uint32_t tag, uint32_t auth_code, uint8_t flags)
+pub fn Mesh.create_trace<T: MeshTables, M: PacketManager>(
+    m: Mesh<T>, mut d: Dispatcher, mut mgr: M, tag: u32, auth_code: u32, flags: u8) -> Option<Packet> {
+    let out: Option<Packet> = Option.None
+    match Dispatcher.obtain_new_packet(mut d, mut mgr) {
+        .Some(packet) => {
+            packet.header = PAYLOAD_TYPE_TRACE << PH_TYPE_SHIFT   // ROUTE_TYPE_* set later
+            mesh_write_u32_le(mut packet.payload, 0u64, tag)
+            mesh_write_u32_le(mut packet.payload, 4u64, auth_code)
+            packet.payload[8u64] = flags
+            packet.payload_len = 9u16   // NOTE: path will be appended to payload[] later
+            out = Option.Some(packet)
+        },
+        .None => {}
+    }
+    out
+}
+
+// Packet* Mesh::createControlData(const uint8_t* data, size_t len)
+pub fn Mesh.create_control_data<T: MeshTables, M: PacketManager>(
+    m: Mesh<T>, mut d: Dispatcher, mut mgr: M, data: [u8]) -> Option<Packet> {
+    let len: u64 = data.len()
+    if len > MAX_PACKET_PAYLOAD { return Option.None }   // invalid arg
+
+    let out: Option<Packet> = Option.None
+    match Dispatcher.obtain_new_packet(mut d, mut mgr) {
+        .Some(packet) => {
+            packet.header = PAYLOAD_TYPE_CONTROL << PH_TYPE_SHIFT   // ROUTE_TYPE_* set later
+            mesh_copy_into(mut packet.payload, 0u64, data, len)
+            packet.payload_len = len.to_u16()
+            out = Option.Some(packet)
+        },
+        .None => {}
+    }
+    out
+}
+
+// void Mesh::sendFlood(Packet* packet, uint32_t delay_millis, uint8_t path_hash_size)
+pub fn Mesh.send_flood<T: MeshTables, C: MillisecondClock, M: PacketManager>(
+    mut m: Mesh<T>, mut d: Dispatcher, mut c: C, mut mgr: M, move pkt: Packet, delay_millis: u32, path_hash_size: u8) {
+    if pkt.payload_type() == PAYLOAD_TYPE_TRACE {
+        return   // TRACE type not supported
+    }
+    if path_hash_size == 0u8 || path_hash_size > 3u8 {
+        return   // invalid path_hash_size
+    }
+
+    pkt.header = (pkt.header & 0xFCu8) | ROUTE_TYPE_FLOOD   // &= ~PH_ROUTE_MASK
+    pkt.set_path_hash_size_and_count(path_hash_size, 0u8)
+    // mark this packet as already sent in case it is rebroadcast back to us
+    m.tables.mark_seen(pkt)
+
+    let pri: u8 = if pkt.payload_type() == PAYLOAD_TYPE_PATH {
+        2u8
+    } else if pkt.payload_type() == PAYLOAD_TYPE_ADVERT {
+        3u8   // de-prioritise these
+    } else {
+        1u8
+    }
+    Dispatcher.send_packet(mut d, mut c, mut mgr, move pkt, pri, delay_millis)
+}
+
+// void Mesh::sendFlood(Packet* packet, uint16_t* transport_codes, uint32_t delay_millis, uint8_t path_hash_size)
+pub fn Mesh.send_flood_codes<T: MeshTables, C: MillisecondClock, M: PacketManager>(
+    mut m: Mesh<T>, mut d: Dispatcher, mut c: C, mut mgr: M, move pkt: Packet, codes: [u16; 2],
+    delay_millis: u32, path_hash_size: u8) {
+    if pkt.payload_type() == PAYLOAD_TYPE_TRACE {
+        return   // TRACE type not supported
+    }
+    if path_hash_size == 0u8 || path_hash_size > 3u8 {
+        return   // invalid path_hash_size
+    }
+
+    pkt.header = (pkt.header & 0xFCu8) | ROUTE_TYPE_TRANSPORT_FLOOD   // &= ~PH_ROUTE_MASK
+    pkt.transport_codes[0u64] = codes[0u64]
+    pkt.transport_codes[1u64] = codes[1u64]
+    pkt.set_path_hash_size_and_count(path_hash_size, 0u8)
+    // mark this packet as already sent in case it is rebroadcast back to us
+    m.tables.mark_seen(pkt)
+
+    let pri: u8 = if pkt.payload_type() == PAYLOAD_TYPE_PATH {
+        2u8
+    } else if pkt.payload_type() == PAYLOAD_TYPE_ADVERT {
+        3u8   // de-prioritise these
+    } else {
+        1u8
+    }
+    Dispatcher.send_packet(mut d, mut c, mut mgr, move pkt, pri, delay_millis)
+}
+
+// void Mesh::sendDirect(Packet* packet, const uint8_t* path, uint8_t path_len, uint32_t delay_millis)
+pub fn Mesh.send_direct<T: MeshTables, C: MillisecondClock, M: PacketManager>(
+    mut m: Mesh<T>, mut d: Dispatcher, mut c: C, mut mgr: M, move pkt: Packet, path: [u8], path_len: u8,
+    delay_millis: u32) {
+    pkt.header = (pkt.header & 0xFCu8) | ROUTE_TYPE_DIRECT   // &= ~PH_ROUTE_MASK
+
+    let pri: u8 = 0u8
+    if pkt.payload_type() == PAYLOAD_TYPE_TRACE {   // TRACE packets are different
+        // for TRACE packets, path is appended to end of PAYLOAD (path is used for SNR's)
+        // NOTE: path_len here can be > 64, and NOT in the new scheme
+        mesh_copy_into(mut pkt.payload, pkt.payload_len.to_u64(), path, path_len.to_u64())
+        pkt.payload_len = pkt.payload_len + path_len.to_u16()
+        pkt.path_len = 0u16
+        pri = 5u8   // maybe make this configurable
+    } else {
+        pkt.path_len = Packet.copy_path(mut pkt.path, path, path_len).to_u16()
+        if pkt.payload_type() == PAYLOAD_TYPE_PATH {
+            pri = 1u8   // slightly less priority
+        } else {
+            pri = 0u8
+        }
+    }
+    // mark this packet as already sent in case it is rebroadcast back to us
+    m.tables.mark_seen(pkt)
+    Dispatcher.send_packet(mut d, mut c, mut mgr, move pkt, pri, delay_millis)
+}
+
+// void Mesh::sendZeroHop(Packet* packet, uint32_t delay_millis)
+pub fn Mesh.send_zero_hop<T: MeshTables, C: MillisecondClock, M: PacketManager>(
+    mut m: Mesh<T>, mut d: Dispatcher, mut c: C, mut mgr: M, move pkt: Packet, delay_millis: u32) {
+    pkt.header = (pkt.header & 0xFCu8) | ROUTE_TYPE_DIRECT   // &= ~PH_ROUTE_MASK
+    pkt.path_len = 0u16   // path_len of zero means Zero Hop
+    // mark this packet as already sent in case it is rebroadcast back to us
+    m.tables.mark_seen(pkt)
+    Dispatcher.send_packet(mut d, mut c, mut mgr, move pkt, 0u8, delay_millis)
+}
+
+// void Mesh::sendZeroHop(Packet* packet, uint16_t* transport_codes, uint32_t delay_millis)
+pub fn Mesh.send_zero_hop_codes<T: MeshTables, C: MillisecondClock, M: PacketManager>(
+    mut m: Mesh<T>, mut d: Dispatcher, mut c: C, mut mgr: M, move pkt: Packet, codes: [u16; 2],
+    delay_millis: u32) {
+    pkt.header = (pkt.header & 0xFCu8) | ROUTE_TYPE_TRANSPORT_DIRECT   // &= ~PH_ROUTE_MASK
+    pkt.transport_codes[0u64] = codes[0u64]
+    pkt.transport_codes[1u64] = codes[1u64]
+    pkt.path_len = 0u16   // path_len of zero means Zero Hop
+    // mark this packet as already sent in case it is rebroadcast back to us
+    m.tables.mark_seen(pkt)
+    Dispatcher.send_packet(mut d, mut c, mut mgr, move pkt, 0u8, delay_millis)
+}

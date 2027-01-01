@@ -1,0 +1,112 @@
+// MeshBlood translation of upstream src/helpers/SimpleMeshTables.h
+// (pinned at 0ec908371c9e3e6c9244edff323990cfcf794a88).
+//
+// SimpleMeshTables is the default mesh::MeshTables implementation: a fixed ring of
+// packet-hash slots plus duplicate counters split by route type. The ESP32-only
+// restoreFrom/saveTo File serialisation is deferred to the storage/platform slice and is
+// not translated here (see docs/core-translation.md).
+// Authored against the contract; not compiled or run by the author.
+namespace meshblood.routing;
+
+// Upstream MAX_PACKET_HASHES (128 + 32).
+pub const MAX_PACKET_HASHES: u64 = 160
+
+// Bytes per packet hash, upstream MAX_HASH_SIZE. Also the stride of the hash ring.
+priv const HASH_SIZE: u64 = meshblood.core.MAX_HASH_SIZE
+
+// 160 slots of 8 bytes. Upstream keeps `_hashes` as a flat uint8_t array and walks it with
+// a slot pointer; here the same layout is addressed as `slot * HASH_SIZE + byte`.
+pub struct SimpleMeshTables {
+    hashes: [u8; 1280],
+    next_idx: u64,
+    direct_dups: u32,
+    flood_dups: u32
+}
+
+// Upstream SimpleMeshTables(): memset hashes to 0, _next_idx = 0, both dup counters 0.
+pub fn SimpleMeshTables.new() -> SimpleMeshTables {
+    SimpleMeshTables {
+        hashes: [0u8; 1280],
+        next_idx: 0u64,
+        direct_dups: 0u32,
+        flood_dups: 0u32
+    }
+}
+
+// Upstream wasSeen(): hash the packet, linear scan of the 160 slots, count a duplicate by
+// route type when a slot matches. A miss leaves the table and the counters untouched (the
+// query does not insert). The u32 duplicate counters wrap, as upstream's uint32_t does.
+@overflow(wrap)
+pub fn SimpleMeshTables.was_seen(mut t: SimpleMeshTables, p: meshblood.core.Packet) -> bool {
+    let hash: [u8; 8] = [0u8; 8]
+    let _ = p.calculate_packet_hash(mut hash)
+
+    for i in 0u64..MAX_PACKET_HASHES {
+        let off: u64 = i * HASH_SIZE
+        let same: bool = true
+        for j in 0u64..HASH_SIZE {
+            if t.hashes[off + j] != hash[j] {
+                same = false
+                break
+            }
+        }
+        if same {
+            if p.is_route_direct() {
+                t.direct_dups += 1u32
+            } else {
+                t.flood_dups += 1u32
+            }
+            return true
+        }
+    }
+    false
+}
+
+// Upstream markSeen(): write the packet hash over the slot at _next_idx and advance the ring
+// position, wrapping at MAX_PACKET_HASHES.
+pub fn SimpleMeshTables.mark_seen(mut t: SimpleMeshTables, p: meshblood.core.Packet) {
+    let hash: [u8; 8] = [0u8; 8]
+    let _ = p.calculate_packet_hash(mut hash)
+
+    let off: u64 = t.next_idx * HASH_SIZE
+    for j in 0u64..HASH_SIZE {
+        t.hashes[off + j] = hash[j]
+    }
+    t.next_idx = (t.next_idx + 1u64) % MAX_PACKET_HASHES
+}
+
+// Upstream clear(): zero the first slot whose 8 bytes equal the packet hash, then stop.
+pub fn SimpleMeshTables.clear(mut t: SimpleMeshTables, p: meshblood.core.Packet) {
+    let hash: [u8; 8] = [0u8; 8]
+    let _ = p.calculate_packet_hash(mut hash)
+
+    for i in 0u64..MAX_PACKET_HASHES {
+        let off: u64 = i * HASH_SIZE
+        let same: bool = true
+        for j in 0u64..HASH_SIZE {
+            if t.hashes[off + j] != hash[j] {
+                same = false
+                break
+            }
+        }
+        if same {
+            for k in 0u64..HASH_SIZE {
+                t.hashes[off + k] = 0u8
+            }
+            return
+        }
+    }
+}
+
+// Upstream getNumDirectDups().
+pub fn SimpleMeshTables.num_direct_dups(t: SimpleMeshTables) -> u32 { t.direct_dups }
+
+// Upstream getNumFloodDups().
+pub fn SimpleMeshTables.num_flood_dups(t: SimpleMeshTables) -> u32 { t.flood_dups }
+
+// Upstream resetStats(): zero both duplicate counters; the recorded hashes and the ring
+// position are left alone.
+pub fn SimpleMeshTables.reset_stats(mut t: SimpleMeshTables) {
+    t.direct_dups = 0u32
+    t.flood_dups = 0u32
+}

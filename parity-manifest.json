@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T03:19:31Z",
+  "generated_at": "2027-01-01T17:04:24Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T03:19:31Z"
+    "latest_observed_checked_at": "2027-01-01T17:04:24Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -133,7 +133,8 @@
     "entries": 988,
     "lines": 128411,
     "by_status": {
-      "inventoried": 988
+      "inventoried": 986,
+      "host verified": 2
     },
     "by_subsystem": {
       "arch:esp32": {
@@ -2328,18 +2329,29 @@
       "kind": "source",
       "lines": 128,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
+      "requirement": "MeshCore.h core constants (MAX_HASH_SIZE, key/cipher sizes, MAX_PACKET_PAYLOAD, MAX_GROUP_DATA_LENGTH, MAX_PATH_SIZE, MAX_TRANS_UNIT, BD_STARTUP_*) plus the MainBoard and RTCClock platform interfaces.",
+      "behaviour": "Constants exact. MainBoard/RTCClock interfaces are platform-slice work (not translated yet).",
+      "destination": "src/core/meshcore.blood (constants only)",
+      "symbols": [
+        "meshblood.core.MAX_HASH_SIZE",
+        "meshblood.core.MAX_PATH_SIZE",
+        "meshblood.core.MAX_PACKET_PAYLOAD",
+        "meshblood.core.MAX_GROUP_DATA_LENGTH",
+        "meshblood.core.CIPHER_KEY_SIZE",
+        "meshblood.core.CIPHER_MAC_SIZE"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.meshcore constants match MeshCore.h"
+      ],
+      "evidence": [
+        "docs/evidence/m2-slice1-tests.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "Partial at cfbdc96: constants translated and host-tested; MainBoard and RTCClock interfaces deferred to the platform/services slice (M5).",
       "upstream_blob": "b9cfb418283790d9c07ad89510ef2f3f713f7536"
     },
     {
@@ -2350,19 +2362,53 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 86,
-      "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "status": "host verified",
+      "requirement": "Packet.cpp wire format and hash semantics: path packing/validation (writePath, copyPath, isValidPathLen), raw length, writeTo/readFrom blob layout, calculatePacketHash (SHA-256 over payload type byte [+ 2-byte little-endian path_len for TRACE] + payload, first MAX_HASH_SIZE bytes).",
+      "behaviour": "Upstream Packet.cpp semantics preserved: path_len byte packs (hash_size-1)<<6 | count; hash_size 4 invalid; count*size <= 64; writeTo emits header, little-endian transport codes when present, path_len byte, path bytes, payload; getRawLength = 2 + path bytes + payload + 4 with transport codes; readFrom rejects an invalid path_len, i >= len and payload_len > 184; packet hash matches the unmodified upstream Packet.cpp compiled by tools/oracle (20 golden vectors). Differences: Packet.new() zero-fills; calculate_packet_hash writes out.len() prefix bytes; OOB reads upstream performs are guarded (same false results).",
+      "destination": "src/core/packet.blood",
+      "symbols": [
+        "meshblood.core.Packet.write_to",
+        "meshblood.core.Packet.read_from",
+        "meshblood.core.Packet.calculate_packet_hash",
+        "meshblood.core.Packet.is_valid_path_len",
+        "meshblood.core.Packet.write_path",
+        "meshblood.core.Packet.copy_path",
+        "meshblood.core.Packet.get_raw_length"
+      ],
+      "roles": [
+        "all"
+      ],
+      "platforms": [
+        "all"
+      ],
+      "build_flags": [
+        "all"
+      ],
+      "tests": [
+        "meshblood.tests.packet: constants match upstream Packet.h",
+        "meshblood.tests.packet: new zero-fills every field",
+        "meshblood.tests.packet: header bit fields, route and payload predicates",
+        "meshblood.tests.packet: path_hash_size, path_hash_count and path_byte_len",
+        "meshblood.tests.packet: set_path_hash_count and set_path_hash_size_and_count",
+        "meshblood.tests.packet: write_path and copy_path",
+        "meshblood.tests.packet: is_valid_path_len boundaries",
+        "meshblood.tests.packet: do-not-retransmit mark",
+        "meshblood.tests.packet: get_snr",
+        "meshblood.tests.packet: get_raw_length",
+        "meshblood.tests.packet: write_to and read_from flood text round trip",
+        "meshblood.tests.packet: write_to and read_from transport codes and path",
+        "meshblood.tests.packet: read_from decodes transport codes little-endian",
+        "meshblood.tests.packet: write_to and read_from maximum sizes",
+        "meshblood.tests.packet: read_from acceptance rules and failure state",
+        "meshblood.tests.packet: calculate_packet_hash",
+        "meshblood.tests.packet golden: replay PACKET_VECTORS"
+      ],
+      "evidence": [
+        "docs/evidence/m2-slice1-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "cfbdc962adb0e769d22fefd3727d47c166c30ec4",
+      "notes": "Host-verified at cfbdc96 with the pinned Blood-ESP32 compiler: blood test 47/47 incl. golden vectors from the upstream oracle.",
       "upstream_blob": "aad3e2f48ee0b9484d398b78c81940f91e51e0c8"
     },
     {
@@ -2373,19 +2419,57 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 114,
-      "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "status": "host verified",
+      "requirement": "Packet.h interface: header bit-layout constants (PH_*), route/payload/version constants, Packet field set, accessors and setters (route_type, is_route_flood/direct, has_transport_codes, payload_type/ver, path_hash_size/count/byte_len, set_path_hash_count/size_and_count, mark_do_not_retransmit, is_marked..., getSNR, getRawLength).",
+      "behaviour": "Bit masks and shifts exact (route mask 0x03, type shift 2 mask 0x0F, version shift 6 mask 0x03); payload constants REQ..RAW_CUSTOM 0x00..0x0F and PAYLOAD_VER_1..4 exact; accessors and setters match upstream; get_snr = snr / 4.0 as f32; fields in upstream order. Difference: struct is not @derive(Copy) (258 bytes; lint large_copy_struct) and is passed by borrow; fields stay writable (pub).",
+      "destination": "src/core/packet.blood",
+      "symbols": [
+        "meshblood.core.Packet",
+        "meshblood.core.Packet.route_type",
+        "meshblood.core.Packet.payload_type",
+        "meshblood.core.Packet.payload_ver",
+        "meshblood.core.Packet.path_hash_size",
+        "meshblood.core.Packet.path_hash_count",
+        "meshblood.core.Packet.path_byte_len",
+        "meshblood.core.Packet.set_path_hash_count",
+        "meshblood.core.Packet.set_path_hash_size_and_count",
+        "meshblood.core.Packet.get_snr",
+        "meshblood.core.Packet.is_marked_do_not_retransmit"
+      ],
+      "roles": [
+        "all"
+      ],
+      "platforms": [
+        "all"
+      ],
+      "build_flags": [
+        "all"
+      ],
+      "tests": [
+        "meshblood.tests.packet: constants match upstream Packet.h",
+        "meshblood.tests.packet: new zero-fills every field",
+        "meshblood.tests.packet: header bit fields, route and payload predicates",
+        "meshblood.tests.packet: path_hash_size, path_hash_count and path_byte_len",
+        "meshblood.tests.packet: set_path_hash_count and set_path_hash_size_and_count",
+        "meshblood.tests.packet: write_path and copy_path",
+        "meshblood.tests.packet: is_valid_path_len boundaries",
+        "meshblood.tests.packet: do-not-retransmit mark",
+        "meshblood.tests.packet: get_snr",
+        "meshblood.tests.packet: get_raw_length",
+        "meshblood.tests.packet: write_to and read_from flood text round trip",
+        "meshblood.tests.packet: write_to and read_from transport codes and path",
+        "meshblood.tests.packet: read_from decodes transport codes little-endian",
+        "meshblood.tests.packet: write_to and read_from maximum sizes",
+        "meshblood.tests.packet: read_from acceptance rules and failure state",
+        "meshblood.tests.packet: calculate_packet_hash",
+        "meshblood.tests.packet golden: replay PACKET_VECTORS"
+      ],
+      "evidence": [
+        "docs/evidence/m2-slice1-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "cfbdc962adb0e769d22fefd3727d47c166c30ec4",
+      "notes": "Host-verified at cfbdc96; 16 packet tests + 20 golden vectors pass.",
       "upstream_blob": "c19d9e9d8fc9bb3bfab26f3d5808978200083dd9"
     },
     {
@@ -2397,18 +2481,46 @@
       "kind": "source",
       "lines": 249,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
+      "requirement": "Utils.cpp helpers: toHex, fromHex, isHexChar, isZeroes, parseTextParts now; sha256 (both overloads), encrypt, decrypt, encryptThenMAC, MACThenDecrypt and RNG::nextInt later (crypto slice M3 / platform seam).",
+      "behaviour": "Hex helpers exact incl. upstream isHexChar quirk (c=='0' || hexVal>0) and hexVal mapping invalid chars to 0; parse_text_parts returns up to max_num owned parts. Crypto functions not translated yet.",
+      "destination": "src/core/utils.blood (hex/text helpers only)",
+      "symbols": [
+        "meshblood.core.to_hex",
+        "meshblood.core.from_hex",
+        "meshblood.core.is_hex_char",
+        "meshblood.core.is_zeroes",
+        "meshblood.core.parse_text_parts"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.to_hex converts a single byte to AB",
+        "meshblood.tests.to_hex converts eight bytes to 0123456789ABCDEF",
+        "meshblood.tests.to_hex converts a zero byte to 00",
+        "meshblood.tests.to_hex converts 0xFF to FF",
+        "meshblood.tests.to_hex of empty input is the empty str",
+        "meshblood.tests.from_hex round trips to_hex output",
+        "meshblood.tests.from_hex accepts lowercase hex digits",
+        "meshblood.tests.from_hex returns false unless src_hex.len() == 2 * dest.len()",
+        "meshblood.tests.from_hex maps invalid characters to nibble 0 (upstream hexVal quirk)",
+        "meshblood.tests.is_hex_char accepts 0-9, a-f and A-F only",
+        "meshblood.tests.is_zeroes is true for empty and all-zero buffers",
+        "meshblood.tests.is_zeroes is false on any non-zero byte",
+        "meshblood.tests.parse_text_parts on empty text returns no parts",
+        "meshblood.tests.parse_text_parts splits on comma",
+        "meshblood.tests.parse_text_parts honours max_num",
+        "meshblood.tests.parse_text_parts keeps an empty field between adjacent separators",
+        "meshblood.tests.parse_text_parts splits on a separator other than comma",
+        "meshblood.tests.parse_text_parts drops a trailing separator without adding an empty part",
+        "meshblood.tests.meshcore constants match MeshCore.h"
+      ],
+      "evidence": [
+        "docs/evidence/m2-slice1-tests.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "Partial at cfbdc96: hex/text helpers translated and host-tested (19 tests); AES/SHA-256 wrappers are M3 crypto work, RNG is a platform seam.",
       "upstream_blob": "dc547bd2f05df9b11e503b99308d33baeb1c743d"
     },
     {
@@ -2420,18 +2532,46 @@
       "kind": "source",
       "lines": 89,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
+      "requirement": "Utils.h interface: RNG class; Utils crypto (sha256, encrypt, decrypt, encryptThenMAC, MACThenDecrypt) and text helpers (toHex, fromHex, printHex, parseTextParts, isHexChar, isZeroes).",
+      "behaviour": "Text-helper semantics preserved. Crypto and RNG interfaces pending (M3 / platform slice).",
+      "destination": "src/core/utils.blood (text helpers only)",
+      "symbols": [
+        "meshblood.core.to_hex",
+        "meshblood.core.from_hex",
+        "meshblood.core.is_hex_char",
+        "meshblood.core.is_zeroes",
+        "meshblood.core.parse_text_parts"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.to_hex converts a single byte to AB",
+        "meshblood.tests.to_hex converts eight bytes to 0123456789ABCDEF",
+        "meshblood.tests.to_hex converts a zero byte to 00",
+        "meshblood.tests.to_hex converts 0xFF to FF",
+        "meshblood.tests.to_hex of empty input is the empty str",
+        "meshblood.tests.from_hex round trips to_hex output",
+        "meshblood.tests.from_hex accepts lowercase hex digits",
+        "meshblood.tests.from_hex returns false unless src_hex.len() == 2 * dest.len()",
+        "meshblood.tests.from_hex maps invalid characters to nibble 0 (upstream hexVal quirk)",
+        "meshblood.tests.is_hex_char accepts 0-9, a-f and A-F only",
+        "meshblood.tests.is_zeroes is true for empty and all-zero buffers",
+        "meshblood.tests.is_zeroes is false on any non-zero byte",
+        "meshblood.tests.parse_text_parts on empty text returns no parts",
+        "meshblood.tests.parse_text_parts splits on comma",
+        "meshblood.tests.parse_text_parts honours max_num",
+        "meshblood.tests.parse_text_parts keeps an empty field between adjacent separators",
+        "meshblood.tests.parse_text_parts splits on a separator other than comma",
+        "meshblood.tests.parse_text_parts drops a trailing separator without adding an empty part",
+        "meshblood.tests.meshcore constants match MeshCore.h"
+      ],
+      "evidence": [
+        "docs/evidence/m2-slice1-tests.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "Partial at cfbdc96: text helpers done; crypto/RNG pending.",
       "upstream_blob": "0f1af39d8d97c977505f706614a2e975422b6ac8"
     },
     {
@@ -3915,18 +4055,40 @@
       "kind": "source",
       "lines": 76,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
+      "requirement": "SimpleMeshTables: 160-entry ring of 8-byte packet hashes; wasSeen (pure query, increments direct/flood dup counters on hit), markSeen (ring insert), clear (zero first match), counters/reset. restoreFrom/saveTo (ESP32 File) later (storage slice).",
+      "behaviour": "Upstream semantics preserved: hash via calculate_packet_hash, linear scan over 160 slots, dup counters by route type (direct vs flood), mod-160 ring, clear zeroes first matching slot and stops. Difference: restoreFrom/saveTo deferred; hashes array is a fixed [u8; 1280].",
+      "destination": "src/routing/simple_mesh_tables.blood",
+      "symbols": [
+        "meshblood.routing.SimpleMeshTables",
+        "meshblood.routing.SimpleMeshTables.was_seen",
+        "meshblood.routing.SimpleMeshTables.mark_seen",
+        "meshblood.routing.SimpleMeshTables.clear",
+        "meshblood.routing.SimpleMeshTables.num_direct_dups",
+        "meshblood.routing.SimpleMeshTables.num_flood_dups",
+        "meshblood.routing.SimpleMeshTables.reset_stats"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.was_seen returns false for an unseen packet",
+        "meshblood.tests.was_seen is a pure query that does not insert",
+        "meshblood.tests.mark_seen makes was_seen return true",
+        "meshblood.tests.mark_seen does not affect another packet",
+        "meshblood.tests.query then mark works correctly",
+        "meshblood.tests.was_seen increments the flood duplicate stat",
+        "meshblood.tests.was_seen increments the direct duplicate stat",
+        "meshblood.tests.clear removes the seen packet",
+        "meshblood.tests.reset_stats zeroes both duplicate counters",
+        "meshblood.tests.ring wraps after max packet hashes",
+        "meshblood.tests.duplicate stats accumulate across repeated was_seen calls"
+      ],
+      "evidence": [
+        "docs/evidence/m2-slice1-tests.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "Partial at cfbdc96: full behaviour host-tested (11 tests); ESP32 File restoreFrom/saveTo deferred to the storage slice.",
       "upstream_blob": "956f36faa6ecf2260a7fbae981f3b970682197b7"
     },
     {

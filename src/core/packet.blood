@@ -1,0 +1,325 @@
+// MeshBlood translation of upstream MeshCore src/Packet.h + src/Packet.cpp.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/core-translation.md, section "src/core/packet.blood".
+namespace meshblood.core;
+
+// Packet::header bit layout (Packet.h)
+pub const PH_ROUTE_MASK: u8 = 0x03
+pub const PH_TYPE_SHIFT: u8 = 2
+pub const PH_TYPE_MASK: u8 = 0x0F
+pub const PH_VER_SHIFT: u8 = 6
+pub const PH_VER_MASK: u8 = 0x03
+
+// ROUTE_TYPE_* values (Packet.h)
+pub const ROUTE_TYPE_TRANSPORT_FLOOD: u8 = 0x00
+pub const ROUTE_TYPE_FLOOD: u8 = 0x01
+pub const ROUTE_TYPE_DIRECT: u8 = 0x02
+pub const ROUTE_TYPE_TRANSPORT_DIRECT: u8 = 0x03
+
+// PAYLOAD_TYPE_* values (Packet.h)
+pub const PAYLOAD_TYPE_REQ: u8 = 0x00
+pub const PAYLOAD_TYPE_RESPONSE: u8 = 0x01
+pub const PAYLOAD_TYPE_TXT_MSG: u8 = 0x02
+pub const PAYLOAD_TYPE_ACK: u8 = 0x03
+pub const PAYLOAD_TYPE_ADVERT: u8 = 0x04
+pub const PAYLOAD_TYPE_GRP_TXT: u8 = 0x05
+pub const PAYLOAD_TYPE_GRP_DATA: u8 = 0x06
+pub const PAYLOAD_TYPE_ANON_REQ: u8 = 0x07
+pub const PAYLOAD_TYPE_PATH: u8 = 0x08
+pub const PAYLOAD_TYPE_TRACE: u8 = 0x09
+pub const PAYLOAD_TYPE_MULTIPART: u8 = 0x0A
+pub const PAYLOAD_TYPE_CONTROL: u8 = 0x0B
+pub const PAYLOAD_TYPE_RAW_CUSTOM: u8 = 0x0F
+
+// PAYLOAD_VER_* values (Packet.h)
+pub const PAYLOAD_VER_1: u8 = 0x00
+pub const PAYLOAD_VER_2: u8 = 0x01
+pub const PAYLOAD_VER_3: u8 = 0x02
+pub const PAYLOAD_VER_4: u8 = 0x03
+
+// The fundamental transmission unit (upstream class Packet). Field order matches
+// upstream. MAX_PATH_SIZE = 64 and MAX_PACKET_PAYLOAD = 184 (MeshCore.h); the fixed
+// array sizes are written as literals, as allowed by the contract note.
+pub struct Packet {
+    pub header: u8,
+    pub payload_len: u16,
+    pub path_len: u16,
+    pub transport_codes: [u16; 2],
+    pub path: [u8; 64],
+    pub payload: [u8; 184],
+    pub snr: i8,
+}
+
+// Zero-fills every field. Upstream's constructor leaves transport_codes, path,
+// payload and _snr uninitialised; zero-fill is the documented difference.
+pub fn Packet.new() -> Packet {
+    Packet {
+        header: 0u8,
+        payload_len: 0u16,
+        path_len: 0u16,
+        transport_codes: [0u16; 2],
+        path: [0u8; 64],
+        payload: [0u8; 184],
+        snr: 0i8,
+    }
+}
+
+// One of ROUTE_TYPE_* values.
+pub fn Packet.route_type(p: Packet) -> u8 {
+    p.header & PH_ROUTE_MASK
+}
+
+pub fn Packet.is_route_flood(p: Packet) -> bool {
+    let r: u8 = p.route_type()
+    r == ROUTE_TYPE_FLOOD || r == ROUTE_TYPE_TRANSPORT_FLOOD
+}
+
+pub fn Packet.is_route_direct(p: Packet) -> bool {
+    let r: u8 = p.route_type()
+    r == ROUTE_TYPE_DIRECT || r == ROUTE_TYPE_TRANSPORT_DIRECT
+}
+
+pub fn Packet.has_transport_codes(p: Packet) -> bool {
+    let r: u8 = p.route_type()
+    r == ROUTE_TYPE_TRANSPORT_FLOOD || r == ROUTE_TYPE_TRANSPORT_DIRECT
+}
+
+// One of PAYLOAD_TYPE_* values.
+pub fn Packet.payload_type(p: Packet) -> u8 {
+    (p.header >> PH_TYPE_SHIFT) & PH_TYPE_MASK
+}
+
+// One of PAYLOAD_VER_* values.
+pub fn Packet.payload_ver(p: Packet) -> u8 {
+    (p.header >> PH_VER_SHIFT) & PH_VER_MASK
+}
+
+pub fn Packet.path_hash_size(p: Packet) -> u8 {
+    ((p.path_len >> 6u16) + 1u16).to_u8()
+}
+
+pub fn Packet.path_hash_count(p: Packet) -> u8 {
+    (p.path_len & 63u16).to_u8()
+}
+
+// count * size in u8 arithmetic as upstream. Computed in u16 and truncated to u8,
+// which is what the C++ uint8_t return does and cannot trap.
+pub fn Packet.path_byte_len(p: Packet) -> u8 {
+    let count: u16 = p.path_len & 63u16
+    let size: u16 = (p.path_len >> 6u16) + 1u16
+    (count * size).to_u8()
+}
+
+// path_len &= ~63; path_len |= n  (upstream does not mask n).
+pub fn Packet.set_path_hash_count(mut p: Packet, n: u8) {
+    p.path_len = (p.path_len & 0xFFC0u16) | n.to_u16()
+}
+
+// path_len = ((sz - 1) << 6) | (n & 63). sz == 0 keeps upstream's C++ result
+// (the int -1 shifted left 6, truncated to uint16 -> 0xFFC0 | n).
+pub fn Packet.set_path_hash_size_and_count(mut p: Packet, sz: u8, n: u8) {
+    let szm1: u16 = if sz == 0u8 { 0xFFFFu16 } else { (sz - 1u8).to_u16() }
+    let hi: u16 = (szm1 & 0x03FFu16) << 6u16
+    let lo: u16 = (n & 63u8).to_u16()
+    p.path_len = hi | lo
+}
+
+// Static helper: copies the path bytes for path_len into dest and returns how many
+// bytes were written. Returns 0 when count * size > MAX_PATH_SIZE (64), leaving dest
+// untouched. Also returns 0 (defensively) when dest or src are shorter than that
+// count, where upstream would copy out of bounds.
+pub fn Packet.write_path(mut dest: [u8], src: [u8], path_len: u8) -> u64 {
+    let hash_count: u8 = path_len & 63u8
+    let hash_size: u8 = (path_len >> 6u8) + 1u8
+    let len: u64 = hash_count.to_u64() * hash_size.to_u64()
+    if len > 64u64 {
+        return 0u64
+    }
+    if len > dest.len() {
+        return 0u64
+    }
+    if len > src.len() {
+        return 0u64
+    }
+    let k: u64 = 0
+    while k < len {
+        dest[k] = src[k]
+        k += 1u64
+    }
+    len
+}
+
+// Static helper: copyPath always returns path_len, even when writePath refused to
+// copy (upstream behaviour).
+pub fn Packet.copy_path(mut dest: [u8], src: [u8], path_len: u8) -> u8 {
+    let _ = Packet.write_path(mut dest, src, path_len)
+    path_len
+}
+
+// hash_size == 4 is reserved (invalid); count * size must be <= MAX_PATH_SIZE (64).
+pub fn Packet.is_valid_path_len(path_len: u8) -> bool {
+    let hash_count: u8 = path_len & 63u8
+    let hash_size: u8 = (path_len >> 6u8) + 1u8
+    if hash_size == 4u8 {
+        return false
+    }
+    hash_count.to_u64() * hash_size.to_u64() <= 64u64
+}
+
+pub fn Packet.mark_do_not_retransmit(mut p: Packet) {
+    p.header = 0xFFu8
+}
+
+pub fn Packet.is_marked_do_not_retransmit(p: Packet) -> bool {
+    p.header == 0xFFu8
+}
+
+// ((float)_snr) / 4.0f
+pub fn Packet.get_snr(p: Packet) -> f32 {
+    p.snr.to_f32() / 4.0f32
+}
+
+// Encoded/wire format length: 2 + path bytes + payload + 4 transport code bytes.
+pub fn Packet.get_raw_length(p: Packet) -> i32 {
+    let extra: i32 = if p.has_transport_codes() { 4i32 } else { 0i32 }
+    2i32 + p.path_byte_len().to_i32() + p.payload_len.to_i32() + extra
+}
+
+// Saves the whole packet as a blob: header, transport codes (little-endian), path_len
+// byte, path bytes, payload bytes. dest must be at least MAX_TRANS_UNIT (255) bytes,
+// as upstream assumes MAX_MTU_SIZE.
+pub fn Packet.write_to(p: Packet, mut dest: [u8]) -> u8 {
+    let i: u64 = 0
+    dest[i] = p.header
+    i += 1u64
+    if p.has_transport_codes() {
+        let tc0: u16 = p.transport_codes[0u64]
+        let tc1: u16 = p.transport_codes[1u64]
+        dest[i] = (tc0 & 0xFFu16).to_u8()
+        i += 1u64
+        dest[i] = ((tc0 >> 8u16) & 0xFFu16).to_u8()
+        i += 1u64
+        dest[i] = (tc1 & 0xFFu16).to_u8()
+        i += 1u64
+        dest[i] = ((tc1 >> 8u16) & 0xFFu16).to_u8()
+        i += 1u64
+    }
+    let plen8: u8 = (p.path_len & 0xFFu16).to_u8()
+    dest[i] = plen8
+    i += 1u64
+    // writePath(&dest[i], path, path_len): the path_len argument is a uint8_t, and a
+    // count * size above MAX_PATH_SIZE copies nothing and adds 0.
+    let hash_count: u8 = plen8 & 63u8
+    let hash_size: u8 = (plen8 >> 6u8) + 1u8
+    let bl: u64 = hash_count.to_u64() * hash_size.to_u64()
+    if bl <= 64u64 {
+        let k: u64 = 0
+        while k < bl {
+            dest[i + k] = p.path[k]
+            k += 1u64
+        }
+        i += bl
+    }
+    // memcpy(&dest[i], payload, payload_len): clamp reads to the 184-byte payload
+    // array; upstream reads out of bounds if a caller left payload_len > 184.
+    let n: u64 = if p.payload_len > 184u16 { 184u64 } else { p.payload_len.to_u64() }
+    let m: u64 = 0
+    while m < n {
+        dest[i + m] = p.payload[m]
+        m += 1u64
+    }
+    i += n
+    i.to_u8()
+}
+
+// Restores this packet from a blob as created by write_to. Acceptance rules follow
+// upstream: path_len must pass is_valid_path_len; after header (+4 code bytes) and
+// the path bytes at least one more byte must remain (i >= len -> false); the
+// remaining length must be <= 184. The read guards below only avoid indexing src past
+// its end where upstream reads out of bounds; they return false in exactly the cases
+// where upstream also returns false.
+pub fn Packet.read_from(mut p: Packet, src: [u8]) -> bool {
+    let len: u64 = src.len()
+    if len == 0u64 {
+        return false
+    }
+    let i: u64 = 0
+    p.header = src[i]
+    i += 1u64
+    if p.has_transport_codes() {
+        if i + 4u64 > len {
+            return false
+        }
+        p.transport_codes[0u64] = src[i].to_u16() | (src[i + 1u64].to_u16() << 8u16)
+        p.transport_codes[1u64] = src[i + 2u64].to_u16() | (src[i + 3u64].to_u16() << 8u16)
+        i += 4u64
+    } else {
+        p.transport_codes[0u64] = 0u16
+        p.transport_codes[1u64] = 0u16
+    }
+    if i >= len {
+        return false
+    }
+    p.path_len = src[i].to_u16()
+    i += 1u64
+    if !Packet.is_valid_path_len(p.path_len.to_u8()) {
+        return false
+    }
+    let bl: u64 = p.path_byte_len().to_u64()
+    // Upstream copies the path bytes first, then checks `i >= len`. Guarding with
+    // the same condition here avoids reading past src while keeping the result.
+    if i + bl >= len {
+        return false
+    }
+    let k: u64 = 0
+    while k < bl {
+        p.path[k] = src[i + k]
+        k += 1u64
+    }
+    i += bl
+    let remaining: u64 = len - i
+    p.payload_len = remaining.to_u16()
+    if remaining > 184u64 {
+        return false
+    }
+    let m: u64 = 0
+    while m < remaining {
+        p.payload[m] = src[i + m]
+        m += 1u64
+    }
+    true
+}
+
+// SHA-256 over the payload type byte, then (only when the type is PAYLOAD_TYPE_TRACE)
+// the two path_len bytes little-endian, then payload[0..payload_len]. Writes the first
+// out.len() hash bytes. Returns false when out is empty or longer than 32 bytes.
+pub fn Packet.calculate_packet_hash(p: Packet, mut out: [u8]) -> bool {
+    if out.len() == 0u64 {
+        return false
+    }
+    if out.len() > 32u64 {
+        return false
+    }
+    let data: std.bytes.Bytes = std.bytes.Bytes.new()
+    data.push_byte(p.payload_type())
+    if p.payload_type() == PAYLOAD_TYPE_TRACE {
+        data.push_byte((p.path_len & 0xFFu16).to_u8())
+        data.push_byte(((p.path_len >> 8u16) & 0xFFu16).to_u8())
+    }
+    let n: u64 = if p.payload_len > 184u16 { 184u64 } else { p.payload_len.to_u64() }
+    let k: u64 = 0
+    while k < n {
+        data.push_byte(p.payload[k])
+        k += 1u64
+    }
+    let h: std.crypto.Sha256 = std.crypto.Sha256.new()
+    h.update(data.view_of())
+    let full: [u8; 32] = [0u8; 32]
+    h.finish_into(mut full)
+    let m: u64 = 0
+    while m < out.len() {
+        out[m] = full[m]
+        m += 1u64
+    }
+    true
+}

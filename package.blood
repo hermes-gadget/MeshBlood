@@ -1,0 +1,6 @@
+/// MeshBlood: a Blood translation of MeshCore (pinned upstream, see UPSTREAM.md).
+/// The package root is the repository root: implementation under src/, tests under tests/.
+Package {
+    name: "meshblood"
+    src: "."
+}

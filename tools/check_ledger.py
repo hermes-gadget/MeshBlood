@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import sys
 
 ALLOWED_STATUS = {
@@ -44,6 +46,15 @@ STR_OR_NONE_FIELDS = ("requirement", "behaviour", "destination", "reviewer",
                       "last_verified_commit", "area", "kind")
 VERIFIED_STATUSES = {"host verified", "hardware verified"}
 JUSTIFIED_STATUSES = {"blocked", "not applicable"}
+ID_RE = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{4}$")
+BLOB_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def git_blob_sha(data: bytes) -> str:
+    h = hashlib.sha1()
+    h.update(b"blob %d\0" % len(data))
+    h.update(data)
+    return h.hexdigest()
 
 
 def tree_files(root: str) -> set[str]:
@@ -94,6 +105,11 @@ def main() -> int:
             errors.append(f"entry {i} missing fields: {sorted(missing)}")
             continue
         eid = e["id"]
+        if not isinstance(eid, str) or not ID_RE.match(eid):
+            errors.append(f"entry {i}: invalid id {eid!r}")
+        blob = e.get("upstream_blob")
+        if not isinstance(blob, str) or not BLOB_RE.match(blob):
+            errors.append(f"{eid}: upstream_blob must be a 40-hex git blob id")
         if eid in seen_ids:
             errors.append(f"duplicate id: {eid}")
         seen_ids.add(eid)
@@ -120,9 +136,11 @@ def main() -> int:
             if v is not None and not isinstance(v, str):
                 errors.append(f"{eid}: {f} must be a string or null")
         if e["status"] in VERIFIED_STATUSES:
-            if not (e.get("evidence") or []):
-                errors.append(f"{eid}: status {e['status']!r} requires evidence")
-            if not e.get("last_verified_commit"):
+            ev = e.get("evidence") or []
+            if not ev or any(not x.strip() for x in ev):
+                errors.append(f"{eid}: status {e['status']!r} requires non-blank evidence")
+            lvc = e.get("last_verified_commit") or ""
+            if not lvc.strip():
                 errors.append(f"{eid}: status {e['status']!r} requires last_verified_commit")
         if e["status"] in JUSTIFIED_STATUSES and not (e.get("notes") or "").strip():
             errors.append(f"{eid}: status {e['status']!r} requires notes")
@@ -151,6 +169,7 @@ def main() -> int:
         if extra:
             errors.append(f"{len(extra)} manifest paths not in the pinned upstream tree, e.g. {extra[:5]}")
         bad_lines = 0
+        bad_blobs = 0
         for e in entries:
             if "upstream_path" not in e or "lines" not in e:
                 continue
@@ -158,16 +177,24 @@ def main() -> int:
             if rel not in expected:
                 continue
             try:
-                actual = count_lines(os.path.join(args.tree_root, rel))
+                with open(os.path.join(args.tree_root, rel), "rb") as fh:
+                    data = fh.read()
             except OSError:
                 errors.append(f"{e.get('id')}: cannot read {rel} in tree")
                 continue
+            actual = data.count(b"\n")
             if actual != e["lines"]:
                 bad_lines += 1
                 if bad_lines <= 5:
                     errors.append(f"{e.get('id')}: lines={e['lines']} but tree has {actual} for {rel}")
+            if git_blob_sha(data) != e.get("upstream_blob"):
+                bad_blobs += 1
+                if bad_blobs <= 5:
+                    errors.append(f"{e.get('id')}: upstream_blob does not match {rel} content")
         if bad_lines > 5:
             errors.append(f"{bad_lines} entries have wrong line counts")
+        if bad_blobs > 5:
+            errors.append(f"{bad_blobs} entries have wrong blob ids")
 
     if errors:
         print(f"ledger check FAILED ({len(errors)} problems)")

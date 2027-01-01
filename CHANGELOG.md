@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.4 — 2027-01-01 (M0.4 corrections after third Astra review)
+
+- `THIRD_PARTY_NOTICES.md`: corrected the meshtiny note (`variants/meshtiny/variant.h` exists but
+  carries no LGPL paragraph); stated that the remaining 60 of 97 variant files carry no copyright
+  notice; Espressif licence texts are linked from Blood-ESP32, not reproduced.
+- `docs/legacy-rf-test-policy.md`: RF-off/refusal wording is now a set of requirements marked
+  **not implemented or validated**; scope section no longer describes an existing general release
+  or lab configuration.
+- `tools/check_ledger.py`: entry ids must match the ledger id format, `upstream_blob` must be a
+  40-hex git blob id, verified statuses need non-blank evidence and last_verified_commit, and with
+  `--tree-root` each entry's blob id is compared with the pinned file content.
+- `tools/build_parity_manifest.py`: regeneration fails closed (resets verification) when the
+  previous manifest has a missing or invalid blob identity.
+- `docs/toolchain-feasibility.md`: host probe described accurately (five lines with namespace and
+  blank line).
+- Blood-ESP32 (`f601ef2`): latest observed Blood `dev` revision recorded separately from the pin
+  (`cc2e22069`, 2027-01-01T03:18Z) and probe wording corrected.
+
 ## 0.0.3 — 2027-01-01 (M0.3 corrections after second Astra review)
 
 - `README.md`: Blood-ESP32 is described as the project to add the ESP32-S3 target, not one that

@@ -228,16 +228,16 @@ Licence classification of the headers (from the licence text in the files themse
   19 variant files — the `variant.cpp` / `variant.h` pairs of `gat562_30s_mesh_kit`,
   `gat562_mesh_evb_pro`, `gat562_mesh_tracker_pro`, `gat562_mesh_watch13`,
   `lilygo_t_impulse_plus`, `muziworks_r1_neo`, `nano_g2_ultra`, `rak3401`, `rak4631`, plus
-  `variants/meshtiny/variant.cpp` (no `variant.h`). These carry the GNU Lesser General Public
+  `variants/meshtiny/variant.cpp` (its `variants/meshtiny/variant.h` exists but does not carry the
+  LGPL paragraph). These carry the GNU Lesser General Public
   License v2.1-or-later text with the Arduino LLC / Sandeep Mistry / Adafruit copyright notices.
   They are the LGPL exception to the MIT classification of the AsyncElegantOTA directory.
 - **MIT (stated in the file).** 18 variant files carry `Copyright (C) 2023 Seeed K.K.` with MIT
   terms; the ThingPulse/Heltec `OLEDDisplay.*` and `ST7789Spi.h` headers and the Adafruit
   `Adafruit_LittleFS.cpp` / `InternalFileSystem.cpp` headers carry the MIT permission notice in full.
 - **Nordic Semiconductor ASA 5-clause licence.** `lib/nrf52` headers (see `lib/nrf52/include/ble.h`).
-- The remaining variant `variant.cpp` / `variant.h` files (37 of the 97 variant cpp/h files carry a
-  copyright line) match the Arduino-style notices above; only the 19 variant files listed in the
-  LGPL bullet include the LGPL paragraph.
+- The remaining 60 of the 97 variant `variant.cpp` / `variant.h` files carry no copyright notice.
+  Of the 37 that do, 19 are the LGPL files above and 18 are the Seeed MIT files.
 
 Obligation note for translation: LGPL-2.1-or-later source is not relicensed by MeshBlood's MIT
 licence. If a Blood translation is derived from any of these 20 LGPL files, the derived work must
@@ -248,5 +248,5 @@ repository has been derived from them yet.
 
 Blood compiler and standard library: <https://github.com/anomalyco/blood> — MIT License,
 Copyright (c) 2026 Anomaly. The ESP32 target work lives in
-[hermes-gadget/Blood-ESP32](https://github.com/hermes-gadget/Blood-ESP32); Espressif LLVM/Clang and
-ESP-IDF components carry their own upstream notices, reproduced there.
+[hermes-gadget/Blood-ESP32](https://github.com/hermes-gadget/Blood-ESP32); its notices page links the
+Espressif LLVM/Clang and ESP-IDF licence texts rather than reproducing them.

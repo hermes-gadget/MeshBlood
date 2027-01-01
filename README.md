@@ -18,7 +18,7 @@ of the MeshCore project. The pinned upstream tree
 (`0ec908371c9e3e6c9244edff323990cfcf794a88`) is the behavioural reference and the source of the
 protocol, the feature set and the tests that define parity.
 
-**Status: M0, M1 and M2 signed off (host-only); M3 in review.** The Blood-ESP32 toolchain is
+**Status: M0, M1, M2 and M3 signed off (host-only).** The Blood-ESP32 toolchain is
 host- and board-verified (see [docs/toolchain-feasibility.md](docs/toolchain-feasibility.md)).
 The core, identity, storage and interface layer is translated to Blood and host-tested against
 the pinned upstream: `Packet`, `MeshCore.h` constants, `Utils` (hex/text, AES-128 ECB, SHA-256,
@@ -31,7 +31,8 @@ encryptThenMAC/MACThenDecrypt, RNG::nextInt), `UTF8Helpers`, `RoutingPolicy`, `S
 the `ChatMeshApp` callbacks), `MeshEventListener` and `BaseSerialInterface` interface traits.
 343 Blood tests (host), 20 packet + 29 identity + 22 crypto + 41 advert + 20 text-format golden
 vector lines and C++ oracle harnesses linking unmodified upstream sources. Astra M2 review 2
-passed at `a585379`; the M3 gate evidence summary is [docs/gates/M3.md](docs/gates/M3.md).
+passed at `a585379` and M3 review 2 passed at `41d702a` (both host-only); the M3 gate
+evidence summary is [docs/gates/M3.md](docs/gates/M3.md).
 Cryptography is conformance-tested only — read
 [docs/crypto-assurance.md](docs/crypto-assurance.md) for the assurance boundary and the
 deployment gate. See [docs/core-translation.md](docs/core-translation.md) for the contracts,

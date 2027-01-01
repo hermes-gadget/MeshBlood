@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.0.31 — 2027-01-01 (M3 slice 12b: BaseChatMesh services + outbound surface)
+
+- `BaseChatMesh<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>` owns `rng`,
+  `clock`, `mgr`, `airtime`, implements `HostServices`, and `get_retransmit_delay` now uses the
+  airtime seam (new `AirtimeEstimator` trait in `mesh_hooks.blood`), replacing the slice-11
+  placeholder. RTC cache (`rtc_now`, `last_unique_ts`, `sync_rtc`, `get_current_time_unique`).
+- Outbound surface: `send_flood_scoped` (contact/channel), `create_self_advert`(+`_at`),
+  `compose_msg_packet`, `send_message`, `send_command_data`, `send_group_message`,
+  `send_group_data`, `send_ack_to`, `share_contact_zero_hop`, `export_contact`, `import_contact`
+  (advert blob = raw `Packet.write_to`, no separate checksum at this pin), `send_login`,
+  `send_anon_req`, `send_request`(+`_data`), connections (`ConnectionInfo` + start/stop/has/
+  mark/check_ack/check), channels (`add_channel` with base64 PSK, get/set/find, capacity 40 or 0),
+  timeout calculators and `AdvertBlobStore` seam.
+- `tests/unit/base_chat_mesh_tests.blood` 27 tests (15 ported + 12 new); suite 252/252.
+- Receive hooks, pending-send intents + `flush_pending`, and `loop()` remain slice 12c (documented
+  placeholders); `HELP-0009`/`HELP-0010` stay inventoried.
+
 ## 0.0.30 — 2027-01-01 (M3 slice 12a: roles own services; TxtDataHelpers subset)
 
 - Composition change: the role owns its platform services and implements `MeshHooks + HostServices`;

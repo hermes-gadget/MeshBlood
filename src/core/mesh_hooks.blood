@@ -53,6 +53,12 @@ pub trait RtcClock {
     fn get_current_time(mut c: Self) -> u32;
 }
 
+// Mesh roles can estimate airtime without borrowing the sibling radio. The driver
+// configures the estimator with the same modem settings as Radio.get_est_airtime_for.
+pub trait AirtimeEstimator {
+    fn get_est_airtime_for(s: Self, len: i64) -> u32;
+}
+
 // Upstream Mesh.h class Mesh virtual hooks. These are the calls Mesh.cpp makes back into the
 // role (a repeater, a room server, a companion, ...) while routing a received packet and while
 // preparing a retransmission. Parameter notes from Mesh.h:

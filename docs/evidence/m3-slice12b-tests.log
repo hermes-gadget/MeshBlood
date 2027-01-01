@@ -1,0 +1,14 @@
+# M3 slice 12b test record (controller run): BaseChatMesh services + send/compose/channel/connection surface (receive hooks = slice 12c)
+# date: 2027-01-01T20:45:14Z
+# compiler: /tmp/blood-cb, BLOOD_NO_VERDICT_CACHE=1
+# ---
+# base_chat_mesh_tests.blood (27 = 15 slice-11/port + 12 new):
+ok listed=0 picked=27 executed=27 passed=27 failed=0 skipped=0 refused=0
+# whole unit+golden suite:
+ok listed=0 picked=252 executed=252 passed=252 failed=0 skipped=0 refused=0
+# ---
+# check: ok on src/core/mesh_hooks.blood src/core/base_chat_mesh.blood
+# lint: 0 findings after adding @derive(Copy) to the test MockAirtime
+# controller fixes: duplicate MAX_GROUP_DATA_LENGTH removed from base_chat_mesh.blood (meshcore.blood owns it, value 165); create_self_advert / create_self_advert_at take a cloned str slice for AdvertDataBuilder.set_name (view_escapes)
+# worker: Sol subagent deleg_26279e3b (returned 'session storage was busy' after writing all files; controller verified by compile+tests)
+# still slice 12c (documented placeholders): on_advert_recv, on_peer_data_recv, on_peer_path_recv, on_ack_recv, on_group_data_recv counters; on_contact_path_recv, handle_return_path_retry, receive-side storage/discovery/UI hooks, pending-send intents + flush, loop() incl. import loopback and txt_send_timeout -> on_send_timeout

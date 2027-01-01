@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.15 — 2027-01-01 (pin 6650640a; review 2 recorded)
+
+- Pinned Blood-ESP32 `6650640a`, which records the M1 review 2 verdict in its sign-off ledger.
+
 ## 0.0.14 — 2027-01-01 (pin 76e75555; ABI scope wording)
 
 - Pinned Blood-ESP32 `76e75555`: by-value aggregate FFI is documented as unverified (the borrowed

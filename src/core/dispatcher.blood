@@ -1,0 +1,644 @@
+// MeshBlood translation of upstream MeshCore src/Dispatcher.h + src/Dispatcher.cpp.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/core-translation.md, section "src/core/dispatcher.blood — Dispatcher.h, Dispatcher.cpp".
+//
+// Notes on contract amendments (required for the upstream flow to be expressible):
+//  * DispatcherHost.on_recv_packet takes the packet as `mut pkt: Packet` (mutable borrow), not
+//    `move pkt`. Upstream's host (Mesh::onRecvPacket) mutates the packet with
+//    markDoNotRetransmit() and process_recv_packet must still free / hold / re-queue it after
+//    the call, so the dispatcher cannot give up ownership.
+//  * send_packet and process_recv_packet take the clock (`mut c: C`): both call future_millis,
+//    which needs MillisecondClock.get_millis(). The contract signatures omitted the clock
+//    parameter but name future_millis in their bodies.
+//  * millis_has_now_passed / future_millis / update_tx_budget take `mut c: C` because
+//    MillisecondClock.get_millis has a `mut` receiver.
+//  * Dispatcher.new(now) takes the initial time (upstream takes the clock in its constructor;
+//    the struct holds no reference here).
+namespace meshblood.core;
+
+// Dispatcher.cpp constants.
+pub const MAX_RX_DELAY_MILLIS: u32 = 32000u32
+pub const MIN_TX_BUDGET_RESERVE_MS: u64 = 100u64
+pub const MIN_TX_BUDGET_AIRTIME_DIV: u32 = 2u32
+pub const NOISE_FLOOR_CALIB_INTERVAL: u64 = 2000u64
+
+// Dispatcher.h action codes (DispatcherAction).
+pub const ACTION_RELEASE: u32 = 0u32
+pub const ACTION_MANUAL_HOLD: u32 = 1u32
+
+// #define ACTION_RETRANSMIT(pri) (((uint32_t)1 + (pri))<<24)
+pub fn action_retransmit(pri: u8) -> u32 {
+    (1u32 + pri.to_u32()) << 24u32
+}
+
+// #define ACTION_RETRANSMIT_DELAYED(pri, _delay) ((((uint32_t)1 + (pri))<<24) | (_delay))
+pub fn action_retransmit_delayed(pri: u8, delay: u32) -> u32 {
+    ((1u32 + pri.to_u32()) << 24u32) | (delay & 0xFFFFFFu32)
+}
+
+// Dispatcher.h error flags (uint16_t _err_flags).
+pub const ERR_EVENT_FULL: u16 = 1u16
+pub const ERR_EVENT_CAD_TIMEOUT: u16 = 2u16
+pub const ERR_EVENT_STARTRX_TIMEOUT: u16 = 4u16
+pub const ERR_EVENT_DIAG1: u16 = 256u16
+
+// ── Traits (upstream virtual classes) ────────────────────────────────────────
+
+pub trait MillisecondClock {
+    fn get_millis(mut c: Self) -> u64;
+}
+
+pub trait Radio {
+    fn begin(mut r: Self);
+    fn recv_raw(mut r: Self, mut bytes: [u8], sz: i64) -> i64;
+    fn get_est_airtime_for(r: Self, len_bytes: i64) -> u32;
+    fn packet_score(r: Self, snr: f32, packet_len: i64) -> f32;
+    fn start_send_raw(mut r: Self, bytes: [u8], len: i64) -> bool;
+    fn is_send_complete(mut r: Self) -> bool;
+    fn on_send_finished(mut r: Self);
+    fn r#loop(mut r: Self);
+    fn get_noise_floor(r: Self) -> i64;
+    fn trigger_noise_floor_calibrate(mut r: Self, threshold: i64);
+    fn set_cad_enabled(mut r: Self, enable: bool);
+    fn reset_agc(mut r: Self);
+    fn is_in_recv_mode(r: Self) -> bool;
+    fn is_receiving(mut r: Self) -> bool;
+    fn get_last_rssi(r: Self) -> f32;
+    fn get_last_snr(r: Self) -> f32;
+}
+
+// The seven PacketManager methods the dispatcher calls. get_outbound_total, get_free_count,
+// get_outbound_by_idx and remove_outbound_by_idx are role-facing (Mesh slice).
+pub trait PacketManager {
+    fn alloc_new(mut m: Self) -> Option<Packet>;
+    fn free(mut m: Self, move packet: Packet);
+    fn queue_outbound(mut m: Self, move packet: Packet, priority: u8, scheduled_for: u64);
+    fn get_next_outbound(mut m: Self, now: u64) -> Option<Packet>;
+    fn get_outbound_count(m: Self, now: u64) -> i64;
+    fn queue_inbound(mut m: Self, move packet: Packet, scheduled_for: u64);
+    fn get_next_inbound(mut m: Self, now: u64) -> Option<Packet>;
+}
+
+pub trait DispatcherHost {
+    fn on_recv_packet(mut h: Self, mut d: Dispatcher, mut pkt: Packet) -> u32;
+    fn log_rx_raw(mut h: Self, snr: f32, rssi: f32, raw: [u8], len: i64);
+    fn log_rx(mut h: Self, pkt: Packet, len: i64, score: f32);
+    fn log_tx(mut h: Self, pkt: Packet, len: i64);
+    fn log_tx_fail(mut h: Self, pkt: Packet, len: i64);
+    fn get_airtime_budget_factor(h: Self) -> f32;
+    fn calc_rx_delay(h: Self, score: f32, air_time: u32) -> i64;
+    fn get_cad_fail_retry_delay(h: Self) -> u32;
+    fn get_cad_fail_max_duration(h: Self) -> u32;
+    fn get_interference_threshold(h: Self) -> i64;
+    fn get_cad_enabled(h: Self) -> bool;
+    fn get_agc_reset_interval(h: Self) -> u32;
+    fn get_duty_cycle_window_ms(h: Self) -> u64;
+}
+
+// ── Upstream virtual defaults (traits have no default bodies) ────────────────
+
+pub fn default_airtime_budget_factor() -> f32 {
+    1.0f32
+}
+
+// (int)((pow(10, 0.85f - score) - 1.0) * air_time) — f64 math, truncating cast.
+pub fn default_calc_rx_delay(score: f32, air_time: u32) -> i64 {
+    let v: f64 = (std.f64.pow(10.0f64, 0.85f64 - score.to_f64()) - 1.0f64) * air_time.to_f64()
+    v.to_i64()
+}
+
+pub fn default_cad_fail_retry_delay() -> u32 {
+    200u32
+}
+
+pub fn default_cad_fail_max_duration() -> u32 {
+    4000u32
+}
+
+pub fn default_interference_threshold() -> i64 {
+    0i64
+}
+
+pub fn default_cad_enabled() -> bool {
+    false
+}
+
+pub fn default_agc_reset_interval() -> u32 {
+    0u32
+}
+
+pub fn default_duty_cycle_window_ms() -> u64 {
+    3600000u64
+}
+
+// ── Dispatcher state ─────────────────────────────────────────────────────────
+
+pub struct Dispatcher {
+    pub outbound: Option<Packet>,
+    pub outbound_expiry: u64,
+    pub outbound_start: u64,
+    pub total_air_time: u64,
+    pub rx_air_time: u64,
+    pub next_tx_time: u64,
+    pub cad_busy_start: u64,
+    pub radio_nonrx_start: u64,
+    pub next_floor_calib_time: u64,
+    pub next_agc_reset_time: u64,
+    pub prev_isrecv_mode: bool,
+    pub n_sent_flood: u32,
+    pub n_sent_direct: u32,
+    pub n_recv_flood: u32,
+    pub n_recv_direct: u32,
+    pub tx_budget_ms: u64,
+    pub last_budget_update: u64,
+    pub duty_cycle_window_ms: u64,
+    pub err_flags: u16,
+}
+
+// Upstream constructor (Dispatcher.h): outbound NULL, totals 0, next_tx_time = clock now,
+// zero timestamps, err_flags 0, prev_isrecv_mode true, tx_budget_ms 0, last_budget_update 0,
+// duty_cycle_window_ms 3600000.
+pub fn Dispatcher.new(now: u64) -> Dispatcher {
+    Dispatcher {
+        outbound: Option.None,
+        outbound_expiry: 0u64,
+        outbound_start: 0u64,
+        total_air_time: 0u64,
+        rx_air_time: 0u64,
+        next_tx_time: now,
+        cad_busy_start: 0u64,
+        radio_nonrx_start: 0u64,
+        next_floor_calib_time: 0u64,
+        next_agc_reset_time: 0u64,
+        prev_isrecv_mode: true,
+        n_sent_flood: 0u32,
+        n_sent_direct: 0u32,
+        n_recv_flood: 0u32,
+        n_recv_direct: 0u32,
+        tx_budget_ms: 0u64,
+        last_budget_update: 0u64,
+        duty_cycle_window_ms: 3600000u64,
+        err_flags: 0u16,
+    }
+}
+
+// ── Dispatcher.cpp ───────────────────────────────────────────────────────────
+
+pub fn Dispatcher.begin<H: DispatcherHost, R: Radio, C: MillisecondClock, M: PacketManager>(
+    mut d: Dispatcher, mut h: H, mut r: R, mut c: C, mut m: M) {
+    d.n_sent_flood = 0u32
+    d.n_sent_direct = 0u32
+    d.n_recv_flood = 0u32
+    d.n_recv_direct = 0u32
+    d.err_flags = 0u16
+    d.radio_nonrx_start = c.get_millis()
+
+    d.duty_cycle_window_ms = h.get_duty_cycle_window_ms()
+    let duty_cycle: f32 = 1.0f32 / (1.0f32 + h.get_airtime_budget_factor())
+    d.tx_budget_ms = (d.duty_cycle_window_ms.to_f32() * duty_cycle).to_u64()
+    d.last_budget_update = c.get_millis()
+
+    r.begin()
+    d.prev_isrecv_mode = r.is_in_recv_mode()
+}
+
+// unsigned long now = _ms->getMillis(); elapsed = now - last_budget_update;
+// duty_cycle = 1/(1+factor); max_budget = window*duty; refill = elapsed*duty;
+// only when refill > 0: budget += refill, clamp to max, last_budget_update = now.
+pub fn Dispatcher.update_tx_budget<H: DispatcherHost, C: MillisecondClock>(
+    mut d: Dispatcher, h: H, mut c: C) {
+    let now: u64 = c.get_millis()
+    let elapsed: u64 = now.wrapping_sub(d.last_budget_update)
+
+    let duty_cycle: f32 = 1.0f32 / (1.0f32 + h.get_airtime_budget_factor())
+    let max_budget: u64 = (h.get_duty_cycle_window_ms().to_f32() * duty_cycle).to_u64()
+    let refill: u64 = (elapsed.to_f32() * duty_cycle).to_u64()
+
+    if refill > 0u64 {
+        d.tx_budget_ms = d.tx_budget_ms.wrapping_add(refill)
+        if d.tx_budget_ms > max_budget {
+            d.tx_budget_ms = max_budget
+        }
+        d.last_budget_update = now
+    }
+}
+
+pub fn Dispatcher.r#loop<H: DispatcherHost, R: Radio, C: MillisecondClock, M: PacketManager>(
+    mut d: Dispatcher, mut h: H, mut r: R, mut c: C, mut m: M) {
+    let floor_time: u64 = d.next_floor_calib_time
+    if d.millis_has_now_passed(mut c, floor_time) {
+        r.trigger_noise_floor_calibrate(h.get_interference_threshold())
+        r.set_cad_enabled(h.get_cad_enabled())
+        d.next_floor_calib_time = d.future_millis(mut c, NOISE_FLOOR_CALIB_INTERVAL.to_i64())
+    }
+    r.r#loop()
+
+    // check for radio 'stuck' in mode other than Rx
+    let is_recv: bool = r.is_in_recv_mode()
+    if is_recv != d.prev_isrecv_mode {
+        d.prev_isrecv_mode = is_recv
+        if !is_recv {
+            d.radio_nonrx_start = c.get_millis()
+        }
+    }
+    if !is_recv && c.get_millis().wrapping_sub(d.radio_nonrx_start) > 8000u64 {
+        d.err_flags = d.err_flags | ERR_EVENT_STARTRX_TIMEOUT
+    }
+
+    let expiry: u64 = d.outbound_expiry
+    let ob_start: u64 = d.outbound_start
+    match d.outbound {
+        .Some(p) => {
+            // `p` now owns the packet; re-initialise the field so `d` is whole again
+            // (put back below when the send is still in flight).
+            d.outbound = Option.None
+            if r.is_send_complete() {
+                let t: i64 = c.get_millis().wrapping_sub(ob_start).to_i64()
+                d.total_air_time = d.total_air_time.wrapping_add(t.to_u64())
+
+                d.update_tx_budget(h, mut c)
+
+                if t.to_u64() > d.tx_budget_ms {
+                    d.tx_budget_ms = 0u64
+                } else {
+                    d.tx_budget_ms = d.tx_budget_ms.wrapping_sub(t.to_u64())
+                }
+
+                if d.tx_budget_ms < MIN_TX_BUDGET_RESERVE_MS {
+                    let duty_cycle: f32 = 1.0f32 / (1.0f32 + h.get_airtime_budget_factor())
+                    let needed: u64 = MIN_TX_BUDGET_RESERVE_MS - d.tx_budget_ms
+                    let add: u64 = (needed.to_f32() / duty_cycle).to_u64()
+                    d.next_tx_time = d.future_millis(mut c, add.to_i64())
+                } else {
+                    d.next_tx_time = c.get_millis()
+                }
+
+                r.on_send_finished()
+                let plen: i64 = 2i64 + p.path_byte_len().to_i64() + p.payload_len.to_i64()
+                h.log_tx(p, plen)
+                if p.is_route_flood() {
+                    d.n_sent_flood += 1u32
+                } else {
+                    d.n_sent_direct += 1u32
+                }
+                d.release_packet(mut m, move p)
+            } else if d.millis_has_now_passed(mut c, expiry) {
+                r.on_send_finished()
+                let plen: i64 = 2i64 + p.path_byte_len().to_i64() + p.payload_len.to_i64()
+                h.log_tx_fail(p, plen)
+                d.release_packet(mut m, move p)
+            } else {
+                d.outbound = Option.Some(p)
+                return
+            }
+
+            // going back into receive mode now...
+            d.next_agc_reset_time = d.future_millis(mut c, h.get_agc_reset_interval().to_i64())
+        },
+        .None => {
+            d.outbound = Option.None
+        }
+    }
+
+    let agc_time: u64 = d.next_agc_reset_time
+    if h.get_agc_reset_interval() > 0u32 && d.millis_has_now_passed(mut c, agc_time) {
+        r.reset_agc()
+        d.next_agc_reset_time = d.future_millis(mut c, h.get_agc_reset_interval().to_i64())
+    }
+
+    // check inbound (delayed) queue
+    let inb: Option<Packet> = m.get_next_inbound(c.get_millis())
+    match inb {
+        .Some(ip) => {
+            d.process_recv_packet(mut h, mut c, mut m, move ip)
+        },
+        .None => {}
+    }
+    d.check_recv(mut h, mut r, mut c, mut m)
+    d.check_send(mut h, mut r, mut c, mut m)
+}
+
+// bool Dispatcher::tryParsePacket(Packet* pkt, const uint8_t* raw, int len)
+// raw is the received frame: header, [4 transport code bytes], path_len byte, path, payload.
+pub fn Dispatcher.try_parse_packet(mut pkt: Packet, raw: [u8]) -> bool {
+    let len: u64 = raw.len()
+    if len == 0u64 {
+        return false
+    }
+    let i: u64 = 0u64
+
+    pkt.header = raw[i]
+    i += 1u64
+    if pkt.payload_ver() > PAYLOAD_VER_1 {
+        return false
+    }
+
+    if pkt.has_transport_codes() {
+        if i + 4u64 > len {
+            return false
+        }
+        pkt.transport_codes[0u64] = raw[i].to_u16() | (raw[i + 1u64].to_u16() << 8u16)
+        pkt.transport_codes[1u64] = raw[i + 2u64].to_u16() | (raw[i + 3u64].to_u16() << 8u16)
+        i += 4u64
+    } else {
+        pkt.transport_codes[0u64] = 0u16
+        pkt.transport_codes[1u64] = 0u16
+    }
+
+    if i >= len {
+        return false
+    }
+    let path_len_byte: u8 = raw[i]
+    pkt.path_len = path_len_byte.to_u16()
+    i += 1u64
+    let path_mode: u8 = path_len_byte >> 6u8
+    if path_mode == 3u8 {   // Reserved for future
+        return false
+    }
+
+    let path_byte_len: u8 = pkt.path_byte_len()
+    if path_byte_len.to_u64() > MAX_PATH_SIZE || i + path_byte_len.to_u64() > len {
+        return false
+    }
+    let k: u64 = 0u64
+    while k < path_byte_len.to_u64() {
+        pkt.path[k] = raw[i + k]
+        k += 1u64
+    }
+    i += path_byte_len.to_u64()
+
+    let remaining: u64 = len - i
+    pkt.payload_len = remaining.to_u16()
+    if remaining > MAX_PACKET_PAYLOAD {
+        return false
+    }
+    let m: u64 = 0u64
+    while m < remaining {
+        pkt.payload[m] = raw[i + m]
+        m += 1u64
+    }
+    true
+}
+
+pub fn Dispatcher.check_recv<H: DispatcherHost, R: Radio, C: MillisecondClock, M: PacketManager>(
+    mut d: Dispatcher, mut h: H, mut r: R, mut c: C, mut m: M) {
+    let raw: [u8; 257] = [0u8; 257]
+    let len: i64 = r.recv_raw(mut raw, 255i64)
+    let score: f32 = 0.0f32
+    let air_time: u32 = 0u32
+    let pkt: Option<Packet> = Option.None
+    if len > 0i64 {
+        let snr: f32 = r.get_last_snr()
+        let rssi: f32 = r.get_last_rssi()
+        h.log_rx_raw(snr, rssi, raw[0u64..len.to_u64()], len)
+
+        let alloc: Option<Packet> = m.alloc_new()
+        match alloc {
+            .Some(p) => {
+                if Dispatcher.try_parse_packet(mut p, raw[0u64..len.to_u64()]) {
+                    p.snr = (r.get_last_snr() * 4.0f32).to_i8()
+                    score = r.packet_score(r.get_last_snr(), len)
+                    air_time = r.get_est_airtime_for(len)
+                    d.rx_air_time = d.rx_air_time.wrapping_add(air_time.to_u64())
+                    pkt = Option.Some(p)
+                } else {
+                    m.free(move p)  // put back into pool
+                }
+            },
+            .None => {}
+        }
+    }
+
+    match pkt {
+        .Some(p) => {
+            h.log_rx(p, p.get_raw_length().to_i64(), score)
+
+            if p.is_route_flood() {
+                d.n_recv_flood += 1u32
+
+                let delay: i64 = h.calc_rx_delay(score, air_time)
+                if delay < 50i64 {
+                    d.process_recv_packet(mut h, mut c, mut m, move p)
+                } else {
+                    let dly: i64 = if delay > MAX_RX_DELAY_MILLIS.to_i64() {
+                        MAX_RX_DELAY_MILLIS.to_i64()
+                    } else {
+                        delay
+                    }
+                    let sched: u64 = d.future_millis(mut c, dly)
+                    m.queue_inbound(move p, sched)
+                }
+            } else {
+                d.n_recv_direct += 1u32
+                d.process_recv_packet(mut h, mut c, mut m, move p)
+            }
+        },
+        .None => {}
+    }
+}
+
+pub fn Dispatcher.process_recv_packet<H: DispatcherHost, C: MillisecondClock, M: PacketManager>(
+    mut d: Dispatcher, mut h: H, mut c: C, mut m: M, move pkt: Packet) {
+    let action: u32 = h.on_recv_packet(mut d, mut pkt)
+    if action == ACTION_RELEASE {
+        m.free(move pkt)
+    } else if action == ACTION_MANUAL_HOLD {
+        // sub-class is wanting to manually hold the Packet instance, and call
+        // release_packet() at appropriate time
+    } else {
+        // ACTION_RETRANSMIT*
+        let priority: u8 = ((action >> 24u32).wrapping_sub(1u32)).to_u8()
+        let delay: u32 = action & 0xFFFFFFu32
+        let sched: u64 = d.future_millis(mut c, delay.to_i64())
+        m.queue_outbound(move pkt, priority, sched)
+    }
+}
+
+pub fn Dispatcher.check_send<H: DispatcherHost, R: Radio, C: MillisecondClock, M: PacketManager>(
+    mut d: Dispatcher, mut h: H, mut r: R, mut c: C, mut m: M) {
+    let count: i64 = m.get_outbound_count(c.get_millis())
+    if count == 0i64 {
+        return
+    }
+
+    d.update_tx_budget(h, mut c)
+
+    let est_airtime: u32 = r.get_est_airtime_for(MAX_TRANS_UNIT.to_i64())
+    let gate: u64 = (est_airtime / MIN_TX_BUDGET_AIRTIME_DIV).to_u64()
+    if d.tx_budget_ms < gate {
+        let duty_cycle: f32 = 1.0f32 / (1.0f32 + h.get_airtime_budget_factor())
+        let needed: u64 = gate - d.tx_budget_ms
+        let add: u64 = (needed.to_f32() / duty_cycle).to_u64()
+        d.next_tx_time = d.future_millis(mut c, add.to_i64())
+        return
+    }
+
+    let next_time: u64 = d.next_tx_time
+    if !d.millis_has_now_passed(mut c, next_time) {
+        return
+    }
+
+    if r.is_receiving() {
+        if d.cad_busy_start == 0u64 {
+            d.cad_busy_start = c.get_millis()   // record when CAD busy state started
+        }
+
+        if c.get_millis().wrapping_sub(d.cad_busy_start) > h.get_cad_fail_max_duration().to_u64() {
+            d.err_flags = d.err_flags | ERR_EVENT_CAD_TIMEOUT
+            // channel activity has gone on too long... force the pending transmit below
+        } else {
+            d.next_tx_time = d.future_millis(mut c, h.get_cad_fail_retry_delay().to_i64())
+            return
+        }
+    }
+    d.cad_busy_start = 0u64   // reset busy state
+
+    let next: Option<Packet> = m.get_next_outbound(c.get_millis())
+    match next {
+        .Some(p) => {
+            let raw: [u8; 256] = [0u8; 256]
+            let l: u64 = 0u64
+
+            raw[l] = p.header
+            l += 1u64
+            if p.has_transport_codes() {
+                let tc0: u16 = p.transport_codes[0u64]
+                let tc1: u16 = p.transport_codes[1u64]
+                raw[l] = (tc0 & 0xFFu16).to_u8()
+                l += 1u64
+                raw[l] = ((tc0 >> 8u16) & 0xFFu16).to_u8()
+                l += 1u64
+                raw[l] = (tc1 & 0xFFu16).to_u8()
+                l += 1u64
+                raw[l] = ((tc1 >> 8u16) & 0xFFu16).to_u8()
+                l += 1u64
+            }
+            raw[l] = p.path_len.to_u8()
+            l += 1u64
+
+            // len += Packet::writePath(&raw[len], outbound->path, outbound->path_len).
+            // writePath writes into a 64-byte scratch buffer (the largest path), then the
+            // bytes are copied at `l`; identical bytes and return value.
+            let scratch: [u8; 64] = [0u8; 64]
+            let written: u64 = Packet.write_path(mut scratch, p.path, p.path_len.to_u8())
+            let k: u64 = 0u64
+            while k < written {
+                if l + k < 256u64 {
+                    raw[l + k] = scratch[k]
+                }
+                k += 1u64
+            }
+            l += written
+
+            if l + p.payload_len.to_u64() > MAX_TRANS_UNIT {
+                // FATAL: Invalid packet queued... too long
+                m.free(move p)
+            } else {
+                let q: u64 = 0u64
+                while q < p.payload_len.to_u64() {
+                    raw[l + q] = p.payload[q]
+                    q += 1u64
+                }
+                l += p.payload_len.to_u64()
+
+                let est_len: u32 = r.get_est_airtime_for(l.to_i64())
+                let max_airtime: u64 = est_len.to_u64() * 3u64 / 2u64
+                d.outbound_start = c.get_millis()
+                let success: bool = r.start_send_raw(raw[0u64..l], l.to_i64())
+                if !success {
+                    let rl: i64 = p.get_raw_length().to_i64()
+                    h.log_tx_fail(p, rl)
+                    d.release_packet(mut m, move p)  // return to pool
+                } else {
+                    d.outbound_expiry = d.future_millis(mut c, max_airtime.to_i64())
+                    d.outbound = Option.Some(p)
+                }
+            }
+        },
+        .None => {}
+    }
+}
+
+pub fn Dispatcher.obtain_new_packet<M: PacketManager>(mut d: Dispatcher, mut m: M) -> Option<Packet> {
+    let pkt: Option<Packet> = m.alloc_new()
+    let out: Option<Packet> = Option.None
+    match pkt {
+        .Some(p) => {
+            p.payload_len = 0u16
+            p.path_len = 0u16
+            p.snr = 0i8
+            out = Option.Some(p)
+        },
+        .None => {
+            d.err_flags = d.err_flags | ERR_EVENT_FULL
+        }
+    }
+    out
+}
+
+pub fn Dispatcher.release_packet<M: PacketManager>(mut d: Dispatcher, mut m: M, move pkt: Packet) {
+    m.free(move pkt)
+}
+
+pub fn Dispatcher.send_packet<C: MillisecondClock, M: PacketManager>(
+    mut d: Dispatcher, mut c: C, mut m: M, move pkt: Packet, priority: u8, delay_millis: u32) {
+    if !Packet.is_valid_path_len(pkt.path_len.to_u8()) || pkt.payload_len.to_u64() > MAX_PACKET_PAYLOAD {
+        // ERROR: invalid packet
+        m.free(move pkt)
+    } else {
+        let sched: u64 = d.future_millis(mut c, delay_millis.to_i64())
+        m.queue_outbound(move pkt, priority, sched)
+    }
+}
+
+// 2's complement arithmetic handles any unsigned subtraction up to half the word size.
+// `(long)(_ms->getMillis() - timestamp) > 0`
+pub fn Dispatcher.millis_has_now_passed<C: MillisecondClock>(
+    d: Dispatcher, mut c: C, timestamp: u64) -> bool {
+    let now: u64 = c.get_millis()
+    now.wrapping_sub(timestamp).to_i64() > 0i64
+}
+
+// `_ms->getMillis() + millis_from_now` (unsigned wrap, int argument reinterpreted).
+pub fn Dispatcher.future_millis<C: MillisecondClock>(
+    d: Dispatcher, mut c: C, millis_from_now: i64) -> u64 {
+    c.get_millis().wrapping_add(millis_from_now.to_u64())
+}
+
+// ── Getters / stats ──────────────────────────────────────────────────────────
+
+pub fn Dispatcher.get_total_air_time(d: Dispatcher) -> u64 {
+    d.total_air_time
+}
+
+pub fn Dispatcher.get_receive_air_time(d: Dispatcher) -> u64 {
+    d.rx_air_time
+}
+
+pub fn Dispatcher.get_remaining_tx_budget(d: Dispatcher) -> u64 {
+    d.tx_budget_ms
+}
+
+pub fn Dispatcher.get_num_sent_flood(d: Dispatcher) -> u32 {
+    d.n_sent_flood
+}
+
+pub fn Dispatcher.get_num_sent_direct(d: Dispatcher) -> u32 {
+    d.n_sent_direct
+}
+
+pub fn Dispatcher.get_num_recv_flood(d: Dispatcher) -> u32 {
+    d.n_recv_flood
+}
+
+pub fn Dispatcher.get_num_recv_direct(d: Dispatcher) -> u32 {
+    d.n_recv_direct
+}
+
+pub fn Dispatcher.reset_stats(mut d: Dispatcher) {
+    d.n_sent_flood = 0u32
+    d.n_sent_direct = 0u32
+    d.n_recv_flood = 0u32
+    d.n_recv_direct = 0u32
+    d.err_flags = 0u16
+}

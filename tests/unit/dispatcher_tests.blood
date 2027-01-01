@@ -1,0 +1,1226 @@
+// Unit tests for meshblood.core.Dispatcher using mock clock / radio / manager / host.
+// Contract: docs/core-translation.md, section "src/core/dispatcher.blood".
+// Authored against the contract and the upstream Dispatcher.cpp; NOT compiled or run by
+// the author (the controller compiles and records the result).
+namespace meshblood.tests;
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+// Deep copy used by the mock manager to hand queued packets back (Packet is not Copy).
+priv fn copy_packet(p: meshblood.core.Packet) -> meshblood.core.Packet {
+    let q: meshblood.core.Packet = meshblood.core.Packet.new()
+    q.header = p.header
+    q.payload_len = p.payload_len
+    q.path_len = p.path_len
+    q.transport_codes[0u64] = p.transport_codes[0u64]
+    q.transport_codes[1u64] = p.transport_codes[1u64]
+    let i: u64 = 0u64
+    while i < 64u64 {
+        q.path[i] = p.path[i]
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < 184u64 {
+        q.payload[j] = p.payload[j]
+        j += 1u64
+    }
+    q.snr = p.snr
+    q
+}
+
+// header of the in-flight outbound packet, or 0 when outbound is None.
+priv fn outbound_header(d: meshblood.core.Dispatcher) -> u8 {
+    if d.outbound is .Some(p) {
+        return p.header
+    }
+    0u8
+}
+
+// payload_len of the in-flight outbound packet, or 0 when outbound is None.
+priv fn outbound_payload_len(d: meshblood.core.Dispatcher) -> u16 {
+    if d.outbound is .Some(p) {
+        return p.payload_len
+    }
+    0u16
+}
+
+// ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, path_len 0, payload 1..5.
+priv fn make_txt_packet() -> meshblood.core.Packet {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.header = meshblood.core.ROUTE_TYPE_FLOOD | (meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT)
+    p.path_len = 0u16
+    p.payload_len = 5u16
+    p.payload[0] = 1u8
+    p.payload[1] = 2u8
+    p.payload[2] = 3u8
+    p.payload[3] = 4u8
+    p.payload[4] = 5u8
+    p
+}
+
+// ── MockClock ────────────────────────────────────────────────────────────────
+
+pub struct MockClock {
+    pub now: u64,
+}
+
+pub fn MockClock.new(now: u64) -> MockClock {
+    MockClock { now: now }
+}
+
+impl meshblood.core.MillisecondClock for MockClock {
+    fn get_millis(mut c: Self) -> u64 {
+        c.now
+    }
+}
+
+// ── MockRadio ────────────────────────────────────────────────────────────────
+
+pub struct MockRadio {
+    pub recv_bytes: Vec<u8>,
+    pub deliver: bool,
+    pub last_snr: f32,
+    pub last_rssi: f32,
+    pub est_airtime_per_byte: u32,
+    pub score: f32,
+    pub in_recv_mode: bool,
+    pub receiving: bool,
+    pub begin_calls: u32,
+    pub loop_calls: u32,
+    pub send_started: Vec<u8>,
+    pub send_len: i64,
+    pub send_complete: bool,
+    pub on_send_finished_calls: u32,
+    pub calibrate_calls: u32,
+    pub last_threshold: i64,
+    pub cad_enabled_calls: u32,
+    pub cad_enabled_value: bool,
+    pub agc_reset_calls: u32,
+    pub send_ok: bool,
+    pub noise_floor: i64,
+}
+
+pub fn MockRadio.new() -> MockRadio {
+    MockRadio {
+        recv_bytes: [],
+        deliver: false,
+        last_snr: 0.0f32,
+        last_rssi: 0.0f32,
+        est_airtime_per_byte: 1u32,
+        score: 0.0f32,
+        in_recv_mode: true,
+        receiving: false,
+        begin_calls: 0u32,
+        loop_calls: 0u32,
+        send_started: [],
+        send_len: 0i64,
+        send_complete: false,
+        on_send_finished_calls: 0u32,
+        calibrate_calls: 0u32,
+        last_threshold: 0i64,
+        cad_enabled_calls: 0u32,
+        cad_enabled_value: false,
+        agc_reset_calls: 0u32,
+        send_ok: true,
+        noise_floor: 0i64,
+    }
+}
+
+impl meshblood.core.Radio for MockRadio {
+    fn begin(mut r: Self) {
+        r.begin_calls += 1u32
+    }
+
+    // Copies recv_bytes into the caller's buffer and consumes the delivery.
+    fn recv_raw(mut r: Self, mut bytes: [u8], sz: i64) -> i64 {
+        if !r.deliver {
+            return 0i64
+        }
+        let n: u64 = r.recv_bytes.len()
+        let cap: u64 = sz.to_u64()
+        let count: u64 = if n > cap { cap } else { n }
+        let i: u64 = 0u64
+        while i < count {
+            bytes[i] = r.recv_bytes[i]
+            i += 1u64
+        }
+        r.deliver = false
+        count.to_i64()
+    }
+
+    fn get_est_airtime_for(r: Self, len_bytes: i64) -> u32 {
+        len_bytes.to_u32() * r.est_airtime_per_byte
+    }
+
+    fn packet_score(r: Self, snr: f32, packet_len: i64) -> f32 {
+        r.score
+    }
+
+    fn start_send_raw(mut r: Self, bytes: [u8], len: i64) -> bool {
+        r.send_len = len
+        let i: u64 = 0u64
+        while i < bytes.len() {
+            r.send_started.push(bytes[i])
+            i += 1u64
+        }
+        r.send_ok
+    }
+
+    fn is_send_complete(mut r: Self) -> bool {
+        r.send_complete
+    }
+
+    fn on_send_finished(mut r: Self) {
+        r.on_send_finished_calls += 1u32
+    }
+
+    fn r#loop(mut r: Self) {
+        r.loop_calls += 1u32
+    }
+
+    fn get_noise_floor(r: Self) -> i64 {
+        r.noise_floor
+    }
+
+    fn trigger_noise_floor_calibrate(mut r: Self, threshold: i64) {
+        r.calibrate_calls += 1u32
+        r.last_threshold = threshold
+    }
+
+    fn set_cad_enabled(mut r: Self, enable: bool) {
+        r.cad_enabled_calls += 1u32
+        r.cad_enabled_value = enable
+    }
+
+    fn reset_agc(mut r: Self) {
+        r.agc_reset_calls += 1u32
+    }
+
+    fn is_in_recv_mode(r: Self) -> bool {
+        r.in_recv_mode
+    }
+
+    fn is_receiving(mut r: Self) -> bool {
+        r.receiving
+    }
+
+    fn get_last_rssi(r: Self) -> f32 {
+        r.last_rssi
+    }
+
+    fn get_last_snr(r: Self) -> f32 {
+        r.last_snr
+    }
+}
+
+// Eight received bytes as in the task brief: 0x11 header, 0x00 path_len, then
+// 0x05 1 2 3 4 5. There is no payload-length byte on the wire, so the payload is the
+// six remaining bytes 0x05,1,2,3,4,5.
+priv fn load_advert_eight(mut r: MockRadio) {
+    r.recv_bytes.push(0x11u8)
+    r.recv_bytes.push(0x00u8)
+    r.recv_bytes.push(0x05u8)
+    r.recv_bytes.push(1u8)
+    r.recv_bytes.push(2u8)
+    r.recv_bytes.push(3u8)
+    r.recv_bytes.push(4u8)
+    r.recv_bytes.push(5u8)
+    r.deliver = true
+}
+
+// ── MockManager ──────────────────────────────────────────────────────────────
+
+pub struct MockManager {
+    pub alloc_ok: bool,
+    pub alloc_count: u64,
+    pub free_count: u64,
+    pub alloc_path_len: u16,
+    pub alloc_payload_len: u16,
+    pub alloc_snr: i8,
+    pub out_packets: Vec<meshblood.core.Packet>,
+    pub out_priority: Vec<u8>,
+    pub out_sched: Vec<u64>,
+    pub out_next: u64,
+    pub in_packets: Vec<meshblood.core.Packet>,
+    pub in_sched: Vec<u64>,
+    pub in_next: u64,
+}
+
+pub fn MockManager.new() -> MockManager {
+    MockManager {
+        alloc_ok: true,
+        alloc_count: 0u64,
+        free_count: 0u64,
+        alloc_path_len: 0u16,
+        alloc_payload_len: 0u16,
+        alloc_snr: 0i8,
+        out_packets: [],
+        out_priority: [],
+        out_sched: [],
+        out_next: 0u64,
+        in_packets: [],
+        in_sched: [],
+        in_next: 0u64,
+    }
+}
+
+impl meshblood.core.PacketManager for MockManager {
+    fn alloc_new(mut m: Self) -> Option<meshblood.core.Packet> {
+        if !m.alloc_ok {
+            return Option.None
+        }
+        m.alloc_count += 1u64
+        let p: meshblood.core.Packet = meshblood.core.Packet.new()
+        p.path_len = m.alloc_path_len
+        p.payload_len = m.alloc_payload_len
+        p.snr = m.alloc_snr
+        Option.Some(p)
+    }
+
+    fn free(mut m: Self, move packet: meshblood.core.Packet) {
+        m.free_count += 1u64
+    }
+
+    fn queue_outbound(mut m: Self, move packet: meshblood.core.Packet, priority: u8, scheduled_for: u64) {
+        m.out_packets.push(packet)
+        m.out_priority.push(priority)
+        m.out_sched.push(scheduled_for)
+    }
+
+    // FIFO over the queued entries: the head is handed out once its time has come.
+    fn get_next_outbound(mut m: Self, now: u64) -> Option<meshblood.core.Packet> {
+        if m.out_next >= m.out_packets.len() {
+            return Option.None
+        }
+        if m.out_sched[m.out_next] > now {
+            return Option.None
+        }
+        let idx: u64 = m.out_next
+        m.out_next += 1u64
+        Option.Some(copy_packet(m.out_packets[idx]))
+    }
+
+    fn get_outbound_count(m: Self, now: u64) -> i64 {
+        let n: u64 = 0u64
+        let i: u64 = m.out_next
+        while i < m.out_packets.len() {
+            if m.out_sched[i] <= now {
+                n += 1u64
+            }
+            i += 1u64
+        }
+        n.to_i64()
+    }
+
+    fn queue_inbound(mut m: Self, move packet: meshblood.core.Packet, scheduled_for: u64) {
+        m.in_packets.push(packet)
+        m.in_sched.push(scheduled_for)
+    }
+
+    fn get_next_inbound(mut m: Self, now: u64) -> Option<meshblood.core.Packet> {
+        if m.in_next >= m.in_packets.len() {
+            return Option.None
+        }
+        if m.in_sched[m.in_next] > now {
+            return Option.None
+        }
+        let idx: u64 = m.in_next
+        m.in_next += 1u64
+        Option.Some(copy_packet(m.in_packets[idx]))
+    }
+}
+
+// ── MockHost ─────────────────────────────────────────────────────────────────
+
+pub struct MockHost {
+    pub airtime_factor: f32,
+    pub rx_delay: i64,           // < 0: use default_calc_rx_delay
+    pub cad_retry: u32,
+    pub cad_max: u32,
+    pub interference: i64,
+    pub cad_enabled: bool,
+    pub agc_interval: u32,
+    pub duty_window: u64,
+    pub action: u32,
+    pub on_recv_calls: u64,
+    pub last_recv_header: u8,
+    pub last_recv_payload_len: u16,
+    pub last_recv_snr: i8,
+    pub log_rx_raw_calls: u64,
+    pub log_rx_calls: u64,
+    pub log_tx_calls: u64,
+    pub log_tx_fail_calls: u64,
+    pub last_log_len: i64,
+    pub last_score: f32,
+    pub last_rx_snr: f32,
+    pub last_rx_rssi: f32,
+    pub last_rx_raw_len: i64,
+}
+
+pub fn MockHost.new() -> MockHost {
+    MockHost {
+        airtime_factor: 1.0f32,
+        rx_delay: 0i64 - 1i64,
+        cad_retry: 200u32,
+        cad_max: 4000u32,
+        interference: 0i64,
+        cad_enabled: false,
+        agc_interval: 0u32,
+        duty_window: 3600000u64,
+        action: meshblood.core.ACTION_RELEASE,
+        on_recv_calls: 0u64,
+        last_recv_header: 0u8,
+        last_recv_payload_len: 0u16,
+        last_recv_snr: 0i8,
+        log_rx_raw_calls: 0u64,
+        log_rx_calls: 0u64,
+        log_tx_calls: 0u64,
+        log_tx_fail_calls: 0u64,
+        last_log_len: 0i64,
+        last_score: 0.0f32,
+        last_rx_snr: 0.0f32,
+        last_rx_rssi: 0.0f32,
+        last_rx_raw_len: 0i64,
+    }
+}
+
+impl meshblood.core.DispatcherHost for MockHost {
+    fn on_recv_packet(mut h: Self, mut d: meshblood.core.Dispatcher, mut pkt: meshblood.core.Packet) -> u32 {
+        h.on_recv_calls += 1u64
+        h.last_recv_header = pkt.header
+        h.last_recv_payload_len = pkt.payload_len
+        h.last_recv_snr = pkt.snr
+        h.action
+    }
+
+    fn log_rx_raw(mut h: Self, snr: f32, rssi: f32, raw: [u8], len: i64) {
+        h.log_rx_raw_calls += 1u64
+        h.last_rx_snr = snr
+        h.last_rx_rssi = rssi
+        h.last_rx_raw_len = len
+    }
+
+    fn log_rx(mut h: Self, pkt: meshblood.core.Packet, len: i64, score: f32) {
+        h.log_rx_calls += 1u64
+        h.last_log_len = len
+        h.last_score = score
+    }
+
+    fn log_tx(mut h: Self, pkt: meshblood.core.Packet, len: i64) {
+        h.log_tx_calls += 1u64
+        h.last_log_len = len
+    }
+
+    fn log_tx_fail(mut h: Self, pkt: meshblood.core.Packet, len: i64) {
+        h.log_tx_fail_calls += 1u64
+        h.last_log_len = len
+    }
+
+    fn get_airtime_budget_factor(h: Self) -> f32 {
+        h.airtime_factor
+    }
+
+    fn calc_rx_delay(h: Self, score: f32, air_time: u32) -> i64 {
+        if h.rx_delay >= 0i64 {
+            h.rx_delay
+        } else {
+            meshblood.core.default_calc_rx_delay(score, air_time)
+        }
+    }
+
+    fn get_cad_fail_retry_delay(h: Self) -> u32 {
+        h.cad_retry
+    }
+
+    fn get_cad_fail_max_duration(h: Self) -> u32 {
+        h.cad_max
+    }
+
+    fn get_interference_threshold(h: Self) -> i64 {
+        h.interference
+    }
+
+    fn get_cad_enabled(h: Self) -> bool {
+        h.cad_enabled
+    }
+
+    fn get_agc_reset_interval(h: Self) -> u32 {
+        h.agc_interval
+    }
+
+    fn get_duty_cycle_window_ms(h: Self) -> u64 {
+        h.duty_window
+    }
+}
+
+// ── constants and default hooks ──────────────────────────────────────────────
+
+test "dispatcher: action and error constants match upstream" {
+    assert meshblood.core.ACTION_RELEASE == 0u32
+    assert meshblood.core.ACTION_MANUAL_HOLD == 1u32
+    assert meshblood.core.action_retransmit(0u8) == 0x01000000u32
+    assert meshblood.core.action_retransmit(1u8) == 0x02000000u32
+    assert meshblood.core.action_retransmit_delayed(1u8, 250u32) == 0x020000FAu32
+    assert meshblood.core.action_retransmit_delayed(0u8, 0xFFFFFFFFu32) == 0x01FFFFFFu32
+    assert meshblood.core.ERR_EVENT_FULL == 1u16
+    assert meshblood.core.ERR_EVENT_CAD_TIMEOUT == 2u16
+    assert meshblood.core.ERR_EVENT_STARTRX_TIMEOUT == 4u16
+    assert meshblood.core.ERR_EVENT_DIAG1 == 256u16
+    assert meshblood.core.MAX_RX_DELAY_MILLIS == 32000u32
+    assert meshblood.core.MIN_TX_BUDGET_RESERVE_MS == 100u64
+    assert meshblood.core.MIN_TX_BUDGET_AIRTIME_DIV == 2u32
+    assert meshblood.core.NOISE_FLOOR_CALIB_INTERVAL == 2000u64
+}
+
+test "dispatcher: default host hooks match upstream" {
+    assert meshblood.core.default_airtime_budget_factor() == 1.0f32
+    assert meshblood.core.default_cad_fail_retry_delay() == 200u32
+    assert meshblood.core.default_cad_fail_max_duration() == 4000u32
+    assert meshblood.core.default_interference_threshold() == 0i64
+    assert !meshblood.core.default_cad_enabled()
+    assert meshblood.core.default_agc_reset_interval() == 0u32
+    assert meshblood.core.default_duty_cycle_window_ms() == 3600000u64
+}
+
+// ── (a) try_parse_packet ─────────────────────────────────────────────────────
+
+test "dispatcher: try_parse_packet accepts a valid flood advert" {
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    let raw: [u8] = [0x11u8, 0x00u8, 1u8, 2u8, 3u8, 4u8, 5u8]
+    assert meshblood.core.Dispatcher.try_parse_packet(mut pkt, raw)
+    assert pkt.header == 0x11u8
+    assert pkt.path_len == 0u16
+    assert pkt.payload_len == 5u16
+    assert pkt.payload[0] == 1u8
+    assert pkt.payload[1] == 2u8
+    assert pkt.payload[4] == 5u8
+    assert pkt.transport_codes[0u64] == 0u16
+    assert pkt.transport_codes[1u64] == 0u16
+    assert pkt.route_type() == meshblood.core.ROUTE_TYPE_FLOOD
+    assert pkt.payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT
+    assert pkt.payload_ver() == meshblood.core.PAYLOAD_VER_1
+    assert pkt.is_route_flood()
+}
+
+// The wire format has no payload-length byte: everything after the path is payload.
+test "dispatcher: try_parse_packet treats all bytes after the path as payload" {
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    let raw: [u8] = [0x11u8, 0x00u8, 0x05u8, 1u8, 2u8, 3u8, 4u8, 5u8]
+    assert meshblood.core.Dispatcher.try_parse_packet(mut pkt, raw)
+    assert pkt.payload_len == 6u16
+    assert pkt.payload[0] == 0x05u8
+    assert pkt.payload[1] == 1u8
+    assert pkt.payload[5] == 5u8
+}
+
+test "dispatcher: try_parse_packet rejects a payload version above 1" {
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    let raw: [u8] = [0x91u8, 0x00u8, 1u8, 2u8, 3u8, 4u8, 5u8]
+    assert !meshblood.core.Dispatcher.try_parse_packet(mut pkt, raw)
+    assert pkt.header == 0x91u8
+}
+
+test "dispatcher: try_parse_packet rejects path mode 3" {
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    let raw: [u8] = [0x11u8, 0xC0u8, 0x00u8, 1u8]
+    assert !meshblood.core.Dispatcher.try_parse_packet(mut pkt, raw)
+    assert pkt.path_len == 0xC0u16
+}
+
+test "dispatcher: try_parse_packet rejects a path that overruns the slice" {
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    let raw: [u8] = [0x11u8, 0x05u8, 1u8, 2u8]
+    assert !meshblood.core.Dispatcher.try_parse_packet(mut pkt, raw)
+
+    // exactly fits: 5 path bytes after the path_len byte, no payload
+    let pkt2: meshblood.core.Packet = meshblood.core.Packet.new()
+    let fits: [u8] = [0x11u8, 0x05u8, 9u8, 8u8, 7u8, 6u8, 5u8]
+    assert meshblood.core.Dispatcher.try_parse_packet(mut pkt2, fits)
+    assert pkt2.path_len == 0x05u16
+    assert pkt2.path[0] == 9u8
+    assert pkt2.path[4] == 5u8
+    assert pkt2.payload_len == 0u16
+}
+
+test "dispatcher: try_parse_packet rejects a payload above 184 bytes" {
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    let too_big: [u8; 187] = [0u8; 187]
+    too_big[0] = 0x11u8
+    too_big[1] = 0x00u8
+    assert !meshblood.core.Dispatcher.try_parse_packet(mut pkt, too_big)
+
+    let pkt2: meshblood.core.Packet = meshblood.core.Packet.new()
+    let at_limit: [u8; 186] = [0u8; 186]
+    at_limit[0] = 0x11u8
+    at_limit[1] = 0x00u8
+    assert meshblood.core.Dispatcher.try_parse_packet(mut pkt2, at_limit)
+    assert pkt2.payload_len == 184u16
+}
+
+test "dispatcher: try_parse_packet decodes transport codes little-endian" {
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    let raw: [u8] = [0x10u8, 0x34u8, 0x12u8, 0xCDu8, 0xABu8, 0x00u8, 1u8, 2u8, 3u8, 4u8, 5u8]
+    assert meshblood.core.Dispatcher.try_parse_packet(mut pkt, raw)
+    assert pkt.header == 0x10u8
+    assert pkt.has_transport_codes()
+    assert pkt.route_type() == meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD
+    assert pkt.transport_codes[0u64] == 0x1234u16
+    assert pkt.transport_codes[1u64] == 0xABCDu16
+    assert pkt.path_len == 0u16
+    assert pkt.payload_len == 5u16
+    assert pkt.payload[0] == 1u8
+    assert pkt.payload[4] == 5u8
+
+    // truncated transport codes are rejected
+    let pkt2: meshblood.core.Packet = meshblood.core.Packet.new()
+    let short: [u8] = [0x10u8, 0x34u8]
+    assert !meshblood.core.Dispatcher.try_parse_packet(mut pkt2, short)
+}
+
+// ── (b) millis_has_now_passed ────────────────────────────────────────────────
+
+test "dispatcher: millis_has_now_passed handles wrap-around" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let c: MockClock = MockClock.new(5u64)
+    // 5 - (2^64 - 11) == 16 (wrapped), positive
+    assert d.millis_has_now_passed(mut c, 0xFFFFFFFFFFFFFFFFu64 - 10u64)
+
+    let c2: MockClock = MockClock.new(100u64)
+    assert !d.millis_has_now_passed(mut c2, 200u64)
+    assert !d.millis_has_now_passed(mut c2, 100u64)
+    assert d.millis_has_now_passed(mut c2, 99u64)
+}
+
+// ── (c) future_millis ────────────────────────────────────────────────────────
+
+test "dispatcher: future_millis adds signed offsets with unsigned wrap" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let c: MockClock = MockClock.new(100u64)
+    assert d.future_millis(mut c, 50i64) == 150u64
+    assert d.future_millis(mut c, 0i64 - 50i64) == 50u64
+
+    let c2: MockClock = MockClock.new(0xFFFFFFFFFFFFFFFFu64 - 5u64)
+    assert d.future_millis(mut c2, 10i64) == 4u64
+}
+
+// ── (d) default_calc_rx_delay ────────────────────────────────────────────────
+
+test "dispatcher: default_calc_rx_delay follows the upstream formula" {
+    // score 0.85 -> 10^0 - 1 == 0
+    assert meshblood.core.default_calc_rx_delay(0.85f32, 1000u32) == 0i64
+    assert meshblood.core.default_calc_rx_delay(0.85f32, 0u32) == 0i64
+    // score 0.85 + 1.0 -> (10^-1 - 1) * 1000 = -900 (truncation toward zero)
+    assert meshblood.core.default_calc_rx_delay(1.85f32, 1000u32) == 0i64 - 900i64
+    // score 0.0 -> (10^0.85 - 1) * 1000 = 6079.45.. -> 6079
+    assert meshblood.core.default_calc_rx_delay(0.0f32, 1000u32) == 6079i64
+    // lower score => longer delay
+    assert meshblood.core.default_calc_rx_delay(0.5f32, 1000u32) > meshblood.core.default_calc_rx_delay(0.85f32, 1000u32)
+    assert meshblood.core.default_calc_rx_delay(0.5f32, 1000u32) == 1238i64
+}
+
+// ── (e) begin ────────────────────────────────────────────────────────────────
+
+test "dispatcher: begin resets counters and seeds the tx budget" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(7u64)
+    d.n_sent_flood = 9u32
+    d.n_sent_direct = 8u32
+    d.n_recv_flood = 7u32
+    d.n_recv_direct = 6u32
+    d.err_flags = 0xFFFFu16
+    let h: MockHost = MockHost.new()
+    let r: MockRadio = MockRadio.new()
+    let c: MockClock = MockClock.new(1234u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+
+    assert d.n_sent_flood == 0u32
+    assert d.n_sent_direct == 0u32
+    assert d.n_recv_flood == 0u32
+    assert d.n_recv_direct == 0u32
+    assert d.err_flags == 0u16
+    assert r.begin_calls == 1u32
+    assert d.prev_isrecv_mode
+    assert d.tx_budget_ms == 1800000u64
+    assert d.last_budget_update == 1234u64
+    assert d.radio_nonrx_start == 1234u64
+    assert d.duty_cycle_window_ms == 3600000u64
+}
+
+test "dispatcher: begin takes prev_isrecv_mode from the radio" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    let r: MockRadio = MockRadio.new()
+    r.in_recv_mode = false
+    let c: MockClock = MockClock.new(50u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+    assert !d.prev_isrecv_mode
+    assert d.tx_budget_ms == 1800000u64
+}
+
+test "dispatcher: begin scales the tx budget by the airtime factor" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    h.airtime_factor = 3.0f32
+    let r: MockRadio = MockRadio.new()
+    let c: MockClock = MockClock.new(10u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+    // duty_cycle = 1/(1+3) = 0.25 -> 3600000 * 0.25
+    assert d.tx_budget_ms == 900000u64
+}
+
+// ── (f) update_tx_budget ─────────────────────────────────────────────────────
+
+test "dispatcher: update_tx_budget clamps at max when the budget is already full" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    let c: MockClock = MockClock.new(500u64)
+    d.tx_budget_ms = 1800000u64
+    d.last_budget_update = 0u64
+    d.update_tx_budget(h, mut c)
+    assert d.tx_budget_ms == 1800000u64
+    assert d.last_budget_update == 500u64
+}
+
+test "dispatcher: update_tx_budget refills from elapsed time" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    let c: MockClock = MockClock.new(1000u64)
+    d.tx_budget_ms = 0u64
+    d.last_budget_update = 0u64
+    d.update_tx_budget(h, mut c)
+    // refill = elapsed * duty = 1000 * 0.5
+    assert d.tx_budget_ms == 500u64
+    assert d.last_budget_update == 1000u64
+}
+
+test "dispatcher: update_tx_budget leaves the timestamp when refill is zero" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    let c: MockClock = MockClock.new(400u64)
+    d.tx_budget_ms = 0u64
+    d.last_budget_update = 400u64
+    d.update_tx_budget(h, mut c)
+    assert d.tx_budget_ms == 0u64
+    assert d.last_budget_update == 400u64
+}
+
+// ── (g) loop: noise floor calibration timer ──────────────────────────────────
+
+test "dispatcher: loop calibrates the noise floor on the 2s timer" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    h.interference = 0i64 - 90i64
+    h.cad_enabled = true
+    let r: MockRadio = MockRadio.new()
+    let c: MockClock = MockClock.new(0u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+
+    // t = 0: millisHasNowPassed(0) is false (0 - 0 == 0)
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert r.calibrate_calls == 0u32
+    assert r.cad_enabled_calls == 0u32
+    assert d.next_floor_calib_time == 0u64
+    assert r.loop_calls == 1u32
+
+    // t = 1000: timer fires, next one is 1000 + 2000
+    c.now = 1000u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert r.calibrate_calls == 1u32
+    assert r.last_threshold == 0i64 - 90i64
+    assert r.cad_enabled_calls == 1u32
+    assert r.cad_enabled_value
+    assert d.next_floor_calib_time == 3000u64
+    assert r.loop_calls == 2u32
+}
+
+// ── (h) send path ────────────────────────────────────────────────────────────
+
+test "dispatcher: check_send builds the raw frame and tracks the outbound send" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    let r: MockRadio = MockRadio.new()
+    r.est_airtime_per_byte = 2u32
+    let c: MockClock = MockClock.new(0u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+
+    c.now = 1000u64
+    let pkt: meshblood.core.Packet = make_txt_packet()
+    d.send_packet(mut c, mut m, move pkt, 1u8, 0u32)
+    assert m.out_packets.len() == 1u64
+    assert m.out_priority[0] == 1u8
+    assert m.out_sched[0] == 1000u64
+
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert r.send_len == 7i64
+    assert r.send_started.len() == 7u64
+    assert r.send_started[0] == 0x09u8
+    assert r.send_started[1] == 0x00u8
+    assert r.send_started[2] == 1u8
+    assert r.send_started[3] == 2u8
+    assert r.send_started[6] == 5u8
+    assert outbound_header(d) == 0x09u8
+    assert outbound_payload_len(d) == 5u16
+    assert d.outbound_start == 1000u64
+    // est(7) = 14, max_airtime = 14 * 3 / 2 = 21
+    assert d.outbound_expiry == 1021u64
+    assert d.n_sent_flood == 0u32
+
+    r.send_complete = true
+    c.now = 1100u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert d.total_air_time == 100u64
+    assert d.n_sent_flood == 1u32
+    assert d.n_sent_direct == 0u32
+    assert m.free_count == 1u64
+    assert outbound_header(d) == 0u8
+    assert h.log_tx_calls == 1u64
+    assert h.last_log_len == 7i64
+    assert r.on_send_finished_calls == 1u32
+    assert d.next_tx_time == 1100u64
+}
+
+// ── (i) send timeout ─────────────────────────────────────────────────────────
+
+test "dispatcher: loop fails the outbound send when the expiry passes" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    let r: MockRadio = MockRadio.new()
+    r.est_airtime_per_byte = 2u32
+    let c: MockClock = MockClock.new(0u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+
+    c.now = 1000u64
+    let pkt: meshblood.core.Packet = make_txt_packet()
+    d.send_packet(mut c, mut m, move pkt, 1u8, 0u32)
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert outbound_header(d) == 0x09u8
+    assert d.outbound_expiry == 1021u64
+
+    // send_complete stays false; t = 1022 is past the expiry
+    c.now = 1022u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert h.log_tx_fail_calls == 1u64
+    assert h.log_tx_calls == 0u64
+    assert h.last_log_len == 7i64
+    assert r.on_send_finished_calls == 1u32
+    assert m.free_count == 1u64
+    assert outbound_header(d) == 0u8
+    assert d.n_sent_flood == 0u32
+    assert d.n_sent_direct == 0u32
+    assert d.total_air_time == 0u64
+}
+
+// ── loop: star-rx timeout and AGC reset timer ────────────────────────────────
+
+test "dispatcher: loop flags a radio stuck out of rx mode for 8 seconds" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    let r: MockRadio = MockRadio.new()
+    let c: MockClock = MockClock.new(0u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+
+    // radio drops out of rx mode; the transition at t=100 records radio_nonrx_start
+    r.in_recv_mode = false
+    c.now = 100u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert d.radio_nonrx_start == 100u64
+    assert (d.err_flags & meshblood.core.ERR_EVENT_STARTRX_TIMEOUT) == 0u16
+
+    // exactly 8000 ms is not "> 8000"
+    c.now = 8100u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert (d.err_flags & meshblood.core.ERR_EVENT_STARTRX_TIMEOUT) == 0u16
+
+    c.now = 8101u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert (d.err_flags & meshblood.core.ERR_EVENT_STARTRX_TIMEOUT) == meshblood.core.ERR_EVENT_STARTRX_TIMEOUT
+}
+
+test "dispatcher: loop resets the AGC on the host interval" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    h.agc_interval = 100u32
+    let r: MockRadio = MockRadio.new()
+    let c: MockClock = MockClock.new(0u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert r.agc_reset_calls == 0u32
+
+    c.now = 1u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert r.agc_reset_calls == 1u32
+    assert d.next_agc_reset_time == 101u64
+
+    c.now = 100u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert r.agc_reset_calls == 1u32
+
+    c.now = 102u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert r.agc_reset_calls == 2u32
+    assert d.next_agc_reset_time == 202u64
+}
+
+// ── (j) check_recv: immediate path ───────────────────────────────────────────
+
+test "dispatcher: check_recv processes a flood advert immediately (ACTION_RELEASE)" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    let r: MockRadio = MockRadio.new()
+    r.est_airtime_per_byte = 2u32
+    r.score = 0.5f32
+    r.last_snr = 1.0f32
+    r.last_rssi = 0.0f32 - 20.0f32
+    load_advert_eight(mut r)
+    let c: MockClock = MockClock.new(0u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+
+    h.rx_delay = 0i64
+    h.action = meshblood.core.ACTION_RELEASE
+    c.now = 1200u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+
+    assert d.rx_air_time == 16u64
+    assert d.n_recv_flood == 1u32
+    assert d.n_recv_direct == 0u32
+    assert h.on_recv_calls == 1u64
+    assert h.last_recv_header == 0x11u8
+    assert h.last_recv_payload_len == 6u16
+    assert h.last_recv_snr == 4i8
+    assert h.log_rx_raw_calls == 1u64
+    assert h.log_rx_calls == 1u64
+    assert h.last_rx_raw_len == 8i64
+    assert h.last_rx_rssi == 0.0f32 - 20.0f32
+    assert h.last_score == 0.5f32
+    assert m.free_count == 1u64
+    assert m.out_packets.len() == 0u64
+    assert m.in_packets.len() == 0u64
+}
+
+test "dispatcher: check_recv honours ACTION_MANUAL_HOLD (packet is not freed)" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    let r: MockRadio = MockRadio.new()
+    r.est_airtime_per_byte = 2u32
+    r.score = 0.5f32
+    load_advert_eight(mut r)
+    let c: MockClock = MockClock.new(0u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+
+    h.rx_delay = 0i64
+    h.action = meshblood.core.ACTION_MANUAL_HOLD
+    c.now = 1200u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+
+    assert h.on_recv_calls == 1u64
+    assert m.free_count == 0u64
+    assert m.out_packets.len() == 0u64
+    assert m.in_packets.len() == 0u64
+}
+
+test "dispatcher: check_recv queues a delayed retransmit with priority" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    let r: MockRadio = MockRadio.new()
+    r.est_airtime_per_byte = 2u32
+    r.score = 0.5f32
+    load_advert_eight(mut r)
+    let c: MockClock = MockClock.new(0u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+
+    h.rx_delay = 0i64
+    h.action = meshblood.core.action_retransmit_delayed(1u8, 250u32)
+    c.now = 1200u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+
+    assert h.on_recv_calls == 1u64
+    assert m.free_count == 0u64
+    assert m.out_packets.len() == 1u64
+    assert m.out_priority[0] == 1u8
+    assert m.out_sched[0] == 1450u64
+}
+
+// ── (k) check_recv: delayed path ─────────────────────────────────────────────
+
+test "dispatcher: check_recv defers a flood advert to the inbound queue" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    let r: MockRadio = MockRadio.new()
+    r.est_airtime_per_byte = 2u32
+    r.score = 0.5f32
+    load_advert_eight(mut r)
+    let c: MockClock = MockClock.new(0u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+
+    h.rx_delay = 100i64
+    c.now = 1200u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+
+    assert m.in_packets.len() == 1u64
+    assert m.in_sched[0] == 1300u64
+    assert m.free_count == 0u64
+    assert h.on_recv_calls == 0u64
+    assert d.n_recv_flood == 1u32
+    assert d.rx_air_time == 16u64
+
+    // when the queued time arrives the inbound poll delivers it
+    c.now = 1300u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert h.on_recv_calls == 1u64
+    assert h.last_recv_header == 0x11u8
+    assert h.last_recv_payload_len == 6u16
+    assert m.free_count == 1u64
+}
+
+test "dispatcher: check_recv processes immediately when the rx delay is below 50" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    let r: MockRadio = MockRadio.new()
+    r.est_airtime_per_byte = 2u32
+    r.score = 0.5f32
+    load_advert_eight(mut r)
+    let c: MockClock = MockClock.new(0u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+
+    h.rx_delay = 20i64
+    c.now = 1200u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+
+    assert h.on_recv_calls == 1u64
+    assert m.in_packets.len() == 0u64
+    assert m.free_count == 1u64
+    assert d.n_recv_flood == 1u32
+}
+
+test "dispatcher: check_recv clamps a long rx delay to MAX_RX_DELAY_MILLIS" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    let r: MockRadio = MockRadio.new()
+    r.est_airtime_per_byte = 2u32
+    r.score = 0.5f32
+    load_advert_eight(mut r)
+    let c: MockClock = MockClock.new(0u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+
+    h.rx_delay = 100000i64
+    c.now = 1200u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+
+    assert m.in_packets.len() == 1u64
+    // 1200 + 32000
+    assert m.in_sched[0] == 33200u64
+    assert h.on_recv_calls == 0u64
+}
+
+// ── (l) check_send: budget gate and CAD ──────────────────────────────────────
+
+test "dispatcher: check_send waits for the tx budget" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    let r: MockRadio = MockRadio.new()
+    r.est_airtime_per_byte = 2u32
+    let c: MockClock = MockClock.new(0u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+
+    c.now = 5000u64
+    d.tx_budget_ms = 0u64
+    d.last_budget_update = 5000u64
+    let pkt: meshblood.core.Packet = make_txt_packet()
+    d.send_packet(mut c, mut m, move pkt, 0u8, 0u32)
+    assert m.out_sched[0] == 5000u64
+
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert r.send_len == 0i64
+    assert outbound_header(d) == 0u8
+    assert d.tx_budget_ms == 0u64
+    // est(255) = 510; gate = 510 / 2 = 255; needed = 255; duty 0.5 -> 510 ms
+    assert d.next_tx_time == 5510u64
+}
+
+test "dispatcher: check_send backs off while the radio reports CAD busy" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    h.cad_retry = 200u32
+    h.cad_max = 4000u32
+    let r: MockRadio = MockRadio.new()
+    r.est_airtime_per_byte = 2u32
+    let c: MockClock = MockClock.new(0u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+    r.receiving = true
+
+    c.now = 10000u64
+    let pkt: meshblood.core.Packet = make_txt_packet()
+    d.send_packet(mut c, mut m, move pkt, 0u8, 0u32)
+
+    // first busy cycle: cad_busy_start recorded, retry in 200 ms
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert r.send_len == 0i64
+    assert d.cad_busy_start == 10000u64
+    assert d.next_tx_time == 10200u64
+    assert (d.err_flags & meshblood.core.ERR_EVENT_CAD_TIMEOUT) == 0u16
+
+    // next_tx_time reached, still below cad_max (210 ms busy)
+    c.now = 10210u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert r.send_len == 0i64
+    assert d.cad_busy_start == 10000u64
+    assert d.next_tx_time == 10410u64
+    assert (d.err_flags & meshblood.core.ERR_EVENT_CAD_TIMEOUT) == 0u16
+
+    // 4001 ms busy > cad_max: CAD timeout is flagged and the send proceeds
+    c.now = 14001u64
+    d.r#loop(mut h, mut r, mut c, mut m)
+    assert (d.err_flags & meshblood.core.ERR_EVENT_CAD_TIMEOUT) == meshblood.core.ERR_EVENT_CAD_TIMEOUT
+    assert d.cad_busy_start == 0u64
+    assert r.send_len == 7i64
+    assert outbound_header(d) == 0x09u8
+}
+
+test "dispatcher: check_send frees the packet when start_send_raw fails" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let h: MockHost = MockHost.new()
+    let r: MockRadio = MockRadio.new()
+    r.est_airtime_per_byte = 2u32
+    r.send_ok = false
+    let c: MockClock = MockClock.new(0u64)
+    let m: MockManager = MockManager.new()
+    d.begin(mut h, mut r, mut c, mut m)
+
+    c.now = 1000u64
+    let pkt: meshblood.core.Packet = make_txt_packet()
+    d.send_packet(mut c, mut m, move pkt, 1u8, 0u32)
+    d.r#loop(mut h, mut r, mut c, mut m)
+
+    assert r.send_len == 7i64
+    assert h.log_tx_fail_calls == 1u64
+    assert h.log_tx_calls == 0u64
+    assert m.free_count == 1u64
+    assert outbound_header(d) == 0u8
+    assert d.n_sent_flood == 0u32
+}
+
+// ── (m) send_packet validation and obtain_new_packet ─────────────────────────
+
+test "dispatcher: send_packet frees a packet with an invalid path length" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let c: MockClock = MockClock.new(1000u64)
+    let m: MockManager = MockManager.new()
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    pkt.path_len = 0xC0u16   // hash size 4 is reserved
+    pkt.payload_len = 1u16
+    d.send_packet(mut c, mut m, move pkt, 0u8, 0u32)
+    assert m.free_count == 1u64
+    assert m.out_packets.len() == 0u64
+}
+
+test "dispatcher: send_packet frees a packet whose payload exceeds 184" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let c: MockClock = MockClock.new(1000u64)
+    let m: MockManager = MockManager.new()
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    pkt.path_len = 0u16
+    pkt.payload_len = 185u16
+    d.send_packet(mut c, mut m, move pkt, 0u8, 0u32)
+    assert m.free_count == 1u64
+    assert m.out_packets.len() == 0u64
+}
+
+test "dispatcher: send_packet queues a packet at the payload limit with a delay" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let c: MockClock = MockClock.new(1000u64)
+    let m: MockManager = MockManager.new()
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    pkt.path_len = 0u16
+    pkt.payload_len = 184u16
+    d.send_packet(mut c, mut m, move pkt, 2u8, 30u32)
+    assert m.free_count == 0u64
+    assert m.out_packets.len() == 1u64
+    assert m.out_priority[0] == 2u8
+    assert m.out_sched[0] == 1030u64
+}
+
+test "dispatcher: obtain_new_packet clears the allocated packet" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let m: MockManager = MockManager.new()
+    m.alloc_path_len = 3u16
+    m.alloc_payload_len = 9u16
+    m.alloc_snr = 12i8
+    let got: Option<meshblood.core.Packet> = d.obtain_new_packet(mut m)
+    assert m.alloc_count == 1u64
+    match got {
+        .Some(p) => {
+            assert p.path_len == 0u16
+            assert p.payload_len == 0u16
+            assert p.snr == 0i8
+            assert p.header == 0u8
+        },
+        .None => {
+            assert false
+        }
+    }
+}
+
+test "dispatcher: obtain_new_packet flags FULL when the pool is empty" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let m: MockManager = MockManager.new()
+    m.alloc_ok = false
+    let got: Option<meshblood.core.Packet> = d.obtain_new_packet(mut m)
+    match got {
+        .Some(p) => {
+            let _ = p
+            assert false
+        },
+        .None => {}
+    }
+    assert m.alloc_count == 0u64
+    assert (d.err_flags & meshblood.core.ERR_EVENT_FULL) == meshblood.core.ERR_EVENT_FULL
+}
+
+// ── counters, getters, reset_stats ───────────────────────────────────────────
+
+test "dispatcher: getters return the counters and reset_stats zeroes them" {
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    d.total_air_time = 10u64
+    d.rx_air_time = 20u64
+    d.tx_budget_ms = 30u64
+    d.n_sent_flood = 1u32
+    d.n_sent_direct = 2u32
+    d.n_recv_flood = 3u32
+    d.n_recv_direct = 4u32
+    d.err_flags = 0x0104u16
+
+    assert d.get_total_air_time() == 10u64
+    assert d.get_receive_air_time() == 20u64
+    assert d.get_remaining_tx_budget() == 30u64
+    assert d.get_num_sent_flood() == 1u32
+    assert d.get_num_sent_direct() == 2u32
+    assert d.get_num_recv_flood() == 3u32
+    assert d.get_num_recv_direct() == 4u32
+
+    d.reset_stats()
+    assert d.n_sent_flood == 0u32
+    assert d.n_sent_direct == 0u32
+    assert d.n_recv_flood == 0u32
+    assert d.n_recv_direct == 0u32
+    assert d.err_flags == 0u16
+    // reset_stats does not touch the air-time totals or the budget
+    assert d.total_air_time == 10u64
+    assert d.rx_air_time == 20u64
+    assert d.tx_budget_ms == 30u64
+}

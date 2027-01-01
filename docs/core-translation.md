@@ -235,3 +235,180 @@ fails a sequence exactly as upstream treats it).
 Raw log plus controller oracle output (unmodified upstream `RoutingPolicy.h` + `Packet.cpp` and
 `UTF8Helpers.h` harnesses): `docs/evidence/m2-slice2-tests.log`; harness sources in `tools/oracle/`.
 Both modules are complete file translations: `HELP-0044` and `HELP-0054` are host verified.
+
+### `src/core/dispatcher.blood` — `Dispatcher.h`, `Dispatcher.cpp`
+
+`NAMESPACE meshblood.core`
+
+C++ virtual classes become Blood traits with named receivers and `Self`; the dispatcher state is a
+plain struct passed separately, so a "host" (the Mesh/role side that overrides the C++ virtual hooks)
+implements `DispatcherHost`, and every dispatcher function is generic over the host and the three
+interfaces:
+
+    pub fn Dispatcher.loop<H: DispatcherHost, R: Radio, C: MillisecondClock, M: PacketManager>(
+        mut d: Dispatcher, mut h: H, mut r: R, mut c: C, mut m: M)
+
+The host hook `on_recv_packet` receives the dispatcher state as `mut d: Dispatcher` plus the packet
+**by move** (the host decides: free, hold, or queue — ownership is the C++ `Packet*` decision made
+explicit). Trait methods that store a `Packet` take `move packet: Packet`; read-only parameters are
+plain borrows.
+
+Constants: `ACTION_RELEASE: u32 = 0`, `ACTION_MANUAL_HOLD: u32 = 1`,
+`action_retransmit(pri: u8) -> u32` = `((1 + pri) << 24)`,
+`action_retransmit_delayed(pri: u8, delay: u32) -> u32` = `((1 + pri) << 24) | (delay & 0xFF_FFFF)`,
+`ERR_EVENT_FULL: u16 = 1`, `ERR_EVENT_CAD_TIMEOUT: u16 = 2`, `ERR_EVENT_STARTRX_TIMEOUT: u16 = 4`,
+`ERR_EVENT_DIAG1: u16 = 256`, `MAX_RX_DELAY_MILLIS: u32 = 32000`, `MIN_TX_BUDGET_RESERVE_MS: u64 = 100`,
+`MIN_TX_BUDGET_AIRTIME_DIV: u32 = 2`, `NOISE_FLOOR_CALIB_INTERVAL: u64 = 2000`.
+
+Traits:
+
+    pub trait MillisecondClock { fn get_millis(mut c: Self) -> u64; }
+
+    pub trait Radio {
+        fn begin(mut r: Self);
+        fn recv_raw(mut r: Self, mut bytes: [u8], sz: i64) -> i64;      // returns 0 or packet length
+        fn get_est_airtime_for(r: Self, len_bytes: i64) -> u32;
+        fn packet_score(r: Self, snr: f32, packet_len: i64) -> f32;
+        fn start_send_raw(mut r: Self, bytes: [u8], len: i64) -> bool;
+        fn is_send_complete(mut r: Self) -> bool;
+        fn on_send_finished(mut r: Self);
+        fn loop(mut r: Self);
+        fn get_noise_floor(r: Self) -> i64;
+        fn trigger_noise_floor_calibrate(mut r: Self, threshold: i64);
+        fn set_cad_enabled(mut r: Self, enable: bool);
+        fn reset_agc(mut r: Self);
+        fn is_in_recv_mode(r: Self) -> bool;
+        fn is_receiving(mut r: Self) -> bool;
+        fn get_last_rssi(r: Self) -> f32;
+        fn get_last_snr(r: Self) -> f32;
+    }
+
+    pub trait PacketManager {      // the seven methods the dispatcher calls
+        fn alloc_new(mut m: Self) -> Option<Packet>;
+        fn free(mut m: Self, move packet: Packet);
+        fn queue_outbound(mut m: Self, move packet: Packet, priority: u8, scheduled_for: u64);
+        fn get_next_outbound(mut m: Self, now: u64) -> Option<Packet>;
+        fn get_outbound_count(m: Self, now: u64) -> i64;
+        fn queue_inbound(mut m: Self, move packet: Packet, scheduled_for: u64);
+        fn get_next_inbound(mut m: Self, now: u64) -> Option<Packet>;
+    }
+
+    pub trait DispatcherHost {
+        fn on_recv_packet(mut h: Self, mut d: Dispatcher, move pkt: Packet) -> u32;
+        fn log_rx_raw(mut h: Self, snr: f32, rssi: f32, raw: [u8], len: i64);
+        fn log_rx(mut h: Self, pkt: Packet, len: i64, score: f32);
+        fn log_tx(mut h: Self, pkt: Packet, len: i64);
+        fn log_tx_fail(mut h: Self, pkt: Packet, len: i64);
+        fn get_airtime_budget_factor(h: Self) -> f32;
+        fn calc_rx_delay(h: Self, score: f32, air_time: u32) -> i64;
+        fn get_cad_fail_retry_delay(h: Self) -> u32;
+        fn get_cad_fail_max_duration(h: Self) -> u32;
+        fn get_interference_threshold(h: Self) -> i64;
+        fn get_cad_enabled(h: Self) -> bool;
+        fn get_agc_reset_interval(h: Self) -> u32;
+        fn get_duty_cycle_window_ms(h: Self) -> u64;
+    }
+
+Upstream virtual defaults (traits have no default bodies in Blood) are published as helpers:
+`default_airtime_budget_factor() -> f32` (1.0), `default_calc_rx_delay(score: f32, air_time: u32) -> i64`
+(`(std.f64.pow(10.0, 0.85f64 - score.to_f64()) - 1.0) * air_time.to_f64()` cast with `to_i64`, upstream
+truncation), `default_cad_fail_retry_delay() -> u32` (200), `default_cad_fail_max_duration() -> u32`
+(4000), `default_interference_threshold() -> i64` (0), `default_cad_enabled() -> bool` (false),
+`default_agc_reset_interval() -> u32` (0), `default_duty_cycle_window_ms() -> u64` (3_600_000).
+
+`PacketManager` here declares the dispatcher subset; `get_outbound_total`, `get_free_count`,
+`get_outbound_by_idx`, `remove_outbound_by_idx` are role-facing and join with the Mesh slice.
+
+`pub struct Dispatcher` (all fields `pub` for tests): `outbound: Option<Packet>`,
+`outbound_expiry: u64`, `outbound_start: u64`, `total_air_time: u64`, `rx_air_time: u64`,
+`next_tx_time: u64`, `cad_busy_start: u64`, `radio_nonrx_start: u64`, `next_floor_calib_time: u64`,
+`next_agc_reset_time: u64`, `prev_isrecv_mode: bool`, `n_sent_flood: u32`, `n_sent_direct: u32`,
+`n_recv_flood: u32`, `n_recv_direct: u32`, `tx_budget_ms: u64`, `last_budget_update: u64`,
+`duty_cycle_window_ms: u64`, `err_flags: u16`.
+
+`Dispatcher.new(now: u64) -> Dispatcher` — the constructor: outbound None, totals 0,
+`next_tx_time = now`, zero timestamps, `err_flags = 0`, `radio_nonrx_mode... prev_isrecv_mode = true`,
+`tx_budget_ms = 0`, `last_budget_update = 0`, `duty_cycle_window_ms = 3600000`.
+
+Functions (exact upstream flow; `millis` arithmetic is wrapping where upstream relies on unsigned
+wrap — use `wrapping_sub`/`wrapping_add`):
+
+- `Dispatcher.begin<H, R, C, M>(mut d: Dispatcher, mut h: H, mut r: R, mut c: C, mut m: M)` —
+  only `d`, `h`, `r`, `c` are used; upstream resets the four counters and `_err_flags`, sets
+  `radio_nonrx_start = now`, `duty_cycle_window_ms = h.get_duty_cycle_window_ms()`,
+  `tx_budget_ms = (duty_cycle_window_ms * duty_cycle) as u64` with
+  `duty_cycle = 1.0f32 / (1.0f32 + h.get_airtime_budget_factor())` (compute the product in f32 or
+  f64 exactly as upstream: `(unsigned long)(duty_cycle_window_ms * duty_cycle)` — f32 multiply then
+  truncate), `last_budget_update = now`, `r.begin()`, `prev_isrecv_mode = r.is_in_recv_mode()`.
+- `Dispatcher.update_tx_budget<H, C>(mut d: Dispatcher, h: H, c: C)` (private helper; exposed `pub`
+  for tests) — now/elapsed (wrapping), max_budget, refill, only updates `last_budget_update` when
+  refill > 0, clamps to max.
+- `Dispatcher.loop<H, R, C, M>` — noise-floor calibrate timer, `r.loop()`, rx-mode tracking and the
+  8-second `ERR_EVENT_STARTRX_TIMEOUT`, outbound completion/timeout, AGC reset timer, inbound queue,
+  `check_recv`, `check_send`, including the upstream early `return` while an outbound send is in
+  flight.
+- `Dispatcher.check_recv<...>` / `Dispatcher.check_send<...>` (private; readable flow in upstream) —
+  `check_send` duty-budget gate (`est_airtime / MIN_TX_BUDGET_AIRTIME_DIV`), `next_tx_time` wait,
+  CAD-busy tracking and `ERR_EVENT_CAD_TIMEOUT`, raw frame assembly (header, LE transport codes,
+  path_len byte, `write_path`, payload), the `len + payload_len > MAX_TRANS_UNIT` drop,
+  `outbound_expiry = future_millis(est_airtime(len) * 3 / 2)` and `start_send_raw` failure path.
+- `Dispatcher.process_recv_packet<H, M>(mut d: Dispatcher, mut h: H, mut m: M, move pkt: Packet)` —
+  `on_recv_packet`; `ACTION_RELEASE` -> free; `ACTION_MANUAL_HOLD` -> nothing; else priority =
+  `(action >> 24) - 1`, delay = `action & 0xFFFFFF`, `queue_outbound(pkt, priority, future_millis(delay))`.
+- `Dispatcher.try_parse_packet(mut pkt: Packet, raw: [u8]) -> bool` — `raw` is a slice of the
+  received length (`len = raw.len()`): header; reject `payload_ver > PAYLOAD_VER_1`; transport codes
+  (two little-endian u16) or zeros; `path_len` byte; reject path mode 3; `path_byte_len =
+  (path_len & 63) * hash_size`, reject `> MAX_PATH_SIZE` or overrunning `len`; copy path;
+  `payload_len = len - i`; reject `> 184`; copy payload. Guards must keep every read in bounds.
+- `Dispatcher.obtain_new_packet<M>(mut d: Dispatcher, mut m: M) -> Option<Packet>` — alloc; on None
+  set `ERR_EVENT_FULL`; else clear `payload_len`, `path_len`, `snr`.
+- `Dispatcher.release_packet<M>(mut d: Dispatcher, mut m: M, move pkt: Packet)`,
+  `Dispatcher.send_packet<M>(mut d: Dispatcher, mut m: M, move pkt: Packet, priority: u8,
+  delay_millis: u32)` (invalid `path_len` or `payload_len > 184` -> free, else queue),
+  `Dispatcher.millis_has_now_passed<C>(d: Dispatcher, c: C, timestamp: u64) -> bool`
+  (`(now.wrapping_sub(timestamp)).to_i64() > 0`), `Dispatcher.future_millis<C>(d: Dispatcher, c: C,
+  millis_from_now: i64) -> u64` (`now.wrapping_add(millis_from_now.to_u64())`), and the getters
+  `get_total_air_time`, `get_receive_air_time`, `get_remaining_tx_budget`, `get_num_sent_flood`,
+  `get_num_sent_direct`, `get_num_recv_flood`, `get_num_recv_direct`, `Dispatcher.reset_stats(mut d)`
+  (zero the four counters and `err_flags`).
+
+Debug-print macros (`MESH_DEBUG_PRINTLN`, `MESH_PACKET_LOGGING`) are compiled out upstream and are
+not translated; the `getLogDateTime` hook is therefore omitted. `snr` is stored as
+`(last_snr * 4.0f32).to_i8()`.
+
+#### Slice 3 amendments (made while translating, recorded for the Mesh slice)
+
+- `loop` is a Blood keyword: the `Radio` method is declared `fn r#loop(mut r: Self)` and the
+  dispatcher function `pub fn Dispatcher.r#loop<...>`, called as `r.r#loop()` / `Dispatcher.r#loop(...)`.
+- `DispatcherHost.on_recv_packet` takes `mut pkt: Packet` (mutable borrow), **not** `move pkt`:
+  the dispatcher keeps ownership and then frees or queues the packet itself, and the Mesh host
+  mutates it (`mark_do_not_retransmit`) before returning the action. Every other hook is a read
+  borrow.
+- `send_packet` and `process_recv_packet` also take the clock: `send_packet<C: MillisecondClock,
+  M: PacketManager>(mut d, mut c, mut m, move pkt, priority, delay_millis)` and
+  `process_recv_packet<H, C, M>(mut d, mut h, mut c, mut m, move pkt)`. `millis_has_now_passed`,
+  `future_millis` and `update_tx_budget` take `mut c: C` (the clock trait's `get_millis` takes
+  `mut c: Self`).
+- `update_tx_budget`, `check_recv`, `check_send` and `process_recv_packet` are `pub` so tests and
+  later role code can drive them.
+- `check_send` writes path bytes through a 64-byte scratch array with `Packet.write_path` and copies
+  them into the raw frame (same bytes as upstream's in-place `writePath(&raw[len], ...)`).
+- `try_parse_packet` adds in-bounds guards only (`len == 0`, `i >= len`, `i + 4 > len` for transport
+  codes); everything else is upstream's arithmetic. There is no payload-length byte on the wire:
+  `[0x11, 0x00, 0x05, 1, 2, 3, 4, 5]` is path_len 0 and a 6-byte payload.
+
+
+## Slice 3 result (2027-01-01)
+
+    BLOOD_STD_STORE=/tmp/stdstore-cb blood test tests/unit/dispatcher_tests.blood \
+      tests/unit/dispatcher_differential_tests.blood
+    ok listed=0 picked=39 executed=39 passed=39 failed=0 skipped=0 refused=0
+
+`blood check` and `blood lint` are clean on `src/core/dispatcher.blood` (0 findings). The C++
+differential oracle (`tools/oracle/dispatcher_oracle.cpp`, built from the unmodified upstream
+`Dispatcher.cpp` + `Packet.cpp` with mocks) prints the eight-step trace used as the expected
+values in `tests/unit/dispatcher_differential_tests.blood`; both are recorded in
+`docs/evidence/m2-slice3-tests.log`. Ledger: `CORE-0001` (Dispatcher.cpp) host verified; the
+`Dispatcher.h` entry stays partial because the four role-facing `PacketManager` methods
+(`get_outbound_total`, `get_free_count`, `get_outbound_by_idx`, `remove_outbound_by_idx`) arrive
+with the Mesh slice.

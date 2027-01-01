@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.19 — 2027-01-01 (M2 slice 3: Dispatcher)
+
+- `src/core/dispatcher.blood`: full `Dispatcher.cpp` translation — begin/loop, tx-budget duty-cycle
+  accounting, outbound send assembly and expiry, flood rx-delay + inbound queue, action dispatch,
+  `try_parse_packet`, CAD/AGC/non-rx timers, error flags, counters. C++ virtual interfaces become
+  Blood traits (`MillisecondClock`, `Radio`, `PacketManager`, `DispatcherHost`) with the dispatcher
+  state as a plain struct (contract: `docs/core-translation.md`, slice 3 amendments).
+- `tests/unit/dispatcher_tests.blood`: 38 mock-based tests; `tests/unit/dispatcher_differential_tests.blood`:
+  the 8-step oracle scenario.
+- `tools/oracle/dispatcher_oracle.cpp`: differential harness built from the unmodified upstream
+  `Dispatcher.cpp` + `Packet.cpp`; its trace (`docs/evidence/m2-slice3-tests.log`) is the expected
+  value source for the Blood differential test.
+- Ledger: `CORE-0001` host verified; `CORE-0002` partial (four role-facing `PacketManager` methods
+  arrive with the Mesh slice). 39/39 Blood tests pass; `blood check` and `lint` clean.
+
 ## 0.0.18 — 2027-01-01 (M2 slice 2: RoutingPolicy, UTF8Helpers)
 
 - `src/routing/routing_policy.blood`: `is_flood_hop_limit_exceeded`, `choose_reply_route`,

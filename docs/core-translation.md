@@ -1175,3 +1175,105 @@ test role `MeshTestHost` already did). Any role method can then be called as
 - `tests/unit/base_chat_mesh_tests.blood`: temporary test-local `BcmRole { chat, rng, clock, mgr }` implementing `MeshHooks` (forwards to `chat`) + `HostServices`; `BaseChatMesh` gains its own services in slice 12b.
 - `src/core/txt_data_helpers.blood`: TXT_TYPE_*/DATA_TYPE_* constants and `str_helper_strncpy`, `str_helper_strzcpy`, `str_helper_is_blank`, `str_helper_from_hex`; `ftoa`/`ftoa3` deferred to the CommonCLI slice (`HELP-0052`/`HELP-0053` stay inventoried). 7 tests.
 - Suite 240/240. Evidence `docs/evidence/m3-slice12a-tests.log`.
+
+### Slice 12b — completing `BaseChatMesh` (services, airtime seam, pending sends)
+
+`BaseChatMesh` becomes `BaseChatMesh<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>`
+with public fields `rng`, `clock`, `mgr`, `airtime` (inserted after `self_id`), implementing
+`MeshHooks` (as before) and `HostServices` (forwarding to the four services). Constructor:
+`BaseChatMesh.new(move self_id, move rng, move clock, move mgr, move airtime)`.
+
+- **`AirtimeEstimator`** (trait in `src/core/mesh_hooks.blood`):
+  `fn get_est_airtime_for(s: Self, len: i64) -> u32`. Upstream `Mesh::getRetransmitDelay`
+  calls `_radio->getEstAirtimeFor(packet->getRawLength())`; a Blood role does not own the radio
+  (the dispatcher does, as a sibling field), so the role owns an estimator configured to mirror
+  the radio's modem settings: `t = (airtime.get_est_airtime_for(raw_len) * 52 / 50) / 2;
+  return rng_next_int(0, 5) * t`. That replaces the slice-11 placeholder `get_retransmit_delay`.
+- **RTC** is not owned by the role (upstream reads the global `getRTCClock()`): the role keeps a
+  cache `pub rtc_now: u32` and `pub last_unique_ts: u32`; the driver calls
+  `BaseChatMesh.sync_rtc(mut b, mut rtc: K)` (K: RtcClock) once per loop pass, and
+  `BaseChatMesh.get_current_time_unique(b) -> u32` mirrors upstream `RTCClock::getCurrentTimeUnique`
+  (same second as the previous call → +1, stored in `last_unique_ts`). Signature changes the
+  slice-11 functions that took `now_rtc`: they now read `b.rtc_now`.
+- **Sends from inside hooks.** A `MeshHooks` hook runs with only `h: Self` (the role): it cannot
+  see `Mesh<T>` (tables, `mark_seen`) or the `Dispatcher`. Upstream sends directly from
+  `onPeerDataRecv` / `onPeerPathRecv` / `onAckRecv` (`sendAckTo`, `createPathReturn` +
+  `sendFloodScoped`, CLI replies, return-path retries). Blood role code therefore records a
+  `PendingSend` intent in `pub pending_sends: Vec<PendingSend>` during the hook, and the node
+  calls `BaseChatMesh.flush_pending(mut b, mut m: Mesh<T>, mut d: Dispatcher)` right after
+  `Mesh.on_recv_packet` returns (same loop pass); flush builds the packet with the upstream
+  `Mesh.create_*` / `send_flood` / `send_direct` / `send_zero_hop` functions using `b` as the
+  hook host and clears the queue. The intent carries what the upstream call captured (contact
+  index, delay, payload bytes, ack hash, path bytes, ...). This is the one structural deviation
+  of the role layer and must be documented in the module header.
+- All remaining upstream functions are translated with explicit context parameters where they
+  need mesh/dispatcher/RTC: `… (mut b, mut m: Mesh<T>, mut d: Dispatcher, …, mut rtc)` — callers
+  pass disjoint fields (`n.host.role`, `n.host.mesh`, `n.d`, `n.rtc`).
+
+#### Slice 12b contract (folded from the worker draft, 2027-01-01)
+
+### Slice 12b — BaseChatMesh services, airtime, and outbound packets
+
+Status: ported, unverified. References are to MeshCore pin `0ec908371c9e3e6c9244edff323990cfcf794a88`. This draft supersedes the slice 11 role shape and splits the receive-side work in the original slice 12b plan into slice 12c.
+
+#### Role state and API
+
+`BaseChatMesh<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>` owns public `rng: G`, `clock: C`, `mgr: M`, and `airtime: A`. It implements `MeshHooks` and `HostServices`; the latter forwards to the first three services. The new independent trait in `mesh_hooks.blood` is `pub trait AirtimeEstimator { fn get_est_airtime_for(s: Self, len: i64) -> u32; }`. Its modem settings must match the sibling radio's settings. The flood retransmit delay uses `((air * 52) / 50) / 2 * rng_next_int(0, 5)` in upstream `u32` arithmetic (`src/Mesh.cpp:17–20`). `Mesh<T>` stays a sibling of the role and must carry the same identity. Call sends with disjoint `mut n.host.role`, `mut n.host.mesh`, and `mut n.d`.
+
+New public state: `rtc_now: u32`, `last_unique_ts: u32`, `channels: Vec<ChannelDetails>`, `num_channels: i64`, `connections: [ConnectionInfo; 16]`, and `send_timeouts: ChatSendTimeouts`. The RTC cache and unique timestamp start at zero. `sync_rtc` samples the platform clock; drivers should refresh the cache before using the role. If cached time is **less than or equal to** the last unique timestamp, increment with wrapping; otherwise use cached time (`src/MeshCore.h:98–125`). `populate_contact_from_advert` now reads the cache; `bootstrap_rtc_time` still returns the time for the caller to set. Adverts take the explicit `RtcClock` required by `Mesh.create_advert` and use current time, not the unique counter or cache (`src/Mesh.cpp:404–434`).
+
+`ConnectionInfo` is `Copy`: public `server_id: Identity`, `next_ping: u64`, `last_activity: u32`, `keep_alive_millis: u32`, `expected_ack: u32`; slots are initially zero. `next_ping` follows Dispatcher’s `u64` storage for target-width 32-bit millis. New constants: `MAX_GROUP_CHANNELS: u64 = 40` and `MAX_GROUP_DATA_LENGTH: u64 = 165` (`src/MeshCore.h:14–23`), and `TXT_ACK_DELAY: u32 = 200` (`BaseChatMesh.cpp:9–11`). `ChatSendTimeouts` stores public `base_millis: u32`, `flood_factor: u32`, `direct_per_hop_factor: u32`, and `direct_per_hop_extra_millis: u32`.
+
+In the signatures below `B = BaseChatMesh<G,C,M,A>`, `Mesh<T>` has `T: MeshTables`, `K: RtcClock`, and `S: AdvertBlobStore`. Each method is declared `pub fn BaseChatMesh.<name><…>` unless otherwise noted. `recipient_idx` / `contact_idx` refers to a populated role slot (absolute index, including anon slots); missing/empty/out-of-range slots give the failure result. Upstream `const ContactInfo&` can also refer to detached values; those must be inserted first in this API. Contact secrets are lazily cached in the original slots.
+
+```text
+new(move self_id: LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A) -> B
+new_with_channel_capacity(move self_id: LocalIdentity, move rng: G, move clock: C, move mgr: M,
+                          move airtime: A, channel_capacity: u64) -> B
+sync_rtc(mut b: B, mut rtc: K)
+get_current_time_unique(mut b: B) -> u32
+populate_contact_from_advert(mut b: B, idx: u64, id: Identity, parser: AdvertDataParser, timestamp: u32)
+calc_flood_timeout_millis_for(b: B, pkt_airtime_millis: u32) -> u32
+calc_direct_timeout_millis_for(b: B, pkt_airtime_millis: u32, path_len: u8) -> u32
+send_flood_scoped(mut b: B, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, move pkt: Packet, delay_millis: u32)
+send_flood_scoped_channel(mut b: B, mut m: Mesh<T>, mut d: Dispatcher, channel: GroupChannel, move pkt: Packet, delay_millis: u32)
+create_self_advert(mut b: B, m: Mesh<T>, mut d: Dispatcher, mut rtc: K, name: str) -> Option<Packet>
+create_self_advert_at(mut b: B, m: Mesh<T>, mut d: Dispatcher, mut rtc: K, name: str, lat: f64, lon: f64) -> Option<Packet>
+compose_msg_packet(mut b: B, m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, timestamp: u32, attempt: u8, text: str) -> (Option<Packet>, u32)
+send_message(mut b: B, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, timestamp: u32, attempt: u8, text: str) -> (i32, u32, u32)
+send_command_data(mut b: B, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, timestamp: u32, attempt: u8, txt_type: u8, text: str) -> (i32, u32)
+send_group_message(mut b: B, mut m: Mesh<T>, mut d: Dispatcher, timestamp: u32, channel: GroupChannel, sender_name: str, text: [u8]) -> bool
+send_group_data(mut b: B, mut m: Mesh<T>, mut d: Dispatcher, channel: GroupChannel, path: [u8], path_len: u8, data_type: u16, data: [u8]) -> bool
+send_ack_to(mut b: B, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, ack_hash: [u8])
+share_contact_zero_hop(mut b: B, mut m: Mesh<T>, mut d: Dispatcher, contact_idx: i64, mut storage: S) -> bool
+export_contact(b: B, contact_idx: i64, mut storage: S, mut dest: [u8]) -> u8
+import_contact(mut b: B, mut m: Mesh<T>, mut d: Dispatcher, src: [u8]) -> Option<Packet>
+send_login(mut b: B, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, password: str) -> (i32, u32, u32)
+send_anon_req(mut b: B, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, data: [u8]) -> (i32, u32, u32)
+send_request(mut b: B, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, req_type: u8) -> (i32, u32, u32)
+send_request_data(mut b: B, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, req_data: [u8]) -> (i32, u32, u32)
+start_connection(mut b: B, d: Dispatcher, contact_idx: i64, keep_alive_secs: u16) -> bool
+stop_connection(mut b: B, pub_key: [u8; 32])
+has_connection_to(b: B, pub_key: [u8; 32]) -> bool
+mark_connection_active(mut b: B, d: Dispatcher, contact_idx: i64)
+check_connections_ack(mut b: B, d: Dispatcher, data: [u8]) -> i64
+check_connections(mut b: B, mut m: Mesh<T>, mut d: Dispatcher)
+add_channel(mut b: B, name: str, psk_base64: str) -> i64
+get_channel(b: B, idx: i64, mut dest: ChannelDetails) -> bool
+set_channel(mut b: B, idx: i64, src: ChannelDetails) -> bool
+find_channel_idx(b: B, ch: GroupChannel) -> i64
+ChannelDetails.new() -> ChannelDetails
+AdvertBlobStore.get_blob_by_key(mut s: Self, pub_key: [u8; 32], mut dest: [u8]) -> u8
+```
+
+All remaining slice 11 role methods and free `has_next` now take the generic role; their other arguments and behaviour are unchanged. The channel hash search retains the trait signature `fn search_channels_by_hash(mut h: Self, hash: [u8], mut channels: [GroupChannel], max_matches: i64) -> i64`, and the retransmit delay retains `fn get_retransmit_delay(mut h: Self, pkt: Packet) -> u32`.
+
+#### Parity notes and decisions
+
+- **Flood scope and timeouts:** The two scope wrappers implement the BaseChatMesh defaults (one-byte path hash, plain flood, `BaseChatMesh.cpp:15–20`; `src/Mesh.h:202`). No companion region or path-hash-mode override (`MyMesh.cpp:478–511`). The contact/channel arguments retain the upstream split but are unused by these default wrapper bodies. Upstream timeout calculators are pure virtual (`BaseChatMesh.h:119–120`); this role defaults to the pinned companion formulas (`examples/companion_radio/MyMesh.cpp:108–111,875–883`), with integer coefficients so another host can supply a different base/factors. Flood is `500 + air * 16`; direct is `500 + (air * 6 + 250) * ((path_len & 63) + 1)`. Upstream's `float` intermediate can round on unrealistically large estimates; this translation uses wrapping `u32` arithmetic. The estimate uses the *pre-route* `Packet.get_raw_length()` like upstream (`BaseChatMesh.cpp:489,516,641,666,693,720`; `src/Packet.cpp:37–39`), even though the uninitialised-for-routing header currently implies four code bytes. Sends are queued, not transmitted by this role call.
+- **Text/ACK:** `send_message` returns `(status, expected_ack, est_timeout)`; `send_command_data` returns `(status, est_timeout)`. Plain ACK is the first four SHA-256 bytes of timestamp LE, low-two-bit attempt byte, text bytes, and local public key, interpreted LE. The retry trailer (`NUL, attempt`) for attempts >3 is not hashed. Commands encode `txt_type` in the upper six bits and never add the trailer. Both successful paths set `txt_send_timeout`; failures leave it alone. Before a computation that would populate an upstream out-ref, its tuple field is zero. ACK/tag computed before allocation remains available if allocation fails (`BaseChatMesh.cpp:463–528`). `send_ack_to` takes the actual hash bytes (normally four or six) and uses the upstream flood/direct delays and optional multipart ACK (`:44–59`); the inherited extra count remains zero. The role rejects ACK input exceeding the packet payload limit.
+- **Group sends/channels:** Group text is `timestamp LE | 0 | sender + ": " + bytes`, clipped to 160 text-plus-prefix bytes. Slice lengths replace caller-supplied signed lengths; a prefix longer than 160, an invalid/short direct path slice, or group data beyond 165 is rejected rather than reading invalid memory. Group data is `type LE16 | len:u8 | data` (`BaseChatMesh.cpp:530–585`). Group sends still accept a `GroupChannel` value with channel storage disabled. The default 40 slots match Heltec V4 companion environments (`variants/heltec_v4/platformio.ini:191–246`); `new_with_channel_capacity` caps at 40, and zero slots implements the `#else` stubs (`BaseChatMesh.cpp:973–984`). `get_channel`/`set_channel` address the full configured capacity, not just `num_channels`; only a successful add increments it. `add_channel` uses `std.enc.base64_decode_into` with strict standard padded Base64; malformed input does not change the slot or count. A 16-byte PSK is zero-padded in storage but hashed over 16 bytes; 32-byte adds hash all 32. `set_channel` infers 16 bytes from the all-zero second half, per upstream. `find_channel_idx` compares all 32 secret bytes and includes empty slots; `MeshHooks.search_channels_by_hash` instead scans for the first hash byte and skips empty names, preserving distinct matches for a hash collision (`:404–420,927–985`). Writes are bounded by the output slice as well as `max_matches`.
+- **Contact blobs:** `export_contact` reads keyed storage, with no new format. The blob is a raw `Packet.write_to` advert: header, optional transport codes, encoded path length and path, then `pubkey[32] | timestamp LE32 | Ed25519 signature[64] | app data`. There is **no separate SHA-256 checksum or 64-byte contact record** at this pin. Mesh duplicate detection uses a separate hash (`src/Packet.cpp:41–49`); the 64 bytes on the wire are the advert signature. Receive-side storage normalisation to plain flood is `BaseChatMesh.cpp:143–151,191–192`. `AdvertBlobStore` is the explicit read seam for `getBlobByKey` (`BaseChatMesh.h:132–134`); implementors must respect the destination bounds and return zero on missing data or insufficient space. `share_contact_zero_hop` restores that blob and queues transport-direct with codes `[0,0]`, priority zero and no path; malformed/non-advert storage is rejected and released (the C++ caller ignores `readFrom`'s result). `import_contact` allocates, accepts a decoded advert type, does the same `header |= ROUTE_TYPE_FLOOD` as upstream, and clears its seen hash; the caller receives the owned packet for future loopback and must release it when done. It does not authenticate or insert the contact in this phase. No implicit synchronous receive, queued send, or separate contact-data codec is added (`:587–618`; `examples/companion_radio/MyMesh.cpp:1372–1405`).
+- **Login and requests:** `send_login` returns `(status, login_key, est_timeout)` with a successful key equal to the first four recipient key bytes, little-endian; this is the companion's `pending_login` response match key (`MyMesh.cpp:1568–1585`), **not an ACK**. Pinned `BaseChatMesh::sendLogin` does not set `expected_ack` or a text timeout (`:620–653`). Room logins include `sync_since` after the unique timestamp, and the password is limited to 15 C-string bytes (no terminator on the wire). `send_anon_req`, `send_request`, and `send_request_data` return `(status, tag, est_timeout)`; tag is the little-endian unique timestamp. The typed request carries one type byte, four zero reserved bytes, then four RNG bytes. Raw request length is bounded as upstream; anon input exceeding its temporary buffer is rejected before composing (`:655–732`). C-string lengths stop at the first NUL; group text and other byte slices use all supplied bytes within the relevant limit.
+- **Connections:** Scan order and deadlines follow `BaseChatMesh.cpp:734–849`: prefer an existing active match, otherwise use the last free slot. Stopping/expiry clears activity/timer/ACK but leaves the server ID, and stopping searches even inactive retained IDs. A four-byte ACK match clears the expected ACK and updates activity before contact lookup; result is the contact index or `-1`. Matches and reschedules are separate from text tracking. `check_connections` expires at 2.5× the keep-alive interval (integer seconds); a strictly passed millis deadline sends only via a known path, storing the keep-alive ACK before allocation and rescheduling even if allocation fails. Unknown contact/path simply waits for a later scan. No new periodic driver is added.
+- **Slice 12c:** `on_advert_recv`, `on_peer_data_recv`, `on_peer_path_recv`, `on_ack_recv`, and `on_group_data_recv` retain the counters (peer-path returns false). `onContactPathRecv`, `handleReturnPathRetry`, receive-side storage/discovery, UI hooks, pending-send intents/flush and `loop()` including import loopback and timeout handling remain deferred. Inherited no-op hooks are unchanged.

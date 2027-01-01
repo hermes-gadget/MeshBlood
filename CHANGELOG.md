@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.28 — 2027-01-01 (M3 slice 10: storage seams + advert data)
+
+- `src/core/storage.blood`: `KeyValueStore` and `FileStore` seams, `MemoryStream` over `Stream`.
+- `src/core/identity_store.blood`: `IdentityStore<F: FileStore>` (`begin`, `load`, `load_with_name`,
+  `save`, `save_with_name`; `dir/name.id`, Stream order pub||prv, 32-byte NUL-padded name).
+- `src/core/advert_data.blood`: `AdvertDataBuilder`, `AdvertDataParser`, `format_relative_time_diff`
+  and the `ADV_*` constants (upstream `helpers/AdvertDataHelpers.{h,cpp}`).
+- `tools/oracle/advert_oracle.cpp` (unmodified upstream `AdvertDataHelpers.cpp`) +
+  `tests/golden/advert_vectors.blood` + `tests/unit/advert_data_tests.blood` (6 ENC / 9 PARSE /
+  26 TIME cases); `tests/unit/storage_tests.blood` (14; includes save → restart → load).
+- Ledger: `HELP-0002`, `HELP-0003` (AdvertDataHelpers), `HELP-0031`, `HELP-0032` (IdentityStore),
+  `HELP-0033` (KeyValueStore) host verified. 218/218 tests. Evidence:
+  `docs/evidence/m3-slice10-tests.log`.
+
 ## 0.0.27 — 2027-01-01 (M2 sign-off)
 
 - Astra M2 review 2: **PASS** at `a585379` (host-only core-semantics sign-off; B1-B4 resolved).

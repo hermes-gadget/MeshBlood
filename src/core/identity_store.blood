@@ -1,0 +1,192 @@
+// MeshBlood translation of upstream MeshCore src/helpers/IdentityStore.h + .cpp.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/core-translation.md, "Slice 10 — M3 storage and advert data".
+//
+// IdentityStore<F: FileStore> is upstream's IdentityStore over the FileStore seam
+// (src/core/storage.blood). File name: dir + "/" + name + ".id" (upstream
+// `sprintf("%s/%s.id", _dir, name)`).
+//
+// FILE LAYOUT, note: the file holds the identity in the order
+// LocalIdentity.writeTo(Stream&) writes it — pub_key (32 bytes) then prv_key
+// (64 bytes), 96 bytes — which is NOT the byte-array order of
+// LocalIdentity.write_to_bytes (that one is prv_key then pub_key). save_with_name
+// appends 32 name bytes: the display name, NUL-padded, truncated to 31
+// characters, 128 bytes in all.
+//
+// Differences from upstream (recorded for the parity ledger):
+//  * The whole file is read into a fixed 128-byte buffer and handed to
+//    LocalIdentity.read_from_stream through a MemoryStream; upstream streams the
+//    open File. A file shorter than 96 bytes fails the load. Upstream's
+//    load-with-name still reads the name bytes into display_name when the
+//    identity read fails; here a failed identity read returns false without
+//    touching display_name.
+//  * `save` / `save_with_name` return false when write_to_stream fails (a
+//    MemoryStream write always succeeds, so the branch is unreachable in
+//    practice). Upstream ignores writeTo's result and returns true whenever the
+//    file opened.
+//  * `save` and `save_with_name` take `mut s`: FileStore.write_file needs a mut
+//    receiver and Blood refuses a mut call through a field of a read parameter
+//    (cannot_mutate_immutable_borrow). Upstream's save is non-const as well.
+//  * load_with_name clamps the copy into display_name to the slice it was given
+//    (upstream would write past a shorter buffer) and skips the terminator write
+//    when there is no byte to hold it (upstream would write display_name[-1] for
+//    max_name_sz <= 0).
+namespace meshblood.core;
+
+// Upstream helpers/IdentityStore.h class IdentityStore: a FILESYSTEM plus the
+// directory identities are stored under. `fs` is the FileStore seam and `dir` the
+// directory prefix, possibly "" (then paths still carry the leading "/").
+pub struct IdentityStore<F: FileStore> {
+    pub fs: F,
+    pub dir: str,
+}
+
+// Upstream IdentityStore(FILESYSTEM& fs, const char* dir): keep the filesystem and
+// the directory name (`dir` is copied here; upstream keeps the caller's pointer).
+pub fn IdentityStore.new<F: FileStore>(move fs: F, dir: str) -> IdentityStore<F> {
+    IdentityStore {
+        fs: fs,
+        dir: dir.clone(),
+    }
+}
+
+// The first `n` bytes of a loaded file as a MemoryStream input (upstream hands the
+// open File straight to readFrom; here the file's bytes are read into a 128-byte
+// buffer first). `n` is clamped to that buffer: read_file never reports more than
+// dest.len().
+priv fn identity_store_stream(buf: [u8], n: u64) -> MemoryStream {
+    let ms: MemoryStream = MemoryStream.new()
+    let count: u64 = if n > 128u64 { 128u64 } else { n }
+    let i: u64 = 0u64
+    while i < count {
+        ms.input.push(buf[i])
+        i += 1u64
+    }
+    ms
+}
+
+// Upstream IdentityStore::begin(): `if (_dir && _dir[0] == '/') { _fs->mkdir(_dir); }`
+// — the directory is created only when its name starts with '/'; an empty or
+// relative name is left alone (the platform already has that directory). The
+// mkdir result is ignored, as upstream.
+pub fn IdentityStore.begin<F: FileStore>(mut s: IdentityStore<F>) {
+    if s.dir.len() > 0u64 && s.dir.byte(0u64) == '/' {
+        let d: str = s.dir.clone()
+        let _ = s.fs.mkdir(d)
+    }
+}
+
+// Upstream IdentityStore::load(name, id): file = dir + "/" + name + ".id"; when it
+// exists `id.readFrom(file)` — the Stream overload, pub_key 32 then prv_key 64.
+// A missing file or one shorter than 96 bytes returns false; `id` keeps whatever
+// read_from_stream put there (a failed first read leaves the public key untouched,
+// upstream's readBytes behaviour).
+pub fn IdentityStore.load<F: FileStore>(mut s: IdentityStore<F>, name: str, mut id: LocalIdentity) -> bool {
+    let path: str = "${s.dir}/${name}.id"
+    if !s.fs.exists(path) {
+        return false
+    }
+    let buf: [u8; 128] = [0u8; 128]
+    let n: u64 = s.fs.read_file(path, mut buf)
+    if n < PUB_KEY_SIZE + PRV_KEY_SIZE {
+        return false
+    }
+    let ms: MemoryStream = identity_store_stream(buf, n)
+    LocalIdentity.read_from_stream(mut id, mut ms)
+}
+
+// Upstream IdentityStore::load(name, id, display_name, max_name_sz): the same
+// identity load, then the display name: n = min(max_name_sz, 32) bytes read from
+// the same file, copied into display_name, with display_name[n - 1] = 0 (the name
+// block on disk is 32 bytes, NUL padded, so the forced terminator trims it).
+// max_name_sz < 1 leaves display_name alone and returns the identity result.
+pub fn IdentityStore.load_with_name<F: FileStore>(
+    mut s: IdentityStore<F>, name: str, mut id: LocalIdentity, mut display_name: [u8], max_name_sz: i64) -> bool {
+    let path: str = "${s.dir}/${name}.id"
+    if !s.fs.exists(path) {
+        return false
+    }
+    let buf: [u8; 128] = [0u8; 128]
+    let n: u64 = s.fs.read_file(path, mut buf)
+    if n < PUB_KEY_SIZE + PRV_KEY_SIZE {
+        return false
+    }
+    let ms: MemoryStream = identity_store_stream(buf, n)
+    if !LocalIdentity.read_from_stream(mut id, mut ms) {
+        return false
+    }
+
+    // int n = max_name_sz;   // up to 32 bytes
+    // if (n > 32) n = 32;
+    let n2: i64 = if max_name_sz > 32i64 { 32i64 } else { max_name_sz }
+    if n2 < 1i64 {
+        return true
+    }
+    let want: u64 = n2.to_u64()
+
+    // file.read((uint8_t*) display_name, n): the name bytes follow the 96 identity
+    // bytes in the same file, so they come from the same MemoryStream (past the 96
+    // bytes read_from_stream consumed). A file with no name block reads 0 bytes and
+    // the zeroed nb passes on an empty name.
+    let nb: [u8; 32] = [0u8; 32]
+    let _ = ms.read_bytes(mut nb[0u64..want])
+
+    // Copy the n name bytes, then display_name[n - 1] = 0. Clamped to the buffer
+    // actually handed in, since upstream trusts max_name_sz to fit.
+    let cap: u64 = display_name.len()
+    let have: u64 = if want < cap { want } else { cap }
+    let i: u64 = 0u64
+    while i < have {
+        display_name[i] = nb[i]
+        i += 1u64
+    }
+    if have >= 1u64 {
+        display_name[have - 1u64] = 0u8
+    }
+    true
+}
+
+// Upstream IdentityStore::save(name, id): open dir + "/" + name + ".id" for writing
+// and write id.writeTo(file) — the Stream layout, pub_key (32) then prv_key (64),
+// 96 bytes. Returns whether the file was written (`mut s` note in the header).
+pub fn IdentityStore.save<F: FileStore>(mut s: IdentityStore<F>, name: str, id: LocalIdentity) -> bool {
+    let path: str = "${s.dir}/${name}.id"
+    let ms: MemoryStream = MemoryStream.new()
+    let ok: bool = LocalIdentity.write_to_stream(id, mut ms)
+    if !ok {
+        return false
+    }
+    s.fs.write_file(path, ms.output.view_of())
+}
+
+// Upstream IdentityStore::save(name, id, display_name): the same identity write,
+// then a 32-byte name block — uint8_t tmp[32] zeroed, the first min(len, 31) bytes
+// of display_name copied in, and the whole block appended to the file (128 bytes).
+pub fn IdentityStore.save_with_name<F: FileStore>(
+    mut s: IdentityStore<F>, name: str, id: LocalIdentity, display_name: str) -> bool {
+    let path: str = "${s.dir}/${name}.id"
+    let ms: MemoryStream = MemoryStream.new()
+    let ok: bool = LocalIdentity.write_to_stream(id, mut ms)
+    if !ok {
+        return false
+    }
+
+    // uint8_t tmp[32]; memset(tmp, 0, sizeof(tmp));
+    // int n = strlen(display_name); if (n > sizeof(tmp)-1) n = sizeof(tmp)-1;
+    // memcpy(tmp, display_name, n);
+    let tmp: [u8; 32] = [0u8; 32]
+    let nlen: u64 = display_name.len()
+    let lim: u64 = if nlen > 31u64 { 31u64 } else { nlen }
+    let i: u64 = 0u64
+    while i < lim {
+        tmp[i] = display_name.byte(i)
+        i += 1u64
+    }
+    // file.write(tmp, sizeof(tmp)): the 32 name bytes follow the 96 identity bytes.
+    i = 0u64
+    while i < 32u64 {
+        ms.output.push(tmp[i])
+        i += 1u64
+    }
+    s.fs.write_file(path, ms.output.view_of())
+}

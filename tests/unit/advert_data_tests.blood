@@ -1,0 +1,200 @@
+// Golden replay of tools/oracle/advert_oracle.cpp (unmodified upstream
+// src/helpers/AdvertDataHelpers.cpp). Vectors in tests/golden/advert_vectors.blood.
+namespace meshblood.tests;
+
+priv fn adv_field(line: str, name: str) -> str {
+    let parts = line.split(" ")
+    let i: u64 = 0u64
+    while i < parts.len() {
+        let kv = parts[i].split("=")
+        if kv.len() == 2u64 && kv[0] == name {
+            return kv[1].clone()
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn adv_nibble(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10u8 }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10u8 }
+    0u8
+}
+
+priv fn adv_unhex_vec(hex: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n: u64 = hex.len() / 2u64
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = (adv_nibble(hex.byte(i * 2u64)) << 4u8) | adv_nibble(hex.byte(i * 2u64 + 1u64))
+        out.push(b)
+        i += 1u64
+    }
+    out
+}
+
+priv fn adv_bytes_eq(got: [u8], want: Vec<u8>) -> bool {
+    if got.len() != want.len() { return false }
+    let i: u64 = 0u64
+    while i < got.len() {
+        if got[i] != want[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn adv_i64(s: str) -> i64 {
+    let i: u64 = 0u64
+    let neg: bool = false
+    if s.len() > 0u64 && s.byte(0u64) == '-' {
+        neg = true
+        i = 1u64
+    }
+    let v: i64 = 0i64
+    while i < s.len() {
+        v = v * 10i64 + (s.byte(i) - '0').to_i64()
+        i += 1u64
+    }
+    if neg { 0i64 - v } else { v }
+}
+
+priv fn adv_unhex_into(hex: str, mut out: [u8]) -> u64 {
+    let n: u64 = hex.len() / 2u64
+    if n > out.len() { n = out.len() }
+    let i: u64 = 0u64
+    while i < n {
+        out[i] = (adv_nibble(hex.byte(i * 2u64)) << 4u8) | adv_nibble(hex.byte(i * 2u64 + 1u64))
+        i += 1u64
+    }
+    n
+}
+
+// join the golden text (spaces shown as '_') back into real spaces
+priv fn adv_text_of(golden_text: str) -> str {
+    let parts = golden_text.split("_")
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < parts.len() {
+        if i > 0u64 {
+            std.text.push(mut out, " ")
+        }
+        std.text.push(mut out, parts[i])
+        i += 1u64
+    }
+    out
+}
+
+priv fn adv_check_enc(idx: u64, n: u8, buf: [u8]) {
+    let line: str = meshblood.golden.ADV_ENC_VECTORS[idx]
+    assert n.to_u64() == adv_i64(adv_field(line, "len")).to_u64()
+    assert adv_bytes_eq(buf[0u64..n.to_u64()], adv_unhex_vec(adv_field(line, "hex")))
+}
+
+test "advert golden: encode_to matches the upstream oracle for all six cases" {
+    let out: [u8; 32] = [0u8; 32]
+    // enc 0: chat, no name
+    let b0: meshblood.core.AdvertDataBuilder = meshblood.core.AdvertDataBuilder.new(meshblood.core.ADV_TYPE_CHAT)
+    let n0: u8 = meshblood.core.AdvertDataBuilder.encode_to(b0, mut out)
+    adv_check_enc(0u64, n0, out)
+    // enc 1: chat + "Hello"
+    let b1: meshblood.core.AdvertDataBuilder = meshblood.core.AdvertDataBuilder.new(meshblood.core.ADV_TYPE_CHAT)
+    meshblood.core.AdvertDataBuilder.set_name(mut b1, "Hello")
+    let n1: u8 = meshblood.core.AdvertDataBuilder.encode_to(b1, mut out)
+    adv_check_enc(1u64, n1, out)
+    // enc 2: repeater + "RPT-1" + location
+    let b2: meshblood.core.AdvertDataBuilder = meshblood.core.AdvertDataBuilder.new(meshblood.core.ADV_TYPE_REPEATER)
+    meshblood.core.AdvertDataBuilder.set_name(mut b2, "RPT-1")
+    meshblood.core.AdvertDataBuilder.set_location(mut b2, 51.5f64, -0.125f64)
+    let n2: u8 = meshblood.core.AdvertDataBuilder.encode_to(b2, mut out)
+    adv_check_enc(2u64, n2, out)
+    // enc 3: room + "My Room" + both feature fields
+    let b3: meshblood.core.AdvertDataBuilder = meshblood.core.AdvertDataBuilder.new(meshblood.core.ADV_TYPE_ROOM)
+    meshblood.core.AdvertDataBuilder.set_name(mut b3, "My Room")
+    meshblood.core.AdvertDataBuilder.set_feat1(mut b3, 0x1234u16)
+    meshblood.core.AdvertDataBuilder.set_feat2(mut b3, 0x5678u16)
+    let n3: u8 = meshblood.core.AdvertDataBuilder.encode_to(b3, mut out)
+    adv_check_enc(3u64, n3, out)
+    // enc 4: sensor + 40-byte UTF-8 name truncated to the valid prefix that fits
+    let b4: meshblood.core.AdvertDataBuilder = meshblood.core.AdvertDataBuilder.new(meshblood.core.ADV_TYPE_SENSOR)
+    meshblood.core.AdvertDataBuilder.set_name(mut b4, "AAAAAAAAAAAAAAAAAAAAAAAAAAAA€AAAAAAAAA")
+    let n4: u8 = meshblood.core.AdvertDataBuilder.encode_to(b4, mut out)
+    adv_check_enc(4u64, n4, out)
+    // enc 5: chat + "Loc" + location + feat1 only
+    let b5: meshblood.core.AdvertDataBuilder = meshblood.core.AdvertDataBuilder.new(meshblood.core.ADV_TYPE_CHAT)
+    meshblood.core.AdvertDataBuilder.set_name(mut b5, "Loc")
+    meshblood.core.AdvertDataBuilder.set_location(mut b5, 51.5f64, -0.125f64)
+    meshblood.core.AdvertDataBuilder.set_feat1(mut b5, 0x00FFu16)
+    let n5: u8 = meshblood.core.AdvertDataBuilder.encode_to(b5, mut out)
+    adv_check_enc(5u64, n5, out)
+}
+
+test "advert golden: AdvertDataParser matches the upstream oracle for all nine cases" {
+    let idx: u64 = 0u64
+    while idx < 9u64 {
+        let line: str = meshblood.golden.ADV_PARSE_VECTORS[idx]
+        // source bytes for each parse case
+        let hex: str = ""
+        let alen: u64 = 0u64
+        if idx < 6u64 {
+            hex = adv_field(meshblood.golden.ADV_ENC_VECTORS[idx], "hex")
+            alen = adv_i64(adv_field(meshblood.golden.ADV_ENC_VECTORS[idx], "len")).to_u64()
+        } else if idx == 6u64 {
+            hex = "01"
+            alen = 1u64
+        } else if idx == 7u64 {
+            hex = "110000"
+            alen = 3u64
+        } else {
+            hex = "01"
+            alen = 0u64
+        }
+        let buf: [u8; 32] = [0u8; 32]
+        let _n: u64 = adv_unhex_into(hex, mut buf)
+        let slen: u64 = if alen == 0u64 { 1u64 } else { alen }
+        let p: meshblood.core.AdvertDataParser = meshblood.core.AdvertDataParser.new(buf[0u64..slen], alen.to_u8())
+        assert p.valid == (adv_i64(adv_field(line, "valid")) == 1i64)
+        assert p.flags & 0x0Fu8 == adv_i64(adv_field(line, "type")).to_u8()
+        assert meshblood.core.AdvertDataParser.has_name(p) == (adv_i64(adv_field(line, "hasname")) == 1i64)
+        assert meshblood.core.AdvertDataParser.name_len(p) == adv_i64(adv_field(line, "namelen")).to_u64()
+        assert adv_bytes_eq(p.name[0u64..p.name_len], adv_unhex_vec(adv_field(line, "namehex")))
+        assert p.lat == adv_i64(adv_field(line, "lat")).to_i32()
+        assert p.lon == adv_i64(adv_field(line, "lon")).to_i32()
+        assert p.extra1 == adv_i64(adv_field(line, "f1")).to_u16()
+        assert p.extra2 == adv_i64(adv_field(line, "f2")).to_u16()
+        assert meshblood.core.AdvertDataParser.has_lat_lon(p) == (adv_i64(adv_field(line, "hasloc")) == 1i64)
+        idx += 1u64
+    }
+}
+
+test "advert golden: format_relative_time_diff matches the upstream oracle for all 26 cases" {
+    let i: u64 = 0u64
+    while i < 26u64 {
+        let line: str = meshblood.golden.ADV_TIME_VECTORS[i]
+        let secs: i32 = adv_i64(adv_field(line, "secs")).to_i32()
+        let short: bool = adv_i64(adv_field(line, "short")) == 1i64
+        let got: str = meshblood.core.format_relative_time_diff(secs, short)
+        let want: str = adv_text_of(adv_field(line, "text"))
+        assert got == want
+        i += 1u64
+    }
+}
+
+test "advert: parser guards empty slices, truncated claimed fields and reserved names" {
+    let empty: [u8; 1] = [0u8; 1]
+    let p0: meshblood.core.AdvertDataParser = meshblood.core.AdvertDataParser.new(empty[0u64..0u64], 0u8)
+    assert !p0.valid
+    // flags claim lat/lon but the blob is 3 bytes: invalid, has_lat_lon still reports the flag
+    let trunc: [u8; 3] = [0x11u8, 0u8, 0u8]
+    let p1: meshblood.core.AdvertDataParser = meshblood.core.AdvertDataParser.new(trunc[0u64..3u64], 3u8)
+    assert !p1.valid
+    assert meshblood.core.AdvertDataParser.has_lat_lon(p1)
+    // reserved punctuation in names
+    assert !meshblood.core.AdvertDataParser.is_valid_name("a[b")
+    assert !meshblood.core.AdvertDataParser.is_valid_name("a]b")
+    assert !meshblood.core.AdvertDataParser.is_valid_name("a:b")
+    assert !meshblood.core.AdvertDataParser.is_valid_name("a,b")
+    assert !meshblood.core.AdvertDataParser.is_valid_name("a?b")
+    assert !meshblood.core.AdvertDataParser.is_valid_name("a*b")
+    assert meshblood.core.AdvertDataParser.is_valid_name("RPT-1 (North)")
+}

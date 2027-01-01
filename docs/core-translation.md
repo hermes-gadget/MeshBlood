@@ -948,3 +948,75 @@ untruncated in `next_tx_time`; every comparison truncates, so routing is unaffec
 `ACTION_MANUAL_HOLD` retention/release remains untested (no pinned upstream role returns it).
 The mesh_node integration tests use `MockManager`; a combined `StaticPoolPacketManager` +
 `MeshNode` test is wanted before role integration.
+
+### Slice 10 — M3 storage and advert data
+
+Three new modules for the M3 gate ("identity, vetted crypto, persistent state and
+supported application-facing command/event interfaces"; gate: known-answer tests, synthetic
+cross-implementation transactions, persistence/restart checks). Namespace `meshblood.core`.
+
+**`src/core/storage.blood`** — the two storage seams and an in-memory stream:
+
+    pub trait KeyValueStore {                       // upstream helpers/KeyValueStore.h
+        fn set_by_key(mut s: Self, key: str, value: str) -> bool;
+        fn get_by_key(mut s: Self, key: str, mut value: [u8]) -> bool;   // NUL-terminated into value
+    }
+    pub trait FileStore {                           // the FILESYSTEM seam IdentityStore uses
+        fn mkdir(mut s: Self, path: str) -> bool;
+        fn exists(s: Self, path: str) -> bool;
+        fn read_file(mut s: Self, path: str, mut dest: [u8]) -> u64;      // whole file, 0 when missing
+        fn write_file(mut s: Self, path: str, data: [u8]) -> bool;
+    }
+    pub struct MemoryStream { pub input: Vec<u8>, pub pos: u64, pub output: Vec<u8> }  // impl Stream
+
+Upstream `KeyValueStore` methods are non-pure virtuals returning false; the Blood trait has no
+defaults (an implementation supplies both). `FileStore` collapses upstream's
+`open/read/write/close` `File` streaming to whole-file operations: the identity files are fixed
+96/128-byte buffers, so `IdentityStore` reads the whole file into a buffer and hands it to
+`LocalIdentity.read_from_stream` through a `MemoryStream`, and writes through a `MemoryStream`
+whose output is stored.
+
+**`src/core/identity_store.blood`** — `IdentityStore<F: FileStore>` (upstream
+`helpers/IdentityStore.{h,cpp}`): `new(move fs: F, dir: str)`, `begin(mut s)` (mkdir when `dir`
+starts with `/`), `load(mut s, name: str, mut id: LocalIdentity) -> bool`,
+`load_with_name(mut s, name: str, mut id: LocalIdentity, mut display_name: [u8], max_name_sz: i64) -> bool`,
+`save(s, name: str, id: LocalIdentity) -> bool`, `save_with_name(s, name: str, id: LocalIdentity, display_name: str) -> bool`.
+File name is `dir + "/" + name + ".id"` (upstream `sprintf("%s/%s.id")`). File layout is the
+upstream `Stream` order **pub_key (32) then prv_key (64)** — NOT the byte-array order of
+`write_to_bytes` — and the optional display name is 32 bytes, NUL-padded, truncated to 31
+characters. `load_with_name` reads `n = min(max_name_sz, 32)` name bytes and forces
+`display_name[n - 1] = 0` (guard `n >= 1`; upstream would write `display_name[-1]` for
+`max_name_sz <= 0`). A file shorter than 96 bytes fails the load.
+
+**`src/core/advert_data.blood`** — `helpers/AdvertDataHelpers.{h,cpp}`: constants `ADV_TYPE_NONE`,
+`ADV_TYPE_CHAT`, `ADV_TYPE_REPEATER`, `ADV_TYPE_ROOM`, `ADV_TYPE_SENSOR`, `ADV_LATLON_MASK`
+0x10, `ADV_FEAT1_MASK` 0x20, `ADV_FEAT2_MASK` 0x40, `ADV_NAME_MASK` 0x80;
+`AdvertDataBuilder` with `new(adv_type: u8)`, `set_name(mut b, name: str)`,
+`set_location(mut b, lat: f64, lon: f64)` (`_lat = (int32)(lat * 1e6)`, truncating conversion),
+`set_feat1`/`set_feat2`, `encode_to(b: AdvertDataBuilder, mut app_data: [u8]) -> u8` (same flag
+order and UTF-8 prefix truncation via `valid_utf8_prefix_length(name_bytes, MAX_ADVERT_DATA_SIZE - i)`
+as upstream); `AdvertDataParser` with `new(app_data: [u8], app_data_len: u8)` (upstream reads
+`app_data[0]` even for length 0 — Blood returns an invalid parser for an empty slice), `is_valid`,
+`get_type`, `get_feat1`, `get_feat2`, `has_name`, `name_bytes`/`name_len` (the NUL-terminated char
+buffer as bytes), `has_lat_lon`, `get_int_lat`, `get_int_lon`, `get_lat`/`get_lon` (f64 division by
+1e6), static `is_valid_name(name: str) -> bool` (rejects `[ ] \ : , ? *`); and
+`pub fn format_relative_time_diff(seconds_from_now: i32, short_fmt: bool) -> str` implementing
+`AdvertTimeHelper::formatRelativeTimeDiff` with `std.text.push_i64` ("%d secs %s", "%d mins %s",
+"%d hours %s", "%d days %s", suffix "" / " ago" / " from now" — verify the exact spacing with the
+C++ oracle).
+
+#### Slice 10 result and amendments (2027-01-01)
+
+- `IdentityStore.save` / `save_with_name` take `mut s` (their `FileStore.write_file` call needs a
+  mut receiver; upstream `save` is non-const anyway).
+- `str` has no `+` on this compiler: paths are built with interpolation (`"${s.dir}/${name}.id"`)
+  and `format_relative_time_diff` builds text with `std.text.push_i64`/`std.text.push`.
+- `AdvertDataParser` is `@derive(Copy)` (holds only copyable values).
+- Parser guards vs upstream: an empty slice returns an invalid parser with flags 0 (upstream reads
+  `app_data[0]` regardless); a flag that claims fields beyond `app_data_len` stops parsing and
+  leaves `valid = false` (upstream `memcpy`s past the length check). With a non-empty backing slice
+  and `app_data_len = 0` the flags byte is still read, matching the oracle's idx 8 line.
+- Golden vectors: `tests/golden/advert_vectors.blood` (6 ENC + 9 PARSE + 26 TIME lines from
+  `tools/oracle/advert_oracle.cpp`, trace in `docs/evidence/m3-slice10-advert-oracle.txt`);
+  `tests/unit/advert_data_tests.blood` replays every field. Whole suite 218/218 (fresh run).
+  Evidence: `docs/evidence/m3-slice10-tests.log`.

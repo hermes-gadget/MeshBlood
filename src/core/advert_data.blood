@@ -1,0 +1,414 @@
+// MeshBlood translation of upstream MeshCore src/helpers/AdvertDataHelpers.h + .cpp.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+//
+// Wire layout (AdvertDataBuilder::encodeTo):
+//   byte 0: adv_type | flags
+//   then, in order: lat LE i32 + lon LE i32 (has_loc), extra1 LE u16 (non-zero),
+//   extra2 LE u16 (non-zero), name bytes (longest valid UTF-8 prefix that fits in
+//   MAX_ADVERT_DATA_SIZE - i, flag ADV_NAME_MASK set only when that prefix is > 0).
+//
+// Upstream uses memcpy of the host's native little-endian ints; the translation writes
+// explicit little-endian bytes (identical on the ESP32 / x86 targets).
+//
+// Bounds guards added where upstream reads or writes past a buffer (documented at each
+// site): AdvertDataParser.new stops with valid=false when a flag claims fields that do
+// not fit in app_data_len, and encode_to drops writes past a short app_data slice.
+// Authored against the contract; not compiled or run by the author.
+namespace meshblood.core;
+
+// Advert type values (AdvertDataHelpers.h).
+pub const ADV_TYPE_NONE: u8 = 0
+pub const ADV_TYPE_CHAT: u8 = 1
+pub const ADV_TYPE_REPEATER: u8 = 2
+pub const ADV_TYPE_ROOM: u8 = 3
+pub const ADV_TYPE_SENSOR: u8 = 4
+
+// Flag bits in app_data[0] (AdvertDataHelpers.h).
+pub const ADV_LATLON_MASK: u8 = 0x10
+pub const ADV_FEAT1_MASK: u8 = 0x20
+pub const ADV_FEAT2_MASK: u8 = 0x40
+pub const ADV_NAME_MASK: u8 = 0x80
+
+// ── little-endian helpers (upstream memcpy of native ints) ──────────────────
+
+// i32 -> u32 preserving the two's-complement bit pattern (lat/lon can be negative).
+priv fn advert_i32_bits(v: i32) -> u32 {
+    let w: i64 = v.to_i64()
+    if w < 0i64 {
+        return (4294967296i64 + w).to_u32()
+    }
+    w.to_u32()
+}
+
+// u32 -> i32 preserving the two's-complement bit pattern.
+priv fn advert_u32_bits(v: u32) -> i32 {
+    let s: i64 = v.to_i64()
+    if s >= 2147483648i64 {
+        return (s - 4294967296i64).to_i32()
+    }
+    s.to_i32()
+}
+
+priv fn advert_put_u32_le(mut buf: [u8], off: u64, v: u32) {
+    let n: u64 = buf.len()
+    if off < n { buf[off] = (v & 0xFFu32).to_u8() }
+    if off + 1u64 < n { buf[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8() }
+    if off + 2u64 < n { buf[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8() }
+    if off + 3u64 < n { buf[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8() }
+}
+
+priv fn advert_put_u16_le(mut buf: [u8], off: u64, v: u16) {
+    let n: u64 = buf.len()
+    if off < n { buf[off] = (v & 0xFFu16).to_u8() }
+    if off + 1u64 < n { buf[off + 1u64] = ((v >> 8u16) & 0xFFu16).to_u8() }
+}
+
+priv fn advert_read_u32_le(buf: [u8], off: u64) -> u32 {
+    let v: u32 = buf[off].to_u32()
+    v = v | (buf[off + 1u64].to_u32() << 8u32)
+    v = v | (buf[off + 2u64].to_u32() << 16u32)
+    v = v | (buf[off + 3u64].to_u32() << 24u32)
+    v
+}
+
+priv fn advert_read_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
+}
+
+// ── AdvertDataBuilder ────────────────────────────────────────────────────────
+
+pub struct AdvertDataBuilder {
+    pub adv_type: u8,
+    pub has_loc: bool,
+    pub name: str,
+    pub lat: i32,
+    pub lon: i32,
+    pub extra1: u16,
+    pub extra2: u16
+}
+
+// AdvertDataBuilder(uint8_t adv_type) — no name, no location, extras 0. Upstream leaves
+// lat/lon uninitialised in this constructor; they are never encoded without has_loc,
+// and the translation stores 0 for determinism.
+pub fn AdvertDataBuilder.new(adv_type: u8) -> AdvertDataBuilder {
+    AdvertDataBuilder {
+        adv_type: adv_type,
+        has_loc: false,
+        name: "",
+        lat: 0i32,
+        lon: 0i32,
+        extra1: 0u16,
+        extra2: 0u16
+    }
+}
+
+// AdvertDataBuilder(uint8_t adv_type, const char* name)
+pub fn AdvertDataBuilder.set_name(mut b: AdvertDataBuilder, name: str) {
+    // `.clone()` because Blood parameters are borrowed and a str field has to own its
+    // bytes (same pattern as pkg/http/app/routes.blood Response.with_content_type).
+    b.name = name.clone()
+}
+
+// AdvertDataBuilder(uint8_t adv_type, const char* name, double lat, double lon):
+// _has_loc = true, _lat = (int32_t)(lat * 1E6), _lon = (int32_t)(lon * 1E6). The C++
+// double -> int conversion truncates toward zero.
+pub fn AdvertDataBuilder.set_location(mut b: AdvertDataBuilder, lat: f64, lon: f64) {
+    b.has_loc = true
+    let lat_scaled: f64 = lat * 1000000.0f64
+    let lon_scaled: f64 = lon * 1000000.0f64
+    b.lat = lat_scaled.to_i64().to_i32()
+    b.lon = lon_scaled.to_i64().to_i32()
+}
+
+// void AdvertDataBuilder::setFeat1(uint16_t extra)
+pub fn AdvertDataBuilder.set_feat1(mut b: AdvertDataBuilder, extra: u16) {
+    b.extra1 = extra
+}
+
+// void AdvertDataBuilder::setFeat2(uint16_t extra)
+pub fn AdvertDataBuilder.set_feat2(mut b: AdvertDataBuilder, extra: u16) {
+    b.extra2 = extra
+}
+
+// uint8_t AdvertDataBuilder::encodeTo(uint8_t app_data[])
+// app_data is expected to be MAX_ADVERT_DATA_SIZE (32) bytes, as upstream documents.
+// Difference from upstream: writes whose offset falls past app_data.len() are dropped
+// instead of overrunning the slice; the returned length is unchanged.
+pub fn AdvertDataBuilder.encode_to(b: AdvertDataBuilder, mut app_data: [u8]) -> u8 {
+    let flags: u8 = b.adv_type
+    let i: u64 = 1u64
+    if b.has_loc {
+        flags = flags | ADV_LATLON_MASK
+        advert_put_u32_le(mut app_data, i, advert_i32_bits(b.lat))
+        advert_put_u32_le(mut app_data, i + 4u64, advert_i32_bits(b.lon))
+        i += 8u64
+    }
+    if b.extra1 != 0u16 {
+        flags = flags | ADV_FEAT1_MASK
+        advert_put_u16_le(mut app_data, i, b.extra1)
+        i += 2u64
+    }
+    if b.extra2 != 0u16 {
+        flags = flags | ADV_FEAT2_MASK
+        advert_put_u16_le(mut app_data, i, b.extra2)
+        i += 2u64
+    }
+    if b.name.len() > 0u64 && b.name.byte(0u64) != 0u8 {
+        // Upstream passes the NUL-terminated C string straight to
+        // validUtf8PrefixLength(name, MAX_ADVERT_DATA_SIZE - i). Copy the name bytes
+        // into a slice first; 32 bytes cover max_bytes (<= 31) and the terminator-like
+        // end of the slice, so the prefix result is the same.
+        let max_bytes: u64 = MAX_ADVERT_DATA_SIZE - i
+        let name_buf: [u8; 32] = [0u8; 32]
+        let copy_len: u64 = if b.name.len() > 32u64 { 32u64 } else { b.name.len() }
+        let k: u64 = 0u64
+        while k < copy_len {
+            name_buf[k] = b.name.byte(k)
+            k += 1u64
+        }
+        let name_len: u64 = valid_utf8_prefix_length(name_buf[0u64..copy_len], max_bytes)
+        if name_len > 0u64 {
+            flags = flags | ADV_NAME_MASK
+            let n: u64 = 0u64
+            while n < name_len {
+                if i + n < app_data.len() {
+                    app_data[i + n] = name_buf[n]
+                }
+                n += 1u64
+            }
+            i += name_len
+        }
+    }
+    if app_data.len() > 0u64 {
+        app_data[0u64] = flags
+    }
+    i.to_u8()
+}
+
+// ── AdvertDataParser ─────────────────────────────────────────────────────────
+
+@derive(Copy)
+pub struct AdvertDataParser {
+    pub flags: u8,
+    pub valid: bool,
+    pub name: [u8; 32],
+    pub name_len: u64,
+    pub lat: i32,
+    pub lon: i32,
+    pub extra1: u16,
+    pub extra2: u16
+}
+
+// AdvertDataParser(const uint8_t app_data[], uint8_t app_data_len)
+//
+// Upstream always reads app_data[0] (even when app_data_len == 0) and memcpy's the
+// lat/lon/feature fields from wherever the flags point regardless of app_data_len; a
+// truncated blob therefore reads past the buffer before _valid is set from
+// `app_data_len >= i`. Guards in this translation:
+//   * an empty slice returns the default parser (flags 0, valid false);
+//   * before each flag-claimed field is read, i + width must fit in
+//     min(app_data_len, app_data.len()); otherwise parsing stops with valid=false
+//     (the earlier fields and flags stay set, as upstream would leave them);
+//   * the name is clamped to the bytes actually present in the slice, and to 31 bytes
+//     (upstream's char _name[32] incl. the NUL terminator would otherwise overflow).
+// For a well-formed blob (app_data_len == app_data.len(), no truncated flags) the
+// parsed fields and `valid` are identical to upstream.
+pub fn AdvertDataParser.new(app_data: [u8], app_data_len: u8) -> AdvertDataParser {
+    let p: AdvertDataParser = AdvertDataParser {
+        flags: 0u8,
+        valid: false,
+        name: [0u8; 32],
+        name_len: 0u64,
+        lat: 0i32,
+        lon: 0i32,
+        extra1: 0u16,
+        extra2: 0u16
+    }
+    let avail: u64 = app_data.len()
+    if avail == 0u64 {
+        return p
+    }
+    p.flags = app_data[0u64]
+
+    // Effective parse length: upstream trusts app_data_len; a Blood slice cannot be
+    // read past its own end, so also clamp to the slice.
+    let len: u64 = if app_data_len.to_u64() < avail { app_data_len.to_u64() } else { avail }
+    let i: u64 = 1u64
+
+    if (p.flags & ADV_LATLON_MASK) != 0u8 {
+        // Guard: upstream memcpy's 8 bytes from app_data[1..] before any length check.
+        if i + 8u64 > len {
+            return p
+        }
+        p.lat = advert_u32_bits(advert_read_u32_le(app_data, i))
+        p.lon = advert_u32_bits(advert_read_u32_le(app_data, i + 4u64))
+        i += 8u64
+    }
+    if (p.flags & ADV_FEAT1_MASK) != 0u8 {
+        // Guard: upstream memcpy's 2 bytes from app_data[i..] unchecked.
+        if i + 2u64 > len {
+            return p
+        }
+        p.extra1 = advert_read_u16_le(app_data, i)
+        i += 2u64
+    }
+    if (p.flags & ADV_FEAT2_MASK) != 0u8 {
+        // Guard: upstream memcpy's 2 bytes from app_data[i..] unchecked.
+        if i + 2u64 > len {
+            return p
+        }
+        p.extra2 = advert_read_u16_le(app_data, i)
+        i += 2u64
+    }
+
+    if len >= i {
+        let nlen: u64 = if (p.flags & ADV_NAME_MASK) != 0u8 { len - i } else { 0u64 }
+        if nlen > 0u64 {
+            let take: u64 = if nlen > 31u64 { 31u64 } else { nlen }
+            let k: u64 = 0u64
+            while k < take {
+                p.name[k] = app_data[i + k]
+                k += 1u64
+            }
+            p.name_len = take
+        }
+        p.valid = true
+    }
+    p
+}
+
+// bool AdvertDataParser::isValid() const
+pub fn AdvertDataParser.is_valid(p: AdvertDataParser) -> bool {
+    p.valid
+}
+
+// uint8_t AdvertDataParser::getType() const { return _flags & 0x0F; }
+pub fn AdvertDataParser.get_type(p: AdvertDataParser) -> u8 {
+    p.flags & 15u8
+}
+
+// uint16_t AdvertDataParser::getFeat1() const
+pub fn AdvertDataParser.get_feat1(p: AdvertDataParser) -> u16 {
+    p.extra1
+}
+
+// uint16_t AdvertDataParser::getFeat2() const
+pub fn AdvertDataParser.get_feat2(p: AdvertDataParser) -> u16 {
+    p.extra2
+}
+
+// bool AdvertDataParser::hasName() const { return _name[0] != 0; }
+pub fn AdvertDataParser.has_name(p: AdvertDataParser) -> bool {
+    p.name_len > 0u64 && p.name[0u64] != 0u8
+}
+
+// Number of stored name bytes (upstream has no length getter; it uses strlen(getName())).
+pub fn AdvertDataParser.name_len(p: AdvertDataParser) -> u64 {
+    p.name_len
+}
+
+// Byte i of the name, or 0 when i is past the 32-byte storage. Upstream exposes the
+// name as a NUL-terminated const char* (getName); this is the byte accessor.
+pub fn AdvertDataParser.name_byte(p: AdvertDataParser, i: u64) -> u8 {
+    if i < 32u64 { p.name[i] } else { 0u8 }
+}
+
+// bool AdvertDataParser::hasLatLon() const
+pub fn AdvertDataParser.has_lat_lon(p: AdvertDataParser) -> bool {
+    (p.flags & ADV_LATLON_MASK) != 0u8
+}
+
+// int32_t AdvertDataParser::getIntLat() const
+pub fn AdvertDataParser.get_int_lat(p: AdvertDataParser) -> i32 {
+    p.lat
+}
+
+// int32_t AdvertDataParser::getIntLon() const
+pub fn AdvertDataParser.get_int_lon(p: AdvertDataParser) -> i32 {
+    p.lon
+}
+
+// double AdvertDataParser::getLat() const { return ((double)_lat) / 1000000.0; }
+pub fn AdvertDataParser.get_lat(p: AdvertDataParser) -> f64 {
+    p.lat.to_f64() / 1000000.0f64
+}
+
+// double AdvertDataParser::getLon() const { return ((double)_lon) / 1000000.0; }
+pub fn AdvertDataParser.get_lon(p: AdvertDataParser) -> f64 {
+    p.lon.to_f64() / 1000000.0f64
+}
+
+// bool AdvertDataParser::isValidName(const char* n): false when any byte before the
+// terminator is one of [ ] \ : , ? * . Backslash is written as 92u8 to avoid an
+// escape-sequence ambiguity in char literals.
+pub fn AdvertDataParser.is_valid_name(name: str) -> bool {
+    let i: u64 = 0u64
+    let n: u64 = name.len()
+    while i < n {
+        let c: u8 = name.byte(i)
+        if c == 0u8 {
+            // Upstream stops at the C-string terminator.
+            break
+        }
+        if c == '[' || c == ']' || c == ':' || c == ',' || c == '?' || c == '*' || c == 92u8 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+// ── AdvertTimeHelper ─────────────────────────────────────────────────────────
+
+// "%d <unit> %s" — number digits followed by the literal unit (which already ends in
+// a space) and the suffix (which starts with a space, or is ""), exactly like sprintf.
+// Builds the str with std.text.push_i64 + std.text.push: the pinned Blood language has
+// no `+` operator on strings (docs/guide/language: "No `+` on strings").
+priv fn advert_time_text(value: i32, unit: str, suffix: str) -> str {
+    let out: str = ""
+    std.text.push_i64(mut out, value.to_i64())
+    std.text.push(mut out, unit)
+    std.text.push(mut out, suffix)
+    out
+}
+
+// void AdvertTimeHelper::formatRelativeTimeDiff(char dest[], int32_t seconds_from_now,
+//                                               bool short_fmt)
+//
+// Upstream sprintf's `"%d secs %s"` etc. with suffix "" when short_fmt, else
+// " ago" (negative input) / " from now" (non-negative). With suffix "" the format
+// leaves a trailing space after the unit ("5 secs "), and with the long suffix the
+// space in the format plus the leading space in the suffix produces two spaces
+// ("5 secs  from now"). Reproduced byte-for-byte via std.text.push_i64 + std.text.push.
+// Note: negating INT32_MIN is undefined in upstream C++ and traps/wraps here too.
+pub fn format_relative_time_diff(seconds_from_now: i32, short_fmt: bool) -> str {
+    let suffix: str = ""
+    let secs: i32 = seconds_from_now
+    if secs < 0i32 {
+        if short_fmt {
+            suffix = ""
+        } else {
+            suffix = " ago"
+        }
+        secs = -secs
+    } else {
+        if short_fmt {
+            suffix = ""
+        } else {
+            suffix = " from now"
+        }
+    }
+
+    if secs < 60i32 {
+        return advert_time_text(secs, " secs ", suffix)
+    }
+    let mins: i32 = secs / 60i32
+    if mins < 60i32 {
+        return advert_time_text(mins, " mins ", suffix)
+    }
+    let hours: i32 = mins / 60i32
+    if hours < 24i32 {
+        return advert_time_text(hours, " hours ", suffix)
+    }
+    advert_time_text(hours / 24i32, " days ", suffix)
+}

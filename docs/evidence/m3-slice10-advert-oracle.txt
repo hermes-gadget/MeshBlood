@@ -1,0 +1,47 @@
+# Advert data KAT trace (controller run) — unmodified upstream src/helpers/AdvertDataHelpers.cpp
+# date: 2027-01-01T19:56:11Z
+# oracle: tools/oracle/advert_oracle.cpp; golden: tests/golden/advert_vectors.blood (generated from this trace)
+# build: g++ -std=c++17 -O1 -include stdio.h -include string.h -DMAX_ADVERT_DATA_SIZE=32 -I <upstream>/test/mocks -I <upstream>/src tools/oracle/advert_oracle.cpp <upstream>/src/helpers/AdvertDataHelpers.cpp -o /tmp/advert_oracle
+# note: TIME text has spaces shown as '_'; tests/unit/advert_data_tests.blood converts them back
+# ---
+enc idx=0 len=1 hex=01
+enc idx=1 len=6 hex=8148656c6c6f
+enc idx=2 len=14 hex=92e0d31103b817feff5250542d31 lat=51.500000 lon=-0.125000
+enc idx=3 len=12 hex=e3341278564d7920526f6f6d
+enc idx=4 len=32 hex=8441414141414141414141414141414141414141414141414141414141e282ac
+enc idx=5 len=14 hex=b1e0d31103b817feffff004c6f63 lat=51.500000 lon=-0.125000
+parse idx=0 valid=1 type=1 hasname=0 namelen=0 namehex= lat=0 lon=0 f1=0 f2=0 hasloc=0
+parse idx=1 valid=1 type=1 hasname=1 namelen=5 namehex=48656c6c6f lat=0 lon=0 f1=0 f2=0 hasloc=0
+parse idx=2 valid=1 type=2 hasname=1 namelen=5 namehex=5250542d31 lat=51500000 lon=-125000 f1=0 f2=0 hasloc=1
+parse idx=3 valid=1 type=3 hasname=1 namelen=7 namehex=4d7920526f6f6d lat=0 lon=0 f1=4660 f2=22136 hasloc=0
+parse idx=4 valid=1 type=4 hasname=1 namelen=31 namehex=41414141414141414141414141414141414141414141414141414141e282ac lat=0 lon=0 f1=0 f2=0 hasloc=0
+parse idx=5 valid=1 type=1 hasname=1 namelen=3 namehex=4c6f63 lat=51500000 lon=-125000 f1=255 f2=0 hasloc=1
+parse idx=6 valid=1 type=1 hasname=0 namelen=0 namehex= lat=0 lon=0 f1=0 f2=0 hasloc=0
+parse idx=7 valid=0 type=1 hasname=0 namelen=0 namehex= lat=0 lon=0 f1=0 f2=0 hasloc=1
+parse idx=8 valid=0 type=1 hasname=0 namelen=0 namehex= lat=0 lon=0 f1=0 f2=0 hasloc=0
+time secs=0 short=0 text=0_secs__from_now
+time secs=0 short=1 text=0_secs_
+time secs=5 short=0 text=5_secs__from_now
+time secs=5 short=1 text=5_secs_
+time secs=59 short=0 text=59_secs__from_now
+time secs=59 short=1 text=59_secs_
+time secs=60 short=0 text=1_mins__from_now
+time secs=60 short=1 text=1_mins_
+time secs=61 short=0 text=1_mins__from_now
+time secs=61 short=1 text=1_mins_
+time secs=3599 short=0 text=59_mins__from_now
+time secs=3599 short=1 text=59_mins_
+time secs=3600 short=0 text=1_hours__from_now
+time secs=3600 short=1 text=1_hours_
+time secs=86399 short=0 text=23_hours__from_now
+time secs=86399 short=1 text=23_hours_
+time secs=86400 short=0 text=1_days__from_now
+time secs=86400 short=1 text=1_days_
+time secs=-5 short=0 text=5_secs__ago
+time secs=-5 short=1 text=5_secs_
+time secs=-90 short=0 text=1_mins__ago
+time secs=-90 short=1 text=1_mins_
+time secs=-7200 short=0 text=2_hours__ago
+time secs=-7200 short=1 text=2_hours_
+time secs=-90000 short=0 text=1_days__ago
+time secs=-90000 short=1 text=1_days_

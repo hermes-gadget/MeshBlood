@@ -46,8 +46,8 @@ STR_OR_NONE_FIELDS = ("requirement", "behaviour", "destination", "reviewer",
                       "last_verified_commit", "area", "kind")
 VERIFIED_STATUSES = {"host verified", "hardware verified"}
 JUSTIFIED_STATUSES = {"blocked", "not applicable"}
-ID_RE = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{4}$")
-BLOB_RE = re.compile(r"^[0-9a-f]{40}$")
+ID_RE = re.compile(r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[0-9]{4}", re.ASCII)
+BLOB_RE = re.compile(r"[0-9a-f]{40}", re.ASCII)
 
 
 def git_blob_sha(data: bytes) -> str:
@@ -105,10 +105,10 @@ def main() -> int:
             errors.append(f"entry {i} missing fields: {sorted(missing)}")
             continue
         eid = e["id"]
-        if not isinstance(eid, str) or not ID_RE.match(eid):
+        if not isinstance(eid, str) or not ID_RE.fullmatch(eid):
             errors.append(f"entry {i}: invalid id {eid!r}")
         blob = e.get("upstream_blob")
-        if not isinstance(blob, str) or not BLOB_RE.match(blob):
+        if not isinstance(blob, str) or not BLOB_RE.fullmatch(blob):
             errors.append(f"{eid}: upstream_blob must be a 40-hex git blob id")
         if eid in seen_ids:
             errors.append(f"duplicate id: {eid}")

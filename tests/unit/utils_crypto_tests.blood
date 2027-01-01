@@ -1,0 +1,302 @@
+// Unit tests for the slice 4 crypto work: meshblood.core.Aes128 (FIPS 197) and
+// the Utils.cpp wrappers sha256, sha256_two, encrypt, decrypt, encrypt_then_mac
+// and mac_then_decrypt in meshblood.core/utils.blood.
+// Contract: docs/core-translation.md, "Slice 4".
+// Known-answer values: FIPS 197 Appendix B/C and tools/oracle/crypto_kat.py.
+// Authored against the contract; not compiled or run by the author.
+namespace meshblood.tests;
+
+// src[i] = (i * 7 + 3) & 0xFF, the synthetic message pattern used by
+// tools/oracle/crypto_kat.py for its ETM/MTD vectors.
+priv fn uc_ramp(n: u64) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        v.push(((i * 7u64 + 3u64) & 0xFFu64).to_u8())
+        i += 1u64
+    }
+    v
+}
+
+// uc_ramp(n) followed by zero bytes up to `total`: the zero-padded plaintext a
+// caller sees after decrypting n bytes encrypted by encrypt/encrypt_then_mac.
+priv fn uc_padded(n: u64, total: u64) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity(total)
+    let i: u64 = 0u64
+    while i < total {
+        if i < n {
+            v.push(((i * 7u64 + 3u64) & 0xFFu64).to_u8())
+        } else {
+            v.push(0u8)
+        }
+        i += 1u64
+    }
+    v
+}
+
+priv fn uc_same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+// The 32-byte shared secret 000102...1f (bytes(range(32))).
+priv fn uc_secret() -> [u8; 32] {
+    let s: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        s[i] = i.to_u8()
+        i += 1u64
+    }
+    s
+}
+
+// The FIPS-197 key/plaintext source sequence 000102...0f.
+priv fn uc_key16() -> [u8; 16] {
+    let k: [u8; 16] = [0u8; 16]
+    let i: u64 = 0u64
+    while i < 16u64 {
+        k[i] = i.to_u8()
+        i += 1u64
+    }
+    k
+}
+
+// ---------------------------------------------------------------------------
+// AES-128 FIPS 197 known answers
+// ---------------------------------------------------------------------------
+
+test "aes128: FIPS-197 block vector encrypts and decrypts" {
+    let key: [u8; 16] = uc_key16()
+    let pt: [u8; 16] = [0u8; 16]
+    let i: u64 = 0u64
+    while i < 16u64 {
+        pt[i] = (i * 0x11u64).to_u8()
+        i += 1u64
+    }
+    let aes: meshblood.core.Aes128 = meshblood.core.Aes128.new(key[0u64..16u64])
+    let ct: [u8; 16] = meshblood.core.Aes128.encrypt_block(aes, pt)
+    assert meshblood.core.to_hex(ct[0u64..16u64]) == "69C4E0D86A7B0430D8CDB78070B4C55A"
+    let back: [u8; 16] = meshblood.core.Aes128.decrypt_block(aes, ct)
+    assert meshblood.core.to_hex(back[0u64..16u64]) == "00112233445566778899AABBCCDDEEFF"
+}
+
+test "aes128: all-zero key and block vector" {
+    let key: [u8; 16] = [0u8; 16]
+    let block: [u8; 16] = [0u8; 16]
+    let aes: meshblood.core.Aes128 = meshblood.core.Aes128.new(key[0u64..16u64])
+    let ct: [u8; 16] = meshblood.core.Aes128.encrypt_block(aes, block)
+    assert meshblood.core.to_hex(ct[0u64..16u64]) == "66E94BD4EF8A2C3B884CFA59CA342B2E"
+    let back: [u8; 16] = meshblood.core.Aes128.decrypt_block(aes, ct)
+    assert meshblood.core.to_hex(back[0u64..16u64]) == "00000000000000000000000000000000"
+}
+
+// ---------------------------------------------------------------------------
+// Utils::encrypt / Utils::decrypt
+// ---------------------------------------------------------------------------
+
+test "utils: encrypt and decrypt round trip at each length" {
+    let secret: [u8; 32] = uc_secret()
+    let lengths: [u64; 8] = [0u64, 1u64, 15u64, 16u64, 17u64, 31u64, 32u64, 64u64]
+    let k: u64 = 0u64
+    while k < 8u64 {
+        let n: u64 = lengths[k]
+        let src: Vec<u8> = uc_ramp(n)
+        let expect_len: u64 = ((n + 15u64) / 16u64) * 16u64
+        let dest: [u8; 128] = [0u8; 128]
+        let enc_len: u64 = meshblood.core.encrypt(secret, mut dest, src)
+        assert enc_len == expect_len
+        assert enc_len % 16u64 == 0u64
+        let plain: [u8; 128] = [0u8; 128]
+        let dec_len: u64 = meshblood.core.decrypt(secret, mut plain, dest[0u64..enc_len])
+        assert dec_len == enc_len
+        let expect: Vec<u8> = uc_padded(n, enc_len)
+        assert uc_same(plain[0u64..dec_len], expect)
+        k += 1u64
+    }
+}
+
+test "utils: encrypt and decrypt return 0 when dest is too small" {
+    let secret: [u8; 32] = uc_secret()
+    let src: Vec<u8> = uc_ramp(17u64) // encrypts to 32 bytes
+    let small: [u8; 16] = [0u8; 16]
+    assert meshblood.core.encrypt(secret, mut small, src) == 0u64
+    let ct: [u8; 32] = [0u8; 32]
+    assert meshblood.core.decrypt(secret, mut small, ct) == 0u64
+    let small_etm: [u8; 33] = [0u8; 33] // needs 2 + 32
+    assert meshblood.core.encrypt_then_mac(secret, mut small_etm, src) == 0u64
+    // A valid ETM output whose plaintext does not fit dest: the MAC verifies and
+    // decrypt's guard makes mac_then_decrypt return 0.
+    let full: [u8; 64] = [0u8; 64]
+    let out_len: u64 = meshblood.core.encrypt_then_mac(secret, mut full, src)
+    assert out_len == 34u64
+    let tiny: [u8; 16] = [0u8; 16]
+    assert meshblood.core.mac_then_decrypt(secret, mut tiny, full[0u64..out_len]) == 0u64
+}
+
+// ---------------------------------------------------------------------------
+// Utils::sha256 (both overloads)
+// ---------------------------------------------------------------------------
+
+test "utils: sha256 known answer and truncation" {
+    let msg: [u8; 3] = [0x61u8, 0x62u8, 0x63u8] // "abc"
+    let full: [u8; 32] = [0u8; 32]
+    meshblood.core.sha256(mut full, msg)
+    assert meshblood.core.to_hex(full[0u64..32u64]) == "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+    // An 8-byte destination gets exactly the first 8 digest bytes.
+    let short: [u8; 8] = [0u8; 8]
+    meshblood.core.sha256(mut short, msg)
+    assert meshblood.core.to_hex(short[0u64..8u64]) == "BA7816BF8F01CFEA"
+}
+
+test "utils: sha256_two hashes the concatenation" {
+    let fa: [u8; 2] = [0x61u8, 0x62u8] // "ab"
+    let fb: [u8; 1] = [0x63u8] // "c"
+    let whole: [u8; 3] = [0x61u8, 0x62u8, 0x63u8] // "abc"
+    let one: [u8; 32] = [0u8; 32]
+    let two: [u8; 32] = [0u8; 32]
+    meshblood.core.sha256(mut one, whole)
+    meshblood.core.sha256_two(mut two, fa, fb)
+    assert meshblood.core.to_hex(one[0u64..32u64]) == "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+    assert meshblood.core.to_hex(two[0u64..32u64]) == meshblood.core.to_hex(one[0u64..32u64])
+    // A longer split that crosses the 64-byte SHA-256 block boundary: 70 + 37.
+    let big1: Vec<u8> = uc_ramp(70u64)
+    let big2: Vec<u8> = uc_ramp(37u64)
+    let cat: Vec<u8> = Vec.with_capacity(107u64)
+    let i: u64 = 0u64
+    while i < 70u64 {
+        cat.push(big1[i])
+        i += 1u64
+    }
+    i = 0u64
+    while i < 37u64 {
+        cat.push(big2[i])
+        i += 1u64
+    }
+    let joined: [u8; 32] = [0u8; 32]
+    let split: [u8; 32] = [0u8; 32]
+    meshblood.core.sha256(mut joined, cat)
+    meshblood.core.sha256_two(mut split, big1, big2)
+    assert meshblood.core.to_hex(joined[0u64..32u64]) == meshblood.core.to_hex(split[0u64..32u64])
+}
+
+// ---------------------------------------------------------------------------
+// Utils::encryptThenMAC / Utils::MACThenDecrypt
+// ---------------------------------------------------------------------------
+
+test "utils: encrypt_then_mac and mac_then_decrypt round trip" {
+    let secret: [u8; 32] = uc_secret()
+    // Length 0 is excluded here: encrypt_then_mac yields just the 2-byte MAC, and
+    // mac_then_decrypt rejects any input of 2 bytes or fewer (tested separately).
+    let lengths: [u64; 7] = [1u64, 15u64, 16u64, 17u64, 31u64, 32u64, 64u64]
+    let k: u64 = 0u64
+    while k < 7u64 {
+        let n: u64 = lengths[k]
+        let src: Vec<u8> = uc_ramp(n)
+        let enc_exp: u64 = ((n + 15u64) / 16u64) * 16u64
+        let dest: [u8; 128] = [0u8; 128]
+        let out_len: u64 = meshblood.core.encrypt_then_mac(secret, mut dest, src)
+        assert out_len == 2u64 + enc_exp
+        // The 2-byte prefix is the first 2 bytes of HMAC-SHA256(secret[0..32],
+        // ciphertext), recomputed here directly with std.crypto.HmacSha256.
+        let mac: std.crypto.HmacSha256 = std.crypto.HmacSha256.new(secret[0u64..32u64])
+        mac.update(dest[2u64..out_len])
+        let tag: [u8; 32] = mac.finish()
+        assert dest[0u64] == tag[0u64]
+        assert dest[1u64] == tag[1u64]
+        let plain: [u8; 128] = [0u8; 128]
+        let dec_len: u64 = meshblood.core.mac_then_decrypt(secret, mut plain, dest[0u64..out_len])
+        assert dec_len == enc_exp
+        let expect: Vec<u8> = uc_padded(n, enc_exp)
+        assert uc_same(plain[0u64..dec_len], expect)
+        k += 1u64
+    }
+}
+
+test "utils: encrypt_then_mac matches the crypto_kat oracle vector" {
+    // tools/oracle/crypto_kat.py, length-17 vector, secret 000102...1f,
+    // src 030a1118...73.
+    let secret: [u8; 32] = uc_secret()
+    let src: Vec<u8> = uc_ramp(17u64)
+    let dest: [u8; 128] = [0u8; 128]
+    let out_len: u64 = meshblood.core.encrypt_then_mac(secret, mut dest, src)
+    assert out_len == 34u64
+    assert meshblood.core.to_hex(dest[0u64..out_len]) == "8F0E268590873EF180AB539CF461A5C5F892B0210021259CF1F022AA50C620D32BC2"
+    let plain: [u8; 128] = [0u8; 128]
+    let dec_len: u64 = meshblood.core.mac_then_decrypt(secret, mut plain, dest[0u64..out_len])
+    assert dec_len == 32u64
+    assert meshblood.core.to_hex(plain[0u64..32u64]) == "030A11181F262D343B424950575E656C73000000000000000000000000000000"
+
+    // Length 0: encrypt_then_mac is only the 2-byte MAC of the empty ciphertext
+    // (HMAC-SHA256(secret, "")[:2] = d38b), and mac_then_decrypt rejects a
+    // 2-byte input (src.len() <= 2).
+    let none: Vec<u8> = uc_ramp(0u64)
+    let dest0: [u8; 8] = [0u8; 8]
+    let n0: u64 = meshblood.core.encrypt_then_mac(secret, mut dest0, none)
+    assert n0 == 2u64
+    assert meshblood.core.to_hex(dest0[0u64..2u64]) == "D38B"
+    let p0: [u8; 8] = [0u8; 8]
+    assert meshblood.core.mac_then_decrypt(secret, mut p0, dest0[0u64..2u64]) == 0u64
+}
+
+test "utils: mac_then_decrypt rejects MAC and ciphertext tampering" {
+    let secret: [u8; 32] = uc_secret()
+    let src: Vec<u8> = uc_ramp(17u64)
+    let good: [u8; 128] = [0u8; 128]
+    let out_len: u64 = meshblood.core.encrypt_then_mac(secret, mut good, src)
+    assert out_len == 34u64
+
+    // Flip the low bit of the first MAC byte.
+    let bad_mac: [u8; 128] = [0u8; 128]
+    let i: u64 = 0u64
+    while i < out_len {
+        bad_mac[i] = good[i]
+        i += 1u64
+    }
+    bad_mac[0u64] = bad_mac[0u64] ^ 0x01u8
+    let p1: [u8; 128] = [0u8; 128]
+    assert meshblood.core.mac_then_decrypt(secret, mut p1, bad_mac[0u64..out_len]) == 0u64
+
+    // Flip the low bit of a ciphertext byte: the MAC no longer matches.
+    let bad_ct: [u8; 128] = [0u8; 128]
+    i = 0u64
+    while i < out_len {
+        bad_ct[i] = good[i]
+        i += 1u64
+    }
+    bad_ct[2u64] = bad_ct[2u64] ^ 0x01u8
+    let p2: [u8; 128] = [0u8; 128]
+    assert meshblood.core.mac_then_decrypt(secret, mut p2, bad_ct[0u64..out_len]) == 0u64
+
+    // The untampered output still verifies and decrypts.
+    let p3: [u8; 128] = [0u8; 128]
+    assert meshblood.core.mac_then_decrypt(secret, mut p3, good[0u64..out_len]) == 32u64
+}
+
+test "utils: mac_then_decrypt rejects short and unaligned input" {
+    let secret: [u8; 32] = uc_secret()
+    let dest: [u8; 64] = [0u8; 64]
+    let empty: [u8] = []
+    let one: [u8] = [0u8]
+    let two: [u8] = [0u8, 0u8]
+    assert meshblood.core.mac_then_decrypt(secret, mut dest, empty) == 0u64
+    assert meshblood.core.mac_then_decrypt(secret, mut dest, one) == 0u64
+    assert meshblood.core.mac_then_decrypt(secret, mut dest, two) == 0u64
+    // 2 + 15 bytes is not block-aligned.
+    let unaligned: [u8; 17] = [0u8; 17]
+    assert meshblood.core.mac_then_decrypt(secret, mut dest, unaligned) == 0u64
+    // A real 2 + 16 ETM output truncated to 2 + 15 bytes is rejected as well.
+    let src15: Vec<u8> = uc_ramp(15u64)
+    let etm: [u8; 64] = [0u8; 64]
+    let n: u64 = meshblood.core.encrypt_then_mac(secret, mut etm, src15)
+    assert n == 18u64
+    assert meshblood.core.mac_then_decrypt(secret, mut dest, etm[0u64..17u64]) == 0u64
+}

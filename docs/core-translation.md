@@ -412,3 +412,74 @@ values in `tests/unit/dispatcher_differential_tests.blood`; both are recorded in
 `Dispatcher.h` entry stays partial because the four role-facing `PacketManager` methods
 (`get_outbound_total`, `get_free_count`, `get_outbound_by_idx`, `remove_outbound_by_idx`) arrive
 with the Mesh slice.
+
+### Slice 4 — `src/core/aes128.blood` and the `Utils.cpp` crypto functions
+
+`NAMESPACE meshblood.core`
+
+MeshCore's `Utils::encrypt/decrypt` use **raw AES-128-ECB blocks** (`AES128::setKey`,
+`encryptBlock`, `decryptBlock` — the Arduino AES library), with a zero-padded final partial block
+on encrypt and block-aligned truncation on decrypt. Blood's `std.crypto` AES is only exposed as
+AEAD (GCM), so slice 4 adds a small pure-Blood AES-128 (FIPS 197) module and then the Utils
+wrappers, with `std.crypto.Sha256` / `std.crypto.HmacSha256` for the hash and MAC.
+
+`src/core/aes128.blood`:
+
+    pub struct Aes128 { pub rk: [u8; 176] }       // 11 round keys
+    pub fn Aes128.new(key: [u8]) -> Aes128 requires key.len == 16
+    pub fn Aes128.encrypt_block(a: Aes128, block: [u8; 16]) -> [u8; 16]
+    pub fn Aes128.decrypt_block(a: Aes128, block: [u8; 16]) -> [u8; 16]
+
+Standard FIPS-197 key schedule (SubWord/RotWord/Rcon) and the two cipher directions; S-box and
+inverse S-box are private constant tables. Round keys are stored expanded (176 bytes).
+
+`src/core/utils.blood` additions (same file as the hex/text helpers; slices carry the lengths,
+`hash.len()` plays upstream's `hash_len`):
+
+- `pub fn sha256(mut hash: [u8], msg: [u8])` — write the first `hash.len()` bytes of the 32-byte
+  SHA-256 of `msg` (`std.crypto.Sha256`).
+- `pub fn sha256_two(mut hash: [u8], frag1: [u8], frag2: [u8])` — same over both fragments.
+- `pub fn encrypt(shared_secret: [u8], mut dest: [u8], src: [u8]) -> u64` — AES-128-ECB with key
+  `shared_secret[0..16]`: every full 16-byte block, then, if bytes remain, one block zero-padded to
+  16; returns the number of bytes written (a multiple of 16). `dest` must have room for
+  `((src.len() + 15) / 16) * 16` bytes.
+- `pub fn decrypt(shared_secret: [u8], mut dest: [u8], src: [u8]) -> u64` — ECB-decrypt
+  `src.len() / 16` full blocks (upstream `while (sp - src < src_len)`, which for an unaligned
+  length would read past the source; callers use `mac_then_decrypt`, which rejects unaligned
+  input); returns bytes written.
+- `pub fn encrypt_then_mac(shared_secret: [u8], mut dest: [u8], src: [u8]) -> u64` — encrypt into
+  `dest[2..]`, then HMAC-SHA256 keyed with `shared_secret[0..32]` (`PUB_KEY_SIZE`, the whole
+  secret) over the ciphertext, store the first `CIPHER_MAC_SIZE` = 2 bytes of the MAC at
+  `dest[0..2]`, return `2 + enc_len`.
+- `pub fn mac_then_decrypt(shared_secret: [u8], mut dest: [u8], src: [u8]) -> u64` — 0 when
+  `src.len() <= 2` or `(src.len() - 2) % 16 != 0`; recompute the 2-byte MAC over `src[2..]` and
+  compare with `src[0..2]` (upstream `memcmp`; a full-byte constant-time compare loop is
+  equivalent in result); on match `decrypt` `src[2..]` into `dest` and return the block-aligned
+  length, else 0.
+
+Known-answer source: `tools/oracle/crypto_kat.py` (Python `cryptography` AES-128-ECB and
+HMAC-SHA256) prints `AES128`/`ETM`/`MTD`/`MTDBAD` vector lines from the FIPS-197 block vector plus
+synthetic secrets and message lengths 0, 1, 15, 16, 17, 31, 32 and 64.
+
+#### Slice 4 notes and result (2027-01-01)
+
+- `encrypt_then_mac` on an empty source returns the 2-byte MAC; upstream `mac_then_decrypt` rejects
+  any input of length `<= CIPHER_MAC_SIZE` (2), so that 2-byte output is not decryptable — the
+  upstream rule is preserved and the test documents it.
+- Added bounds guards (documented in `utils.blood`): `encrypt`/`decrypt`/`encrypt_then_mac` return
+  0 when `dest` is too small or `shared_secret` is shorter than 32 bytes; `sha256` clamps the copy
+  to 32 bytes. Upstream would write past the buffer; callers always provide room.
+- `mac_then_decrypt` compares the 2-byte MAC with a constant-time XOR/OR loop (same result as
+  upstream `memcmp`).
+- Not yet translated from `Utils.cpp`: `printHex` (needs an Arduino `Stream` sink — a small port to
+  add with the logging/platform slice) and `RNG::nextInt` (platform `random()` seam, M5).
+
+    BLOOD_STD_STORE=/tmp/stdstore-cb blood test tests/unit/utils_crypto_tests.blood \
+      tests/unit/utils_crypto_golden_tests.blood
+    ok listed=0 picked=11 executed=11 passed=11 failed=0 skipped=0 refused=0
+
+`tests/golden/crypto_kat_vectors.blood` holds the 22 lines from `tools/oracle/crypto_kat.py`
+(FIPS-197 AES-128 block vectors, the all-zero vector, 8 ETM/MTD length cases 0..64 and 4 MTDBAD
+rejections); `tests/unit/utils_crypto_golden_tests.blood` replays all 22 against the Blood code.
+Evidence: `docs/evidence/m2-slice4-tests.log`. `blood check` and `lint` are clean on
+`src/core/aes128.blood` and `src/core/utils.blood`.

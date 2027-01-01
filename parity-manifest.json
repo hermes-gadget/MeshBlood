@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T18:56:20Z",
+  "generated_at": "2027-01-01T18:59:38Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T18:56:20Z"
+    "latest_observed_checked_at": "2027-01-01T18:59:38Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -133,8 +133,8 @@
     "entries": 988,
     "lines": 128411,
     "by_status": {
-      "inventoried": 979,
-      "host verified": 9
+      "inventoried": 976,
+      "host verified": 12
     },
     "by_subsystem": {
       "arch:esp32": {
@@ -2749,10 +2749,10 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 249,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": "Utils.cpp: toHex/fromHex/isHexChar/isZeroes/parseTextParts (done, slice 1); sha256 (both overloads), encrypt, decrypt, encryptThenMAC, MACThenDecrypt (done, slice 4); printHex and RNG::nextInt outstanding.",
-      "behaviour": "Crypto wrappers match upstream semantics: AES-128-ECB with zero-padded final block on encrypt, full-block decrypt, HMAC-SHA256 keyed with the full 32-byte shared secret truncated to CIPHER_MAC_SIZE=2 bytes (encrypt-then-MAC), mac_then_decrypt rejects len <= 2 and non-block-aligned input. Pure-Blood FIPS-197 AES-128 in src/core/aes128.blood. Added documented bounds guards (dest too small / short secret -> 0) and a constant-time MAC compare. Outstanding: printHex needs an Arduino Stream sink; RNG::nextInt is the platform random() seam.",
-      "destination": "src/core/utils.blood; src/core/aes128.blood",
+      "behaviour": "Complete: sha256 (two-fragment overload as sha256_two), AES-128 ECB encrypt/decrypt (own FIPS-197 module since std.crypto has no ECB block cipher), encrypt_then_mac/mac_then_decrypt, to_hex/from_hex/is_hex_char/is_zeroes, parse_text_parts, print_hex over Stream, and RNG::nextInt as rng_next_int<G: Rng> over Rng.random (upstream's non-virtual base method).",
+      "destination": "src/core/utils.blood; src/core/aes128.blood; src/core/stream.blood; src/core/mesh_hooks.blood",
       "symbols": [
         "meshblood.core.sha256",
         "meshblood.core.sha256_two",
@@ -2771,6 +2771,32 @@
         "meshblood.tests.aes128: FIPS-197 block vector encrypts and decrypts",
         "meshblood.tests.aes128: all-zero key and block vector",
         "meshblood.tests.crypto golden: replay all 22 KAT vectors",
+        "meshblood.tests.from_hex accepts lowercase hex digits",
+        "meshblood.tests.from_hex maps invalid characters to nibble 0 (upstream hexVal quirk)",
+        "meshblood.tests.from_hex returns false unless src_hex.len() == 2 * dest.len()",
+        "meshblood.tests.from_hex round trips to_hex output",
+        "meshblood.tests.is_hex_char accepts 0-9, a-f and A-F only",
+        "meshblood.tests.is_zeroes is false on any non-zero byte",
+        "meshblood.tests.is_zeroes is true for empty and all-zero buffers",
+        "meshblood.tests.meshcore constants match MeshCore.h",
+        "meshblood.tests.parse_text_parts drops a trailing separator without adding an empty part",
+        "meshblood.tests.parse_text_parts honours max_num",
+        "meshblood.tests.parse_text_parts keeps an empty field between adjacent separators",
+        "meshblood.tests.parse_text_parts on empty text returns no parts",
+        "meshblood.tests.parse_text_parts splits on a separator other than comma",
+        "meshblood.tests.parse_text_parts splits on comma",
+        "meshblood.tests.stream: a short read fails read_from and read_from_stream without a second read",
+        "meshblood.tests.stream: a short write fails write_to and short-circuits write_to_stream",
+        "meshblood.tests.stream: identity print_to writes the bare hex key",
+        "meshblood.tests.stream: identity write_to and read_from round trip",
+        "meshblood.tests.stream: local identity print_to_stream writes exact labelled text",
+        "meshblood.tests.stream: local identity write_to_stream and read_from_stream round trip",
+        "meshblood.tests.stream: print_hex writes uppercase hex with no terminator",
+        "meshblood.tests.to_hex converts 0xFF to FF",
+        "meshblood.tests.to_hex converts a single byte to AB",
+        "meshblood.tests.to_hex converts a zero byte to 00",
+        "meshblood.tests.to_hex converts eight bytes to 0123456789ABCDEF",
+        "meshblood.tests.to_hex of empty input is the empty str",
         "meshblood.tests.utils: encrypt and decrypt return 0 when dest is too small",
         "meshblood.tests.utils: encrypt and decrypt round trip at each length",
         "meshblood.tests.utils: encrypt_then_mac and mac_then_decrypt round trip",
@@ -2778,14 +2804,17 @@
         "meshblood.tests.utils: mac_then_decrypt rejects MAC and ciphertext tampering",
         "meshblood.tests.utils: mac_then_decrypt rejects short and unaligned input",
         "meshblood.tests.utils: sha256 known answer and truncation",
-        "meshblood.tests.utils: sha256_two hashes the concatenation"
+        "meshblood.tests.utils: sha256_two hashes the concatenation",
+        "meshblood.tests.rng_next_int draws a little-endian u32 from random and applies min + num % (max-min)"
       ],
       "evidence": [
-        "docs/evidence/m2-slice4-tests.log"
+        "docs/evidence/m2-slice4-tests.log",
+        "docs/evidence/m2-slice6-tests.log",
+        "docs/evidence/m2-slice8-tests.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "40453003f176ae7c5493ab1b1317e4a456c3c131",
-      "notes": "Partial: hex/text (slice 1) + all crypto (slice 4) + printHex over the Stream trait (slice 6) host-tested; RNG::nextInt (platform random() seam) still to come.",
+      "last_verified_commit": "bdd5d1aa0774f701e92a9349c6eeb36814a637bb",
+      "notes": "Host-verified at bdd5d1a: utils/crypto/golden/rng tests; whole suite 179/179.",
       "upstream_blob": "dc547bd2f05df9b11e503b99308d33baeb1c743d"
     },
     {
@@ -2796,10 +2825,10 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 89,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": "Utils.h: RNG class; Utils sha256 (2 overloads), encrypt, decrypt, encryptThenMAC, MACThenDecrypt, printHex, toHex, parseTextParts, isHexChar, isZeroes.",
-      "behaviour": "Crypto and text helpers translated and tested; RNG::nextInt and printHex interfaces pending.",
-      "destination": "src/core/utils.blood; src/core/aes128.blood",
+      "behaviour": "Complete: RNG pure virtual random() is the Rng trait; nextInt is rng_next_int; Utils static API all translated (see CORE-0010).",
+      "destination": "src/core/utils.blood; src/core/mesh_hooks.blood",
       "symbols": [
         "meshblood.core.sha256",
         "meshblood.core.sha256_two",
@@ -2815,6 +2844,32 @@
         "meshblood.tests.aes128: FIPS-197 block vector encrypts and decrypts",
         "meshblood.tests.aes128: all-zero key and block vector",
         "meshblood.tests.crypto golden: replay all 22 KAT vectors",
+        "meshblood.tests.from_hex accepts lowercase hex digits",
+        "meshblood.tests.from_hex maps invalid characters to nibble 0 (upstream hexVal quirk)",
+        "meshblood.tests.from_hex returns false unless src_hex.len() == 2 * dest.len()",
+        "meshblood.tests.from_hex round trips to_hex output",
+        "meshblood.tests.is_hex_char accepts 0-9, a-f and A-F only",
+        "meshblood.tests.is_zeroes is false on any non-zero byte",
+        "meshblood.tests.is_zeroes is true for empty and all-zero buffers",
+        "meshblood.tests.meshcore constants match MeshCore.h",
+        "meshblood.tests.parse_text_parts drops a trailing separator without adding an empty part",
+        "meshblood.tests.parse_text_parts honours max_num",
+        "meshblood.tests.parse_text_parts keeps an empty field between adjacent separators",
+        "meshblood.tests.parse_text_parts on empty text returns no parts",
+        "meshblood.tests.parse_text_parts splits on a separator other than comma",
+        "meshblood.tests.parse_text_parts splits on comma",
+        "meshblood.tests.stream: a short read fails read_from and read_from_stream without a second read",
+        "meshblood.tests.stream: a short write fails write_to and short-circuits write_to_stream",
+        "meshblood.tests.stream: identity print_to writes the bare hex key",
+        "meshblood.tests.stream: identity write_to and read_from round trip",
+        "meshblood.tests.stream: local identity print_to_stream writes exact labelled text",
+        "meshblood.tests.stream: local identity write_to_stream and read_from_stream round trip",
+        "meshblood.tests.stream: print_hex writes uppercase hex with no terminator",
+        "meshblood.tests.to_hex converts 0xFF to FF",
+        "meshblood.tests.to_hex converts a single byte to AB",
+        "meshblood.tests.to_hex converts a zero byte to 00",
+        "meshblood.tests.to_hex converts eight bytes to 0123456789ABCDEF",
+        "meshblood.tests.to_hex of empty input is the empty str",
         "meshblood.tests.utils: encrypt and decrypt return 0 when dest is too small",
         "meshblood.tests.utils: encrypt and decrypt round trip at each length",
         "meshblood.tests.utils: encrypt_then_mac and mac_then_decrypt round trip",
@@ -2822,14 +2877,15 @@
         "meshblood.tests.utils: mac_then_decrypt rejects MAC and ciphertext tampering",
         "meshblood.tests.utils: mac_then_decrypt rejects short and unaligned input",
         "meshblood.tests.utils: sha256 known answer and truncation",
-        "meshblood.tests.utils: sha256_two hashes the concatenation"
+        "meshblood.tests.utils: sha256_two hashes the concatenation",
+        "meshblood.tests.rng_next_int draws a little-endian u32 from random and applies min + num % (max-min)"
       ],
       "evidence": [
-        "docs/evidence/m2-slice4-tests.log"
+        "docs/evidence/m2-slice8-tests.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "40453003f176ae7c5493ab1b1317e4a456c3c131",
-      "notes": "Partial: hex/text (slice 1) + all crypto (slice 4) + printHex over the Stream trait (slice 6) host-tested; RNG::nextInt (platform random() seam) still to come.",
+      "last_verified_commit": "bdd5d1aa0774f701e92a9349c6eeb36814a637bb",
+      "notes": "Host-verified at bdd5d1a.",
       "upstream_blob": "0f1af39d8d97c977505f706614a2e975422b6ac8"
     },
     {
@@ -4342,9 +4398,9 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 76,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": "SimpleMeshTables: 160-entry ring of 8-byte packet hashes; wasSeen (pure query, increments direct/flood dup counters on hit), markSeen (ring insert), clear (zero first match), counters/reset. restoreFrom/saveTo (ESP32 File) later (storage slice).",
-      "behaviour": "Upstream semantics preserved: hash via calculate_packet_hash, linear scan over 160 slots, dup counters by route type (direct vs flood), mod-160 ring, clear zeroes first matching slot and stops. Difference: restoreFrom/saveTo deferred; hashes array is a fixed [u8; 1280].",
+      "behaviour": "Complete: SimpleMeshTables ring (160 x 8-byte hashes), was_seen/mark_seen/clear, dup counters + stats reset, and the ESP32-only saveTo/restoreFrom File serialisation translated as save_to/restore_from over the Stream trait (1280 ring bytes + u32 next index LE; bool return; restored index modulo 160).",
       "destination": "src/routing/simple_mesh_tables.blood",
       "symbols": [
         "meshblood.routing.SimpleMeshTables",
@@ -4359,24 +4415,26 @@
       "platforms": [],
       "build_flags": [],
       "tests": [
-        "meshblood.tests.was_seen returns false for an unseen packet",
-        "meshblood.tests.was_seen is a pure query that does not insert",
-        "meshblood.tests.mark_seen makes was_seen return true",
-        "meshblood.tests.mark_seen does not affect another packet",
-        "meshblood.tests.query then mark works correctly",
-        "meshblood.tests.was_seen increments the flood duplicate stat",
-        "meshblood.tests.was_seen increments the direct duplicate stat",
         "meshblood.tests.clear removes the seen packet",
+        "meshblood.tests.duplicate stats accumulate across repeated was_seen calls",
+        "meshblood.tests.mark_seen does not affect another packet",
+        "meshblood.tests.mark_seen makes was_seen return true",
+        "meshblood.tests.query then mark works correctly",
         "meshblood.tests.reset_stats zeroes both duplicate counters",
+        "meshblood.tests.restore_from fails on a short stream and leaves the table empty",
         "meshblood.tests.ring wraps after max packet hashes",
-        "meshblood.tests.duplicate stats accumulate across repeated was_seen calls"
+        "meshblood.tests.save_to writes 1284 bytes and restore_from rebuilds the ring and its next index",
+        "meshblood.tests.was_seen increments the direct duplicate stat",
+        "meshblood.tests.was_seen increments the flood duplicate stat",
+        "meshblood.tests.was_seen is a pure query that does not insert",
+        "meshblood.tests.was_seen returns false for an unseen packet"
       ],
       "evidence": [
-        "docs/evidence/m2-slice1-tests.log"
+        "docs/evidence/m2-slice8-tests.log"
       ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "Partial: SimpleMeshTables packet dedup translated and MeshTables trait impl added (slice 7); saveTo/restoreFrom persistent storage still to come.",
+      "last_verified_commit": "bdd5d1aa0774f701e92a9349c6eeb36814a637bb",
+      "notes": "Host-verified at bdd5d1a: upstream test_simple_mesh_tables (11 tests incl. all 10 upstream cases) + save/restore tests.",
       "upstream_blob": "956f36faa6ecf2260a7fbae981f3b970682197b7"
     },
     {

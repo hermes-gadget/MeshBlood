@@ -1,0 +1,1621 @@
+// MeshCore CommonCLI, CommonRadioPrefs.cpp and CommonGpsPrefs.cpp at
+// 0ec908371c9e3e6c9244edff323990cfcf794a88. See docs/contract-drafts/slice16.md.
+namespace meshblood.core;
+
+pub const ADVERT_LOC_PREFS: u8 = 2
+pub const LOOP_DETECT_OFF: u8 = 0
+pub const LOOP_DETECT_MINIMAL: u8 = 1
+pub const LOOP_DETECT_MODERATE: u8 = 2
+pub const LOOP_DETECT_STRICT: u8 = 3
+
+@derive(Copy)
+pub struct CommonCli {
+    pub gps_aliases: bool,
+    pub rs232_bridge: bool,
+    pub espnow_bridge: bool,
+    pub bridge_max_baud: u32,
+    pub nrf52: bool,
+    pub esp32: bool,
+    pub nrf52_power_management: bool,
+    pub lr2021: bool,
+}
+
+pub fn CommonCli.new() -> CommonCli {
+    CommonCli {
+        gps_aliases: false, rs232_bridge: false, espnow_bridge: false,
+        bridge_max_baud: 115200u32, nrf52: false, esp32: false,
+        nrf52_power_management: false, lr2021: false,
+    }
+}
+
+// M5 binds MainBoard, the writable RTC, and SensorManager/LocationProvider.
+pub trait CliBoard {
+    fn handle_command(mut b: Self, command: str, sender_timestamp: u32, mut prefs: CliNodePrefs) -> Option<str>;
+    fn power_off(mut b: Self);
+    fn reboot(mut b: Self);
+    fn start_ota_update(mut b: Self, name: str) -> Option<str>;
+    fn get_manufacturer_name(b: Self) -> str;
+    fn get_batt_millivolts(mut b: Self) -> u16;
+    fn usb_power(b: Self) -> Option<bool>;
+    fn solar_charger(b: Self) -> Option<bool>;
+    fn is_external_powered(mut b: Self) -> bool;
+    fn is_charger_active(mut b: Self) -> bool;
+    fn get_bootloader_version(mut b: Self) -> Option<str>;
+    fn set_adc_multiplier(mut b: Self, multiplier: f32) -> bool;
+    fn get_adc_multiplier(b: Self) -> f32;
+    fn get_reset_reason_string(mut b: Self) -> str;
+    fn get_shutdown_reason_string(mut b: Self) -> str;
+    fn get_boot_voltage(mut b: Self) -> u16;
+}
+
+pub trait CliClock {
+    fn set_current_time(mut k: Self, epoch: u32);
+}
+
+@derive(Copy)
+pub struct CliGpsStatus {
+    pub on: bool,
+    pub active: bool,
+    pub hardware_enabled: Option<bool>,
+    pub period: u32,
+    pub has_valid_fix: bool,
+    pub current_fix_valid: bool,
+    pub lat_e6: i32,
+    pub lon_e6: i32,
+    pub satellites: i32,
+    pub last_fix_age: u32,
+    pub acquisition_age: u32,
+}
+
+@derive(Copy)
+pub struct CliGpsFixStats {
+    pub last_ttff_ms: u32,
+    pub max_ttff_ms: u32,
+    pub consecutive_fixes: u32,
+    pub consecutive_misses: u32,
+}
+
+// Provider and guard operations are called only after checking presence.
+pub trait CliSensors {
+    fn location(s: Self) -> GuardReference;
+    fn get_num_settings(s: Self) -> i32;
+    fn get_setting_name(s: Self, idx: i32) -> Option<str>;
+    fn get_setting_value(s: Self, idx: i32) -> Option<str>;
+    fn set_setting_value(mut s: Self, key: str, value: str) -> bool;
+    fn has_gps(s: Self) -> bool;
+    fn gps_status(mut s: Self) -> CliGpsStatus;
+    fn gps_set_on(mut s: Self, enabled: bool);
+    fn gps_set_period(mut s: Self, seconds: u32);
+    fn gps_get_first_fix_timeout(s: Self) -> u32;
+    fn gps_set_first_fix_timeout(mut s: Self, seconds: u32);
+    fn gps_sync_time(mut s: Self);
+    fn gps_start_once(mut s: Self) -> bool;
+    fn gps_fix_stats(s: Self) -> CliGpsFixStats;
+    fn gps_diagnostics(mut s: Self) -> str;
+    fn has_guard(s: Self) -> bool;
+    fn gps_guard_set_reference(mut s: Self, reference: GuardReference);
+    fn gps_guard_set_fence(mut s: Self, metres: u32);
+    fn gps_guard_set_enabled(mut s: Self, enabled: bool);
+    fn gps_guard_clock_set_manually(mut s: Self);
+    fn gps_guard_status(mut s: Self) -> str;
+    fn gps_guard_has_time_alert(s: Self) -> bool;
+    fn gps_clock_offset(mut s: Self) -> Option<i32>;
+    fn gps_timestamp(mut s: Self) -> u32;
+    fn gps_guard_accept_alerted_time(mut s: Self, offset: i32, timestamp: u32) -> bool;
+    fn gps_apply_time_now(mut s: Self) -> bool;
+    fn gps_guard_fence(s: Self) -> u32;
+    fn gps_guard_reference(s: Self) -> GuardReference;
+}
+
+pub trait CommonCliCallbacks {
+    fn save_prefs(mut c: Self, mut prefs: CliNodePrefs);
+    fn get_firmware_ver(mut c: Self) -> str;
+    fn get_build_date(mut c: Self) -> str;
+    fn get_role(mut c: Self) -> str;
+    fn format_file_system(mut c: Self) -> bool;
+    fn send_self_advertisement(mut c: Self, delay_millis: i32, flood: bool);
+    fn update_advert_timer(mut c: Self, interval: u8);
+    fn update_flood_advert_timer(mut c: Self, interval: u8);
+    fn set_logging_on(mut c: Self, enable: bool);
+    fn erase_log_file(mut c: Self);
+    fn dump_log_file(mut c: Self);
+    fn set_tx_power(mut c: Self, power_dbm: i8);
+    fn format_neighbors_reply(mut c: Self) -> str;
+    fn remove_neighbor(mut c: Self, pubkey: [u8]);
+    fn format_stats_reply(mut c: Self) -> str;
+    fn format_radio_stats_reply(mut c: Self) -> str;
+    fn format_packet_stats_reply(mut c: Self) -> str;
+    fn get_self_id(mut c: Self) -> LocalIdentity;
+    fn save_identity(mut c: Self, new_id: LocalIdentity);
+    fn clear_stats(mut c: Self);
+    fn apply_temp_radio_params(mut c: Self, freq: f32, bw: f32, sf: u8, cr: u8, timeout_mins: i32);
+    fn start_regions_load(mut c: Self);
+    fn save_regions(mut c: Self, regions: RegionMap) -> bool;
+    fn on_default_region_changed(mut c: Self, entry: Option<RegionEntry>);
+    fn set_bridge_state(mut c: Self, enable: bool);
+    fn restart_bridge(mut c: Self, bridge: CliBridgePrefs);
+    fn set_rx_boosted_gain(mut c: Self, enable: bool) -> bool;
+    fn config_side_detectors(mut c: Self, side_det_sfs: [u8], num: u8, bw: f32) -> bool;
+}
+
+pub fn default_remove_neighbor(pubkey: [u8]) { let _ = pubkey }
+pub fn default_start_regions_load() {}
+pub fn default_save_regions(regions: RegionMap) -> bool {
+    let _ = regions
+    false
+}
+pub fn default_on_default_region_changed(entry: Option<RegionEntry>) { let _ = entry }
+pub fn default_set_bridge_state(enable: bool) { let _ = enable }
+pub fn default_restart_bridge(bridge: CliBridgePrefs) { let _ = bridge }
+pub fn default_set_rx_boosted_gain(enable: bool) -> bool {
+    let _ = enable
+    false
+}
+pub fn default_config_side_detectors(side_det_sfs: [u8], num: u8, bw: f32) -> bool {
+    let _ = side_det_sfs
+    let _ = num
+    let _ = bw
+    false
+}
+
+// Shared with slice 14, but the CLI has its own GPS and custom radio wrappers.
+@derive(Copy)
+pub struct CliRadioPrefs {
+    pub values: RadioPrefs,
+}
+
+pub fn CliRadioPrefs.new() -> CliRadioPrefs { CliRadioPrefs { values: RadioPrefs.new() } }
+
+impl meshblood.core.ConfigSerializerHooks for CliRadioPrefs {
+    fn structure(mut h: Self, mut c: ConfigContext) { h.values.structure(mut c) }
+    fn is_dirty(h: Self) -> bool { h.values.dirty }
+    fn clear_dirty(mut h: Self) { h.values.dirty = false }
+    fn mark_dirty(mut h: Self) { h.values.dirty = true }
+}
+
+impl meshblood.core.KeyValueStore for CliRadioPrefs {
+    fn set_by_key(mut h: Self, key: str, value: str) -> bool {
+        common_radio_set_by_key(mut h.values, key, value)
+    }
+    fn get_by_key(mut h: Self, key: str, mut value: [u8]) -> bool {
+        common_radio_get_by_key(h.values, key, mut value)
+    }
+}
+
+@derive(Copy)
+pub struct CliGpsPrefs {
+    pub values: GpsPrefs,
+    pub node_lat: f64,
+    pub node_lon: f64,
+    pub guard_configured: bool,
+}
+
+pub fn CliGpsPrefs.new(guard_configured: bool = false) -> CliGpsPrefs {
+    CliGpsPrefs { values: GpsPrefs.new(), node_lat: 0.0f64, node_lon: 0.0f64, guard_configured: guard_configured }
+}
+
+impl meshblood.core.ConfigSerializerHooks for CliGpsPrefs {
+    fn structure(mut h: Self, mut c: ConfigContext) {
+        c.def_u8("en", mut h.values.gps_enabled)
+        c.def_u32("int", mut h.values.gps_interval)
+        c.def_u32("period", mut h.values.gps_period)
+        c.def_u8("adv_loc", mut h.values.advert_loc_policy)
+        c.def_i32("ffix", mut h.values.gps_first_fix)
+        if h.guard_configured {
+            c.def_i32("fence", mut h.values.gps_fence)
+            c.def_u8("guard", mut h.values.gps_guard)
+        }
+    }
+    fn is_dirty(h: Self) -> bool { h.values.dirty }
+    fn clear_dirty(mut h: Self) { h.values.dirty = false }
+    fn mark_dirty(mut h: Self) { h.values.dirty = true }
+}
+
+impl meshblood.core.CommonGpsPrefs for CliGpsPrefs {
+    fn is_gps_enabled(h: Self) -> bool { h.values.is_gps_enabled() }
+    fn set_gps_enabled(mut h: Self, enabled: bool) { h.values.set_gps_enabled(enabled) }
+    fn get_gps_period(h: Self) -> u32 { h.values.get_gps_period() }
+    fn set_gps_period(mut h: Self, seconds: u32) { h.values.set_gps_period(seconds) }
+    fn get_first_fix_timeout(h: Self) -> Option<u32> { h.values.get_first_fix_timeout() }
+    fn set_first_fix_timeout(mut h: Self, seconds: u32) { h.values.set_first_fix_timeout(seconds) }
+    fn get_guard_reference(h: Self) -> Option<GuardReference> { Option.Some(GuardReference.new(h.node_lat, h.node_lon)) }
+    fn get_guard_fence(h: Self) -> Option<u32> { h.values.get_guard_fence() }
+    fn set_guard_fence(mut h: Self, metres: u32) { h.values.set_guard_fence(metres) }
+    fn get_guard_enabled(h: Self) -> Option<bool> { h.values.get_guard_enabled() }
+    fn set_guard_enabled(mut h: Self, enabled: bool) { h.values.set_guard_enabled(enabled) }
+}
+
+pub struct CliNodePrefs {
+    pub node_name: [u8; 32],
+    pub password: [u8; 16],
+    pub guest_password: [u8; 16],
+    pub ro_password: [u8; 16],
+    pub owner_info: [u8; 120],
+    pub advert_interval: u8,
+    pub flood_advert_interval: u8,
+    // Both the radio serializer and the FEM key fallback use this same radio.
+    pub custom: DynamicConfigSerializer<CliRadioPrefs>,
+    pub bridge: CliBridgePrefs,
+    pub gps: CliGpsPrefs,
+    pub repeat: CliRepeatPrefs,
+    pub room: CliRoomPrefs,
+    pub power: CliPowerPrefs,
+    pub discovery_mod_timestamp: u32,
+    pub guard: u32,
+    pub extra_sf: [u8; 4],
+    pub dirty: bool,
+}
+
+pub fn CliNodePrefs.new(guard_configured: bool = false) -> CliNodePrefs {
+    CliNodePrefs {
+        node_name: [0u8; 32], password: [0u8; 16], guest_password: [0u8; 16],
+        ro_password: [0u8; 16], owner_info: [0u8; 120], advert_interval: 0u8,
+        flood_advert_interval: 0u8, custom: DynamicConfigSerializer.new(CliRadioPrefs.new()),
+        bridge: CliBridgePrefs.new(), gps: CliGpsPrefs.new(guard_configured),
+        repeat: CliRepeatPrefs.new(), room: CliRoomPrefs.new(), power: CliPowerPrefs.new(),
+        discovery_mod_timestamp: 0u32, guard: 0u32, extra_sf: [0u8; 4], dirty: false,
+    }
+}
+
+impl meshblood.core.ConfigSerializerHooks for CliNodePrefs {
+    fn structure(mut h: Self, mut c: ConfigContext) {
+        c.def_str("name", mut h.node_name)
+        c.def_str("pass", mut h.password)
+        c.def_str("guest", mut h.guest_password)
+        c.def_str("ro_pass", mut h.ro_password)
+        c.def_str("owner", mut h.owner_info)
+        c.def_u8("adv_int", mut h.advert_interval)
+        c.def_u8("f_adv_int", mut h.flood_advert_interval)
+        c.def_f64("lat", mut h.gps.node_lat)
+        c.def_f64("lon", mut h.gps.node_lon)
+        c.def_sub("radio", mut h.custom.fallback)
+        c.def_sub("bridge", mut h.bridge)
+        c.def_sub("gps", mut h.gps)
+        c.def_sub("repeat", mut h.repeat)
+        c.def_sub("room", mut h.room)
+        c.def_sub("power", mut h.power)
+        c.def_sub("custom", mut h.custom)
+    }
+    fn is_dirty(h: Self) -> bool {
+        h.dirty || h.custom.fallback.values.dirty || h.gps.values.dirty || h.custom.dirty
+    }
+    fn clear_dirty(mut h: Self) {
+        h.dirty = false
+        h.custom.fallback.values.dirty = false
+        h.gps.values.dirty = false
+        h.custom.dirty = false
+    }
+    fn mark_dirty(mut h: Self) { h.dirty = true }
+}
+
+@derive(Copy)
+pub struct CliBridgePrefs {
+    pub bridge_enabled: u8,
+    pub bridge_delay: u16,
+    pub bridge_pkt_src: u8,
+    pub bridge_baud: u32,
+    pub bridge_channel: u8,
+    pub bridge_secret: [u8; 16],
+    pub dirty: bool,
+}
+
+pub fn CliBridgePrefs.new() -> CliBridgePrefs {
+    CliBridgePrefs {
+        bridge_enabled: 0u8,
+        bridge_delay: 0u16,
+        bridge_pkt_src: 0u8,
+        bridge_baud: 0u32,
+        bridge_channel: 0u8,
+        bridge_secret: [0u8; 16],
+        dirty: false,
+    }
+}
+
+impl meshblood.core.ConfigSerializerHooks for CliBridgePrefs {
+    fn structure(mut h: Self, mut c: ConfigContext) {
+        c.def_u8("en", mut h.bridge_enabled)
+        c.def_u16("delay", mut h.bridge_delay)
+        c.def_u8("src", mut h.bridge_pkt_src)
+        c.def_u32("baud", mut h.bridge_baud)
+        c.def_u8("ch", mut h.bridge_channel)
+        c.def_str("secret", mut h.bridge_secret)
+    }
+    fn is_dirty(h: Self) -> bool { h.dirty }
+    fn clear_dirty(mut h: Self) { h.dirty = false }
+    fn mark_dirty(mut h: Self) { h.dirty = true }
+}
+
+@derive(Copy)
+pub struct CliPowerPrefs {
+    pub adc_multiplier: f32,
+    pub powersaving_enabled: u8,
+    pub dirty: bool,
+}
+
+pub fn CliPowerPrefs.new() -> CliPowerPrefs {
+    CliPowerPrefs {
+        adc_multiplier: 0.0f32,
+        powersaving_enabled: 0u8,
+        dirty: false,
+    }
+}
+
+impl meshblood.core.ConfigSerializerHooks for CliPowerPrefs {
+    fn structure(mut h: Self, mut c: ConfigContext) {
+        c.def_f32("adc_mult", mut h.adc_multiplier)
+        c.def_u8("pwr_sav_en", mut h.powersaving_enabled)
+    }
+    fn is_dirty(h: Self) -> bool { h.dirty }
+    fn clear_dirty(mut h: Self) { h.dirty = false }
+    fn mark_dirty(mut h: Self) { h.dirty = true }
+}
+
+@derive(Copy)
+pub struct CliRepeatPrefs {
+    pub disable_fwd: u8,
+    pub flood_max: u8,
+    pub flood_max_unscoped: u8,
+    pub flood_max_advert: u8,
+    pub loop_detect: u8,
+    pub dirty: bool,
+}
+
+pub fn CliRepeatPrefs.new() -> CliRepeatPrefs {
+    CliRepeatPrefs {
+        disable_fwd: 0u8,
+        flood_max: 0u8,
+        flood_max_unscoped: 0u8,
+        flood_max_advert: 0u8,
+        loop_detect: 0u8,
+        dirty: false,
+    }
+}
+
+impl meshblood.core.ConfigSerializerHooks for CliRepeatPrefs {
+    fn structure(mut h: Self, mut c: ConfigContext) {
+        c.def_u8("disable", mut h.disable_fwd)
+        c.def_u8("f_max", mut h.flood_max)
+        c.def_u8("f_max_uns", mut h.flood_max_unscoped)
+        c.def_u8("f_max_adv", mut h.flood_max_advert)
+        c.def_u8("loop", mut h.loop_detect)
+    }
+    fn is_dirty(h: Self) -> bool { h.dirty }
+    fn clear_dirty(mut h: Self) { h.dirty = false }
+    fn mark_dirty(mut h: Self) { h.dirty = true }
+}
+
+@derive(Copy)
+pub struct CliRoomPrefs {
+    pub allow_read_only: u8,
+    pub dirty: bool,
+}
+
+pub fn CliRoomPrefs.new() -> CliRoomPrefs {
+    CliRoomPrefs {
+        allow_read_only: 0u8,
+        dirty: false,
+    }
+}
+
+impl meshblood.core.ConfigSerializerHooks for CliRoomPrefs {
+    fn structure(mut h: Self, mut c: ConfigContext) {
+        c.def_u8("rd_only", mut h.allow_read_only)
+    }
+    fn is_dirty(h: Self) -> bool { h.dirty }
+    fn clear_dirty(mut h: Self) { h.dirty = false }
+    fn mark_dirty(mut h: Self) { h.dirty = true }
+}
+
+// C-string boundaries and C number parsing.
+priv fn cli_tail(s: str, off: u64) -> str {
+    if off >= s.len() { return "" }
+    let start: u64 = s.floor_char_boundary(off)
+    s[start..s.len()].clone()
+}
+
+priv fn cli_cap(s: str, cap: u64) -> str {
+    if s.len() <= cap { return s.clone() }
+    let end: u64 = s.floor_char_boundary(cap)
+    s[0u64..end].clone()
+}
+
+priv fn cli_word(s: str, prefix: str) -> bool {
+    s.starts_with(prefix) && (s.len() == prefix.len() || s.byte(prefix.len()) == ' ')
+}
+
+priv fn cli_cstr(buf: [u8]) -> str {
+    let n: u64 = valid_utf8_prefix_length(buf, buf.len())
+    std.text.from_utf8_slice(buf[0u64..n]) ?? ""
+}
+
+priv fn cli_ltrim(s: str) -> u64 {
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b != ' ' && (b < 9u8 || b > 13u8) { break }
+        i += 1u64
+    }
+    i
+}
+
+priv fn cli_digits_end(s: str, start: u64) -> u64 {
+    let i: u64 = start
+    while i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' { i += 1u64 }
+    i
+}
+
+priv fn cli_unsigned(s: str) -> u32 {
+    let n: u32 = 0u32
+    let end: u64 = cli_digits_end(s, 0u64)
+    for i in 0u64..end {
+        n = n.wrapping_mul(10u32).wrapping_add((s.byte(i) - '0').to_u32())
+    }
+    n
+}
+
+priv fn cli_atoi(s: str) -> i32 {
+    let i: u64 = cli_ltrim(s)
+    let neg: bool = i < s.len() && s.byte(i) == '-'
+    if i < s.len() && (neg || s.byte(i) == '+') { i += 1u64 }
+    let n: u32 = cli_unsigned(s[i..s.len()])
+    (if neg { 0u32.wrapping_sub(n) } else { n }).to_i32()
+}
+
+priv fn cli_atof(s: str) -> f64 {
+    let i: u64 = cli_ltrim(s)
+    let text: str = s[i..s.len()]
+    let n: u64 = config_float_prefix_len(text)
+    if n > 0u64 { return std.num.parse_f64(text[0u64..n]) ?? 0.0f64 }
+    let sign: bool = text.starts_with("-")
+    let t: str = if sign || text.starts_with("+") { cli_tail(text, 1u64) } else { text.clone() }
+    let word: str = std.text.ascii_lower_str(cli_cap(t, 3u64))
+    if word == "nan" { return std.f64.from_bits(0x7ff8_0000_0000_0000u64) }
+    if word == "inf" {
+        return if sign { std.f64.from_bits(std.f64.SIGN | std.f64.INF) } else { std.f64.from_bits(std.f64.INF) }
+    }
+    0.0f64
+}
+
+priv fn cli_strtof(s: str) -> Option<f32> {
+    let i: u64 = cli_ltrim(s)
+    let text: str = s[i..s.len()]
+    let n: u64 = config_float_prefix_len(text)
+    if n == 0u64 { return Option.None }
+    Option.Some(std.num.parse_f32(text[0u64..n]) ?? 0.0f32)
+}
+
+priv fn cli_fixed(v: f64, places: u8) -> str {
+    let s: str = ""
+    if places == 3u8 {
+        std.text.push_f64_ties_even(mut s, v, 3u8)
+    } else {
+        std.text.push_f64_ties_even(mut s, v, 6u8)
+    }
+    s
+}
+
+priv fn cli_on_off(on: bool) -> str { if on { "on" } else { "off" } }
+priv fn cli_yes_no(on: bool) -> str { if on { "yes" } else { "no" } }
+priv fn cli_supply(on: Option<bool>) -> str {
+    if on is .Some(value) { return cli_yes_no(value) }
+    "n/a"
+}
+
+priv fn cli_constrain(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+// FileStore is whole-file; only the serializer sees a stream. The extra byte
+// lets us refuse an oversized JSON document rather than loading a prefix.
+pub fn CommonCli.load_prefs<F: FileStore>(cli: CommonCli, mut p: CliNodePrefs, mut fs: F) {
+    if fs.exists("/prefs.json") {
+        let buf: Vec<u8> = Vec.filled(8193u64, 0u8)
+        let n: u64 = fs.read_file("/prefs.json", mut buf.items.slice_mut(0u64, 8193u64))
+        if n == 0u64 || n > 8192u64 { return }
+        let stream: MemoryStream = MemoryStream.new()
+        for i in 0u64..n { stream.input.push(buf[i]) }
+        let fresh = CliNodePrefs.new(p.gps.guard_configured)
+        let old = std.mem.replace(mut p, move fresh)
+        let serializer = ConfigSerializer.new(move old)
+        let _ = serializer.load_serial(mut stream)
+        p = serializer.hooks
+    } else if fs.exists("/com_prefs") {
+        let buf: [u8; 295] = [0u8; 295]
+        let n: u64 = fs.read_file("/com_prefs", mut buf)
+        if n > 0u64 && n <= 295u64 { CommonCli.load_prefs_int(cli, mut p, buf[0u64..n]) }
+        let _ = CommonCli.save_prefs(mut p, mut fs)
+    }
+}
+
+pub fn CommonCli.save_prefs<F: FileStore>(mut p: CliNodePrefs, mut fs: F) -> bool {
+    let stream: MemoryStream = MemoryStream.new()
+    let fresh = CliNodePrefs.new(p.gps.guard_configured)
+    let old = std.mem.replace(mut p, move fresh)
+    let serializer = ConfigSerializer.new(move old)
+    let ok: bool = serializer.save_serial(mut stream)
+    p = serializer.hooks
+    ok && fs.write_file("/prefs.json", stream.output.view_of())
+}
+
+// Legacy File::read overwrote only the bytes it could read (even in the
+// middle of a scalar). Overlay those low little-endian bytes on the default.
+priv fn cli_legacy_word(data: [u8], offset: u64, width: u64, prior: u64) -> u64 {
+    let v: u64 = prior
+    let i: u64 = 0u64
+    while i < width && offset + i < data.len() {
+        let shift: u64 = i * 8u64
+        let bitmask: u64 = 255u64 << shift
+        v = (v & (18446744073709551615u64 ^ bitmask)) | (data[offset + i].to_u64() << shift)
+        i += 1u64
+    }
+    v
+}
+
+priv fn cli_legacy_bytes(data: [u8], offset: u64, mut dest: [u8]) {
+    let i: u64 = 0u64
+    while i < dest.len() && offset + i < data.len() {
+        dest[i] = data[offset + i]
+        i += 1u64
+    }
+}
+
+pub fn CommonCli.load_prefs_int(cli: CommonCli, mut p: CliNodePrefs, data: [u8]) {
+    let r: RadioPrefs = p.custom.fallback.values
+    r.airtime_factor = std.f32.from_bits(cli_legacy_word(data, 0u64, 4u64, r.airtime_factor.to_bits().to_u64()).to_u32())
+    cli_legacy_bytes(data, 4u64, mut p.node_name)
+    p.gps.node_lat = std.f64.from_bits(cli_legacy_word(data, 40u64, 8u64, p.gps.node_lat.to_bits()))
+    p.gps.node_lon = std.f64.from_bits(cli_legacy_word(data, 48u64, 8u64, p.gps.node_lon.to_bits()))
+    cli_legacy_bytes(data, 56u64, mut p.password)
+    r.freq = std.f32.from_bits(cli_legacy_word(data, 72u64, 4u64, r.freq.to_bits().to_u64()).to_u32())
+    r.tx_power_dbm = cli_legacy_word(data, 76u64, 1u64, r.tx_power_dbm.to_u64()).to_i8()
+    p.repeat.disable_fwd = cli_legacy_word(data, 77u64, 1u64, p.repeat.disable_fwd.to_u64()).to_u8()
+    p.advert_interval = cli_legacy_word(data, 78u64, 1u64, p.advert_interval.to_u64()).to_u8()
+    r.rx_delay_base = std.f32.from_bits(cli_legacy_word(data, 80u64, 4u64, r.rx_delay_base.to_bits().to_u64()).to_u32())
+    r.tx_delay_factor = std.f32.from_bits(cli_legacy_word(data, 84u64, 4u64, r.tx_delay_factor.to_bits().to_u64()).to_u32())
+    cli_legacy_bytes(data, 88u64, mut p.guest_password)
+    r.direct_tx_delay_factor = std.f32.from_bits(cli_legacy_word(data, 104u64, 4u64, r.direct_tx_delay_factor.to_bits().to_u64()).to_u32())
+    r.sf = cli_legacy_word(data, 112u64, 1u64, r.sf.to_u64()).to_u8()
+    r.cr = cli_legacy_word(data, 113u64, 1u64, r.cr.to_u64()).to_u8()
+    p.room.allow_read_only = cli_legacy_word(data, 114u64, 1u64, p.room.allow_read_only.to_u64()).to_u8()
+    r.multi_acks = cli_legacy_word(data, 115u64, 1u64, r.multi_acks.to_u64()).to_u8()
+    r.bw = std.f32.from_bits(cli_legacy_word(data, 116u64, 4u64, r.bw.to_bits().to_u64()).to_u32())
+    r.agc_reset_interval = cli_legacy_word(data, 120u64, 1u64, r.agc_reset_interval.to_u64()).to_u8()
+    r.path_hash_mode = cli_legacy_word(data, 121u64, 1u64, r.path_hash_mode.to_u64()).to_u8()
+    p.repeat.loop_detect = cli_legacy_word(data, 122u64, 1u64, p.repeat.loop_detect.to_u64()).to_u8()
+    p.repeat.flood_max = cli_legacy_word(data, 124u64, 1u64, p.repeat.flood_max.to_u64()).to_u8()
+    p.flood_advert_interval = cli_legacy_word(data, 125u64, 1u64, p.flood_advert_interval.to_u64()).to_u8()
+    r.interference_threshold = cli_legacy_word(data, 126u64, 1u64, r.interference_threshold.to_u64()).to_u8()
+    p.bridge.bridge_enabled = cli_legacy_word(data, 127u64, 1u64, p.bridge.bridge_enabled.to_u64()).to_u8()
+    p.bridge.bridge_delay = cli_legacy_word(data, 128u64, 2u64, p.bridge.bridge_delay.to_u64()).to_u16()
+    p.bridge.bridge_pkt_src = cli_legacy_word(data, 130u64, 1u64, p.bridge.bridge_pkt_src.to_u64()).to_u8()
+    p.bridge.bridge_baud = cli_legacy_word(data, 131u64, 4u64, p.bridge.bridge_baud.to_u64()).to_u32()
+    p.bridge.bridge_channel = cli_legacy_word(data, 135u64, 1u64, p.bridge.bridge_channel.to_u64()).to_u8()
+    cli_legacy_bytes(data, 136u64, mut p.bridge.bridge_secret)
+    p.power.powersaving_enabled = cli_legacy_word(data, 152u64, 1u64, p.power.powersaving_enabled.to_u64()).to_u8()
+    p.gps.values.gps_enabled = cli_legacy_word(data, 156u64, 1u64, p.gps.values.gps_enabled.to_u64()).to_u8()
+    p.gps.values.gps_interval = cli_legacy_word(data, 157u64, 4u64, p.gps.values.gps_interval.to_u64()).to_u32()
+    p.gps.values.advert_loc_policy = cli_legacy_word(data, 161u64, 1u64, p.gps.values.advert_loc_policy.to_u64()).to_u8()
+    p.discovery_mod_timestamp = cli_legacy_word(data, 162u64, 4u64, p.discovery_mod_timestamp.to_u64()).to_u32()
+    p.power.adc_multiplier = std.f32.from_bits(cli_legacy_word(data, 166u64, 4u64, p.power.adc_multiplier.to_bits().to_u64()).to_u32())
+    cli_legacy_bytes(data, 170u64, mut p.owner_info)
+    r.rx_boosted_gain = cli_legacy_word(data, 290u64, 1u64, r.rx_boosted_gain.to_u64()).to_u8()
+    p.repeat.flood_max_unscoped = cli_legacy_word(data, 291u64, 1u64, p.repeat.flood_max_unscoped.to_u64()).to_u8()
+    p.repeat.flood_max_advert = cli_legacy_word(data, 292u64, 1u64, p.repeat.flood_max_advert.to_u64()).to_u8()
+    r.radio_fem_rxgain = cli_legacy_word(data, 293u64, 1u64, r.radio_fem_rxgain.to_u64()).to_u8()
+    r.cad_enabled = cli_legacy_word(data, 294u64, 1u64, r.cad_enabled.to_u64()).to_u8()
+
+    // Sanitization runs only on the legacy loader.
+    r.rx_delay_base = cli_constrain(r.rx_delay_base, 0.0f32, 20.0f32)
+    r.tx_delay_factor = cli_constrain(r.tx_delay_factor, 0.0f32, 2.0f32)
+    r.direct_tx_delay_factor = cli_constrain(r.direct_tx_delay_factor, 0.0f32, 2.0f32)
+    r.airtime_factor = cli_constrain(r.airtime_factor, 0.0f32, 9.0f32)
+    r.freq = cli_constrain(r.freq, 150.0f32, 2500.0f32)
+    r.bw = cli_constrain(r.bw, 7.8f32, 500.0f32)
+    r.sf = std.num.clamp(r.sf, 5u8, 12u8)
+    r.cr = std.num.clamp(r.cr, 5u8, 8u8)
+    r.tx_power_dbm = std.num.clamp(r.tx_power_dbm, -9i8, 30i8)
+    r.multi_acks = std.num.clamp(r.multi_acks, 0u8, 1u8)
+    p.power.adc_multiplier = cli_constrain(p.power.adc_multiplier, 0.0f32, 10.0f32)
+    r.path_hash_mode = std.num.clamp(r.path_hash_mode, 0u8, 2u8)
+    p.bridge.bridge_enabled = std.num.clamp(p.bridge.bridge_enabled, 0u8, 1u8)
+    p.bridge.bridge_delay = std.num.clamp(p.bridge.bridge_delay, 0u16, 10000u16)
+    p.bridge.bridge_pkt_src = std.num.clamp(p.bridge.bridge_pkt_src, 0u8, 1u8)
+    p.bridge.bridge_baud = std.num.clamp(p.bridge.bridge_baud, 9600u32, cli.bridge_max_baud)
+    p.bridge.bridge_channel = std.num.clamp(p.bridge.bridge_channel, 0u8, 14u8)
+    p.power.powersaving_enabled = std.num.clamp(p.power.powersaving_enabled, 0u8, 1u8)
+    p.gps.values.gps_enabled = std.num.clamp(p.gps.values.gps_enabled, 0u8, 1u8)
+    p.gps.values.advert_loc_policy = std.num.clamp(p.gps.values.advert_loc_policy, 0u8, 2u8)
+    r.rx_boosted_gain = std.num.clamp(r.rx_boosted_gain, 0u8, 1u8)
+    r.radio_fem_rxgain = std.num.clamp(r.radio_fem_rxgain, 0u8, 1u8)
+    r.radio_fem_txgain = std.num.clamp(r.radio_fem_txgain, 0u8, 1u8)
+    r.cad_enabled = std.num.clamp(r.cad_enabled, 0u8, 1u8)
+    p.custom.fallback.values = r
+}
+
+priv fn cli_commit<C: CommonCliCallbacks>(mut c: C, mut p: CliNodePrefs) {
+    if p.advert_interval < 30u8 { p.advert_interval = 0u8 }
+    c.save_prefs(mut p)
+    p.clear_dirty()
+}
+
+pub fn CommonCli.build_advert_data<S: CliSensors>(p: CliNodePrefs, sensors: S, node_type: u8, mut app_data: [u8]) -> u8 {
+    let builder = AdvertDataBuilder.new(node_type)
+    let name: str = cli_cstr(p.node_name)
+    builder.set_name(name)
+    let policy: u8 = p.gps.values.advert_loc_policy
+    if policy == ADVERT_LOC_SHARE {
+        let loc = sensors.location()
+        builder.set_location(loc.lat, loc.lon)
+    } else if policy != ADVERT_LOC_NONE {
+        builder.set_location(p.gps.node_lat, p.gps.node_lon)
+    }
+    builder.encode_to(mut app_data)
+}
+
+// CommonRadioPrefs.cpp is shared by both NodePrefs variants.
+pub fn common_radio_set_by_key<P: CommonRadioPrefs + ConfigSerializerHooks>(mut p: P, key: str, value: str) -> bool {
+    if key == "fem_rxgain" {
+        p.set_fem_rx_gain(cli_atoi(value).to_u8())
+    } else if key == "fem_txgain" {
+        p.set_fem_tx_gain(cli_atoi(value).to_u8())
+    } else {
+        return false
+    }
+    p.mark_dirty()
+    true
+}
+
+pub fn common_radio_get_by_key<P: CommonRadioPrefs>(p: P, key: str, mut value: [u8]) -> bool {
+    let gain: u8 = 0u8
+    if key == "fem_rxgain" {
+        gain = p.get_fem_rx_gain()
+    } else if key == "fem_txgain" {
+        gain = p.get_fem_tx_gain()
+    } else {
+        return false
+    }
+    str_helper_strncpy(mut value, "$gain")
+    true
+}
+
+@derive(Copy)
+priv struct CliModemParams {
+    freq: f32,
+    bw: f32,
+    sf: u8,
+    cr: u8,
+}
+
+priv fn cli_modem_params(parts: [str]) -> Option<CliModemParams> {
+    if parts.len() < 4u64 { return Option.None }
+    let freq: f32 = cli_strtof(parts[0u64]) ?? 0.0f32
+    let bw: f32 = cli_strtof(parts[1u64]) ?? 0.0f32
+    let sf: u8 = cli_atoi(parts[2u64]).to_u8()
+    let cr: u8 = cli_atoi(parts[3u64]).to_u8()
+    if freq >= 150.0f32 && freq <= 2500.0f32 && bw >= 7.0f32 && bw <= 500.0f32 && sf >= 5u8 && sf <= 12u8 && cr >= 5u8 && cr <= 8u8 {
+        return Option.Some(CliModemParams { freq: freq, bw: bw, sf: sf, cr: cr })
+    }
+    Option.None
+}
+
+priv fn cli_dutycycle(af: f32) -> str {
+    let dc: f32 = 100.0f32 / (af + 1.0f32)
+    if !(dc >= -2147483648.0f32 && dc < 2147483648.0f32) { return "0.0%" }
+    let whole: i64 = dc.to_i64()
+    let frac: i64 = ((dc - whole.to_f32()) * 10.0f32 + 0.5f32).to_i64()
+    "$whole.$frac%"
+}
+
+pub fn common_radio_handle_command<P: CommonRadioPrefs, C: CommonCliCallbacks>(mut p: P, mut c: C, command: str, sender_timestamp: u32) -> Option<str> {
+    let _ = sender_timestamp   // accepted but unused upstream
+    if command == "get radio" {
+        let freq: str = cli_cap(str_helper_ftoa(p.get_freq()), 15u64)
+        let bw: str = str_helper_ftoa3(p.get_bandwidth())
+        return Option.Some("> $freq,$bw,${p.get_spread_factor()},${p.get_coding_rate()}")
+    }
+    if command.starts_with("set radio ") {
+        let parts = parse_text_parts(cli_tail(command, 10u64), 4u64, ',')
+        if parts.len() >= 4u64 {
+            if cli_modem_params(parts.view_of()) is .Some(v) {
+                p.set_spread_factor(v.sf)
+                p.set_coding_rate(v.cr)
+                p.set_freq(v.freq)
+                p.set_bandwidth(v.bw)
+                return Option.Some("OK - reboot to apply")
+            }
+        }
+        return Option.Some("Error, invalid radio params")
+    }
+    if command == "get freq" { return Option.Some("> ${str_helper_ftoa(p.get_freq())}") }
+    if command == "get af" { return Option.Some("> ${str_helper_ftoa(p.get_airtime_factor())}") }
+    if command.starts_with("set af ") {
+        let value: str = cli_tail(command, 7u64)
+        if cli_strtof(value) is .Some(af) {
+            if af >= 0.0f32 && af <= 9.0f32 {
+                p.set_airtime_factor(af)
+                return Option.Some("OK")
+            }
+        }
+        return Option.Some("ERROR: af must be 0-9")
+    }
+    if command == "get dutycycle" { return Option.Some("> ${cli_dutycycle(p.get_airtime_factor())}") }
+    if command.starts_with("set dutycycle ") {
+        let value: str = cli_tail(command, 14u64)
+        let dc: f32 = cli_atof(value).to_f32()
+        if !(dc >= 1.0f32 && dc <= 100.0f32) { return Option.Some("ERROR: dutycycle must be 1-100") }
+        p.set_airtime_factor(100.0f32 / dc - 1.0f32)
+        return Option.Some("OK - ${cli_dutycycle(p.get_airtime_factor())}")
+    }
+    if command == "get int.thresh" { return Option.Some("> ${p.get_int_thresh()}") }
+    if command.starts_with("set int.thresh ") {
+        p.set_int_thresh(cli_atoi(cli_tail(command, 15u64)).to_u8())
+        return Option.Some("OK")
+    }
+    if command == "get cad" { return Option.Some("> ${cli_on_off(p.is_cad_enabled())}") }
+    if command.starts_with("set cad ") {
+        p.set_cad_enabled(cli_tail(command, 8u64).starts_with("on"))
+        return Option.Some("OK")
+    }
+    if command == "get radio.rxgain" { return Option.Some("> ${cli_on_off(p.get_rx_gain() != 0u8)}") }
+    if command.starts_with("set radio.rxgain ") {
+        let on: bool = cli_tail(command, 17u64).starts_with("on")
+        p.set_rx_gain(if on { 1u8 } else { 0u8 })
+        return Option.Some(if c.set_rx_boosted_gain(on) { "OK" } else { "Error: unsupported" })
+    }
+    if cli_word(command, "get tx") { return Option.Some("> ${p.get_tx_power()}") }
+    if command.starts_with("set tx ") {
+        p.set_tx_power(cli_atoi(cli_tail(command, 7u64)).to_i8())
+        let power = p.get_tx_power()
+        c.set_tx_power(power)
+        return Option.Some("OK")
+    }
+    if command == "get agc.reset.interval" { return Option.Some("> ${p.get_agc_reset_int()}") }
+    if command.starts_with("set agc.reset.interval ") {
+        let secs: i32 = std.num.clamp(cli_atoi(cli_tail(command, 23u64)), 0i32, 1020i32)
+        p.set_agc_reset_int(secs.to_u16())
+        return Option.Some("OK - interval rounded to ${p.get_agc_reset_int()}")
+    }
+    if command == "get path.hash.mode" { return Option.Some("> ${p.get_hash_mode()}") }
+    if command.starts_with("set path.hash.mode ") {
+        let mode: u8 = cli_atoi(cli_tail(command, 19u64)).to_u8()
+        if mode >= 3u8 { return Option.Some("Error, must be 0,1, or 2") }
+        p.set_hash_mode(mode)
+        return Option.Some("OK")
+    }
+    if command == "get multi.acks" { return Option.Some("> ${p.get_multi_acks()}") }
+    if command.starts_with("set multi.acks ") {
+        p.set_multi_acks(cli_atoi(cli_tail(command, 15u64)).to_u8())
+        return Option.Some("OK")
+    }
+    if command == "get rxdelay" { return Option.Some("> ${str_helper_ftoa(p.get_rx_delay())}") }
+    if command.starts_with("set rxdelay ") {
+        let value: f32 = cli_atof(cli_tail(command, 12u64)).to_f32()
+        if !(value >= 0.0f32 && value <= 20.0f32) { return Option.Some("Error, must be 0-20") }
+        p.set_rx_delay(value)
+        return Option.Some("OK")
+    }
+    if command == "get txdelay" { return Option.Some("> ${str_helper_ftoa(p.get_flood_tx_delay())}") }
+    if command == "get direct.txdelay" { return Option.Some("> ${str_helper_ftoa(p.get_direct_tx_delay())}") }
+    let direct: bool = command.starts_with("set direct.txdelay ")
+    if direct || command.starts_with("set txdelay ") {
+        let off: u64 = if direct { 19u64 } else { 12u64 }
+        let value: f32 = cli_atof(cli_tail(command, off)).to_f32()
+        if !(value >= 0.0f32 && value <= 2.0f32) { return Option.Some("Error, must be 0-2") }
+        if direct { p.set_direct_tx_delay(value) } else { p.set_flood_tx_delay(value) }
+        return Option.Some("OK")
+    }
+    Option.None
+}
+
+pub fn common_gps_set_enabled<P: CommonGpsPrefs, S: CliSensors>(mut p: P, mut sensors: S, enabled: bool) -> bool {
+    if !sensors.has_gps() { return false }
+    sensors.gps_set_on(enabled)
+    p.set_gps_enabled(enabled)
+    true
+}
+
+pub fn common_gps_set_period<P: CommonGpsPrefs, S: CliSensors>(mut p: P, mut sensors: S, seconds: u32) -> bool {
+    if !sensors.has_gps() { return false }
+    sensors.gps_set_period(seconds)
+    p.set_gps_period(seconds)
+    true
+}
+
+pub fn common_gps_apply_guard_reference<P: CommonGpsPrefs, S: CliSensors>(p: P, mut sensors: S, guard_configured: bool) {
+    if !guard_configured || !sensors.has_gps() || !sensors.has_guard() { return }
+    if p.get_guard_reference() is .Some(reference) { sensors.gps_guard_set_reference(reference) }
+    if p.get_guard_fence() is .Some(fence) { sensors.gps_guard_set_fence(fence) }
+    if p.get_guard_enabled() is .Some(enabled) { sensors.gps_guard_set_enabled(enabled) }
+}
+
+pub fn common_gps_on_clock_set_manually<S: CliSensors>(mut sensors: S, guard_configured: bool) {
+    if guard_configured && sensors.has_gps() && sensors.has_guard() { sensors.gps_guard_clock_set_manually() }
+}
+
+pub fn common_gps_apply<P: CommonGpsPrefs, S: CliSensors>(p: P, mut sensors: S, guard_configured: bool) -> bool {
+    if !sensors.has_gps() { return false }
+    common_gps_apply_guard_reference(p, mut sensors, guard_configured)
+    if p.get_first_fix_timeout() is .Some(timeout) { sensors.gps_set_first_fix_timeout(timeout) }
+    sensors.gps_set_period(p.get_gps_period())
+    sensors.gps_set_on(p.is_gps_enabled())
+    true
+}
+
+priv fn cli_duration(seconds: u32) -> str {
+    if seconds < 60u32 { return "${seconds}s" }
+    if seconds < 3600u32 { return "${seconds / 60u32}m" }
+    "${seconds / 3600u32}h"
+}
+
+// GPS uses target strtoul, unlike CommonCLI's digit-only _atoi.
+priv fn cli_parse_duration(text: str, allow_unit: bool) -> Option<u32> {
+    if text.len() == 0u64 { return Option.None }
+    let i: u64 = cli_ltrim(text)
+    let neg: bool = i < text.len() && text.byte(i) == '-'
+    if i < text.len() && (neg || text.byte(i) == '+') { i += 1u64 }
+    let end: u64 = cli_digits_end(text, i)
+    let pos: u64 = if i == end { 0u64 } else { end }
+    let n: u64 = 0u64
+    for j in i..end {
+        n = n * 10u64 + (text.byte(j) - '0').to_u64()
+        if n > 4294967295u64 { break }
+    }
+    let amount: u32 = if n > 4294967295u64 { 4294967295u32 } else if neg { 0u32.wrapping_sub(n.to_u32()) } else { n.to_u32() }
+    if pos == text.len() { return Option.Some(amount) }
+    if !allow_unit || pos + 1u64 != text.len() { return Option.None }
+    let factor: u32 = match text.byte(pos) {
+        's' => 1u32,
+        'm' => 60u32,
+        'h' => 3600u32,
+        'd' => 86400u32,
+        _ => 0u32,
+    }
+    if factor == 0u32 { return Option.None }
+    Option.Some(amount.wrapping_mul(factor))
+}
+
+pub fn common_gps_handle_command<P: CommonGpsPrefs, S: CliSensors>(mut p: P, mut sensors: S, command: str, guard_configured: bool) -> Option<str> {
+    if command == "gps" {
+        if !sensors.has_gps() { return Option.Some("Error, gps provider not found") }
+        let g = sensors.gps_status()
+        let period: u32 = p.get_gps_period()
+        let mode: str = if period == 0u32 { "continuous" } else { "periodic (${period}s)" }
+        if !g.on { return Option.Some("> off, $mode") }
+        let activity: str = if g.active { "active" } else if !(g.hardware_enabled ?? true) { "off(hw)" } else if period > 0u32 { "waiting" } else { "inactive" }
+        let fix: str = if g.has_valid_fix { "${g.satellites} sats ${cli_duration(g.last_fix_age)} ago" } else { "no fix" }
+        return Option.Some("> on, $activity, $fix, $mode")
+    }
+    if command == "gps fix" {
+        if !sensors.has_gps() { return Option.Some("Error, gps provider not found") }
+        let g = sensors.gps_status()
+        let acq: str = if g.active { ", acq ${cli_duration(g.acquisition_age)}" } else { "" }
+        if !g.has_valid_fix { return Option.Some("> No fix$acq") }
+        let lat: str = cli_fixed(g.lat_e6.to_f64() / 1000000.0f64, 6u8)
+        let lon: str = cli_fixed(g.lon_e6.to_f64() / 1000000.0f64, 6u8)
+        if g.current_fix_valid { return Option.Some("> Fix (${g.satellites} sat): $lat, $lon") }
+        return Option.Some("> Fix ${cli_duration(g.last_fix_age)} ago (${g.satellites} sat)$acq: $lat, $lon")
+    }
+    if command.starts_with("gps once") {
+        if !sensors.has_gps() { return Option.Some("Error, gps provider not found") }
+        let g = sensors.gps_status()
+        if !(g.hardware_enabled ?? true) { return Option.Some("Error, gps hw switch off") }
+        if command.contains(" -s") { sensors.gps_sync_time() }
+        let state: str = if !g.on { "turning on and acquiring" } else if g.period > 0u32 && !g.active { "waking gps" } else { "gps already on" }
+        return Option.Some(if sensors.gps_start_once() { "OK - $state" } else { "Error, gps once not supported" })
+    }
+    if command.starts_with("gps on") || command.starts_with("gps off") {
+        let enabled: bool = command.starts_with("gps on")
+        return Option.Some(if common_gps_set_enabled(mut p, mut sensors, enabled) { "OK" } else { "Error, gps toggle not found" })
+    }
+    if command == "gps period" {
+        let period: u32 = p.get_gps_period()
+        return Option.Some(if period == 0u32 { "> 0 (continuous)" } else { "> $period" })
+    }
+    if command.starts_with("gps period ") {
+        let parsed: Option<u32> = cli_parse_duration(cli_tail(command, 11u64), true)
+        let .Some(period) = parsed else { return Option.Some("Error, invalid gps period") }
+        if !common_gps_set_period(mut p, mut sensors, period) || !common_gps_set_enabled(mut p, mut sensors, true) {
+            return Option.Some("Error, gps provider not found")
+        }
+        return Option.Some("OK")
+    }
+    if command == "gps firstfix" || command.starts_with("gps firstfix ") {
+        if !sensors.has_gps() { return Option.Some("Error, gps provider not found") }
+        if command == "gps firstfix" {
+            let timeout: u32 = sensors.gps_get_first_fix_timeout()
+            return Option.Some(if timeout == 0u32 { "> 0 (no limit)" } else { "> $timeout" })
+        }
+        let parsed: Option<u32> = cli_parse_duration(cli_tail(command, 13u64), true)
+        let .Some(seconds) = parsed else { return Option.Some("Error, invalid first fix timeout") }
+        if seconds > 86400u32 { return Option.Some("Error, invalid first fix timeout") }
+        sensors.gps_set_first_fix_timeout(seconds)
+        p.set_first_fix_timeout(seconds)
+        return Option.Some("OK")
+    }
+    if command.starts_with("gps sync") {
+        if !sensors.has_gps() { return Option.Some("Error, gps provider not found") }
+        sensors.gps_sync_time()
+        return Option.Some("OK")
+    }
+    if command == "gps fix_stats" {
+        if !sensors.has_gps() { return Option.Some("Error, gps provider not found") }
+        let stats = sensors.gps_fix_stats()
+        let last: str = if stats.max_ttff_ms == 0u32 { "-" } else { cli_duration(stats.last_ttff_ms.wrapping_add(500u32) / 1000u32) }
+        let max_time: str = if stats.max_ttff_ms == 0u32 { "-" } else { cli_duration(stats.max_ttff_ms.wrapping_add(500u32) / 1000u32) }
+        return Option.Some("> ttf:$last/$max_time ok:${stats.consecutive_fixes} miss:${stats.consecutive_misses}")
+    }
+    if guard_configured && (command.starts_with("gps guard") || command.starts_with("gps fence") || command == "gps ref") {
+        if !sensors.has_gps() || !sensors.has_guard() { return Option.Some("Error, gps guard not supported") }
+        if command == "gps guard" {
+            let status: str = sensors.gps_guard_status()
+            return Option.Some("> ${cli_cap(status, 157u64)}")
+        }
+        if command == "gps guard on" || command == "gps guard off" {
+            let enabled: bool = command == "gps guard on"
+            sensors.gps_guard_set_enabled(enabled)
+            p.set_guard_enabled(enabled)
+            return Option.Some("OK")
+        }
+        if command == "gps guard accept" {
+            if !sensors.gps_guard_has_time_alert() { return Option.Some("Error, no time alert") }
+            let offset = sensors.gps_clock_offset()
+            if offset is .Some(value) {
+                let stamp = sensors.gps_timestamp()
+                if sensors.gps_guard_accept_alerted_time(value, stamp) && sensors.gps_apply_time_now() {
+                    return Option.Some("OK - clock set from GPS")
+                }
+            }
+            return Option.Some("Error, no current trusted fix with the alerted time")
+        }
+        if command == "gps fence" { return Option.Some("> ${sensors.gps_guard_fence()}") }
+        if command.starts_with("gps fence ") {
+            let parsed = cli_parse_duration(cli_tail(command, 10u64), false)
+            let .Some(metres) = parsed else { return Option.Some("Error, invalid fence") }
+            if metres > 20000000u32 { return Option.Some("Error, invalid fence") }
+            sensors.gps_guard_set_fence(metres)
+            p.set_guard_fence(metres)
+            return Option.Some("OK")
+        }
+        if command == "gps ref" {
+            let reference = sensors.gps_guard_reference()
+            return Option.Some("> ${cli_fixed(reference.lat, 6u8)}, ${cli_fixed(reference.lon, 6u8)}")
+        }
+        return Option.None
+    }
+    if command == "gps diag" {
+        if !sensors.has_gps() { return Option.Some("Error, gps provider not found") }
+        let prefix: str = if p.is_gps_enabled() { "> req:1 " } else { "> req:0 " }
+        let diag: str = sensors.gps_diagnostics()
+        return Option.Some("$prefix${cli_cap(diag, 159u64 - prefix.len())}")
+    }
+    Option.None
+}
+
+priv fn cli_policy_name(policy: u8) -> str {
+    if policy == ADVERT_LOC_NONE { return "> none" }
+    if policy == ADVERT_LOC_SHARE { return "> share" }
+    if policy == ADVERT_LOC_PREFS { return "> prefs" }
+    "Error, invalid policy"
+}
+
+priv fn cli_set_loc_policy<C: CommonCliCallbacks>(mut c: C, mut p: CliNodePrefs, value: str) -> str {
+    if value.starts_with("none") {
+        p.gps.values.advert_loc_policy = ADVERT_LOC_NONE
+    } else if value.starts_with("share") {
+        p.gps.values.advert_loc_policy = ADVERT_LOC_SHARE
+    } else if value.starts_with("prefs") {
+        p.gps.values.advert_loc_policy = ADVERT_LOC_PREFS
+    } else {
+        return "Error, invalid policy"
+    }
+    cli_commit(mut c, mut p)
+    "OK"
+}
+
+priv fn cli_apply_guard<S: CliSensors>(p: CliGpsPrefs, mut sensors: S) {
+    common_gps_apply_guard_reference(p, mut sensors, p.guard_configured)
+}
+
+priv fn cli_name_valid(value: str) -> bool {
+    for i in 0u64..value.len() {
+        let ch: u8 = value.byte(i)
+        if ch == '[' || ch == ']' || ch == 92u8 || ch == ':' || ch == ',' || ch == '?' || ch == '*' { return false }
+    }
+    true
+}
+
+// Takes the configuration text after "set "; radio keys run first in handle_command.
+pub fn CommonCli.handle_set_cmd<C: CommonCliCallbacks, B: CliBoard, S: CliSensors>(cli: CommonCli, mut c: C, mut p: CliNodePrefs, mut b: B, mut sensors: S, sender_timestamp: u32, config: str) -> str {
+    let end: u64 = config.find(" ") ?? config.len()
+    let key: str = config[0u64..end]
+    let value: str = cli_tail(config, end + 1u64)
+    if end == config.len() && key != "ro.password" { return "unknown config: ${cli_cap(config, 142u64)}" }
+    if key == "allow.read.only" {
+        p.room.allow_read_only = if value.starts_with("on") { 1u8 } else { 0u8 }
+    } else if key == "flood.advert.interval" {
+        let hours: i32 = cli_unsigned(value).to_i32()
+        if (hours > 0i32 && hours < 3i32) || hours > 168i32 { return "Error: interval range is 3-168 hours" }
+        p.flood_advert_interval = hours.to_u8()
+        let interval = p.flood_advert_interval
+        c.update_flood_advert_timer(interval)
+    } else if key == "advert.interval" {
+        let mins: i32 = cli_unsigned(value).to_i32()
+        if (mins > 0i32 && mins < 60i32) || mins > 240i32 { return "Error: interval range is 60-240 minutes" }
+        p.advert_interval = (mins / 2i32).to_u8()
+        let interval = p.advert_interval
+        c.update_advert_timer(interval)
+    } else if key == "advert.loc" {
+        return cli_set_loc_policy(mut c, mut p, value)
+    } else if key == "guest.password" || key == "ro.password" {
+        let pw: str = cli_cap(value, 15u64)
+        if key == "guest.password" {
+            if pw != "" && (pw == cli_cstr(p.password) || pw == cli_cstr(p.ro_password)) {
+                return "Error, must differ from admin and ro passwords"
+            }
+            str_helper_strncpy(mut p.guest_password, pw)
+        } else {
+            if pw != "" && (pw == cli_cstr(p.password) || pw == cli_cstr(p.guest_password)) {
+                return "Error, must differ from admin and guest passwords"
+            }
+            str_helper_strncpy(mut p.ro_password, pw)
+        }
+    } else if key == "prv.key" {
+        let prv_key: [u8; 64] = [0u8; 64]
+        if !from_hex(mut prv_key, value) || !LocalIdentity.validate_private_key(prv_key) { return "Error, bad key" }
+        let new_id = LocalIdentity.new()
+        new_id.read_from_bytes(prv_key)
+        c.save_identity(new_id)
+        return "OK, reboot to apply! New pubkey: ${to_hex(new_id.pub_key)}"
+    } else if key == "name" {
+        if !cli_name_valid(value) { return "Error, bad chars" }
+        let name: str = cli_cap(value, 31u64)
+        str_helper_strncpy(mut p.node_name, name)
+    } else if key == "repeat" {
+        let disable: bool = value.starts_with("off")
+        p.repeat.disable_fwd = if disable { 1u8 } else { 0u8 }
+        cli_commit(mut c, mut p)
+        return if disable { "OK - repeat is now OFF" } else { "OK - repeat is now ON" }
+    } else if key == "lat" || key == "lon" {
+        if key == "lat" { p.gps.node_lat = cli_atof(value) } else { p.gps.node_lon = cli_atof(value) }
+        cli_apply_guard(p.gps, mut sensors)
+    } else if key == "flood.max" || key == "flood.max.unscoped" || key == "flood.max.advert" {
+        let limit: u8 = cli_atoi(value).to_u8()
+        if limit > 64u8 { return "Error, max 64" }
+        if key == "flood.max" {
+            p.repeat.flood_max = limit
+        } else if key == "flood.max.unscoped" {
+            p.repeat.flood_max_unscoped = limit
+        } else {
+            p.repeat.flood_max_advert = limit
+        }
+    } else if key == "owner.info" {
+        let info: str = cli_cap(value.replace("|", "\n"), 119u64)
+        str_helper_strncpy(mut p.owner_info, info)
+    } else if key == "loop.detect" {
+        if value.starts_with("off") {
+            p.repeat.loop_detect = LOOP_DETECT_OFF
+        } else if value.starts_with("minimal") {
+            p.repeat.loop_detect = LOOP_DETECT_MINIMAL
+        } else if value.starts_with("moderate") {
+            p.repeat.loop_detect = LOOP_DETECT_MODERATE
+        } else if value.starts_with("strict") {
+            p.repeat.loop_detect = LOOP_DETECT_STRICT
+        } else {
+            return "Error, must be: off, minimal, moderate, or strict"
+        }
+    } else if sender_timestamp == 0u32 && key == "freq" {
+        p.custom.fallback.values.freq = cli_atof(value).to_f32()
+        cli_commit(mut c, mut p)
+        return "OK - reboot to apply"
+    } else if (cli.rs232_bridge || cli.espnow_bridge) && key == "bridge.enabled" {
+        let on: bool = value.starts_with("on")
+        p.bridge.bridge_enabled = if on { 1u8 } else { 0u8 }
+        c.set_bridge_state(on)
+    } else if (cli.rs232_bridge || cli.espnow_bridge) && key == "bridge.delay" {
+        let delay: i32 = cli_unsigned(value).to_i32()
+        if delay < 0i32 || delay > 10000i32 { return "Error: delay must be between 0-10000 ms" }
+        p.bridge.bridge_delay = delay.to_u16()
+    } else if (cli.rs232_bridge || cli.espnow_bridge) && key == "bridge.source" {
+        p.bridge.bridge_pkt_src = if value.starts_with("rx") { 1u8 } else { 0u8 }
+    } else if cli.rs232_bridge && key == "bridge.baud" {
+        let baud: u32 = cli_atoi(value).to_u32()
+        if baud < 9600u32 || baud > cli.bridge_max_baud { return "Error: baud rate must be between 9600-${cli.bridge_max_baud}" }
+        p.bridge.bridge_baud = baud
+        c.restart_bridge(p.bridge)
+    } else if cli.espnow_bridge && key == "bridge.channel" {
+        let channel: i32 = cli_atoi(value)
+        if channel < 1i32 || channel > 14i32 { return "Error: channel must be between 1-14" }
+        p.bridge.bridge_channel = channel.to_u8()
+        c.restart_bridge(p.bridge)
+    } else if cli.espnow_bridge && key == "bridge.secret" {
+        let code: str = cli_cap(value, 15u64)
+        str_helper_strncpy(mut p.bridge.bridge_secret, code)
+        c.restart_bridge(p.bridge)
+    } else if key == "adc.multiplier" {
+        let multiplier: f32 = cli_atof(value).to_f32()
+        p.power.adc_multiplier = multiplier
+        if !b.set_adc_multiplier(multiplier) {
+            p.power.adc_multiplier = 0.0f32
+            return "Error: unsupported"
+        }
+        cli_commit(mut c, mut p)
+        if p.power.adc_multiplier == 0.0f32 { return "OK - using default board multiplier" }
+        return "OK - multiplier set to ${cli_fixed(p.power.adc_multiplier.to_f64(), 3u8)}"
+    } else if cli.lr2021 && key == "extra.sf" {
+        let parts = parse_text_parts(value, 4u64, ',')
+        let n: u64 = parts.len()
+        if n > 3u64 { return "Invalid extra SF config" }
+        let sides: [u8; 4] = [0u8; 4]
+        for i in 0u64..n { sides[i] = cli_atoi(parts[i]).to_u8() }
+        if !c.config_side_detectors(sides[0u64..n + 1u64], n.to_u8(), p.custom.fallback.values.bw) { return "Invalid extra SF config" }
+        for i in 0u64..n + 1u64 { p.extra_sf[i] = sides[i] }
+        cli_commit(mut c, mut p)
+        return "OK - extra SFs set"
+    } else {
+        return "unknown config: ${cli_cap(config, 142u64)}"
+    }
+    cli_commit(mut c, mut p)
+    "OK"
+}
+
+// Takes configuration text after "get ". These branches use upstream's prefix matching.
+pub fn CommonCli.handle_get_cmd<C: CommonCliCallbacks, B: CliBoard>(cli: CommonCli, mut c: C, p: CliNodePrefs, mut b: B, sender_timestamp: u32, config: str) -> str {
+    if config.starts_with("allow.read.only") { return "> ${cli_on_off(p.room.allow_read_only != 0u8)}" }
+    if config.starts_with("flood.advert.interval") { return "> ${p.flood_advert_interval}" }
+    if config.starts_with("advert.interval") { return "> ${p.advert_interval.to_u16() * 2u16}" }
+    if config.starts_with("advert.loc") { return cli_policy_name(p.gps.values.advert_loc_policy) }
+    if config.starts_with("guest.password") { return "> ${cli_cstr(p.guest_password)}" }
+    if config.starts_with("ro.password") { return "> ${cli_cstr(p.ro_password)}" }
+    if sender_timestamp == 0u32 && config.starts_with("prv.key") {
+        let id = c.get_self_id()
+        let key: [u8; 64] = [0u8; 64]
+        let n = id.write_to_bytes(mut key)
+        return "> ${to_hex(key[0u64..n])}"
+    }
+    if config.starts_with("name") { return "> ${cli_cstr(p.node_name)}" }
+    if config.starts_with("repeat") { return "> ${cli_on_off(p.repeat.disable_fwd == 0u8)}" }
+    if config.starts_with("lat") { return "> ${str_helper_ftoa(p.gps.node_lat.to_f32())}" }
+    if config.starts_with("lon") { return "> ${str_helper_ftoa(p.gps.node_lon.to_f32())}" }
+    if config.starts_with("flood.max.advert") { return "> ${p.repeat.flood_max_advert}" }
+    if config.starts_with("flood.max.unscoped") { return "> ${p.repeat.flood_max_unscoped}" }
+    if config.starts_with("flood.max") { return "> ${p.repeat.flood_max}" }
+    if config.starts_with("owner.info") {
+        let info: str = cli_cstr(p.owner_info)
+        return "> ${info.replace("\n", "|")}"
+    }
+    if config.starts_with("loop.detect") {
+        if p.repeat.loop_detect == LOOP_DETECT_OFF { return "> off" }
+        if p.repeat.loop_detect == LOOP_DETECT_MINIMAL { return "> minimal" }
+        if p.repeat.loop_detect == LOOP_DETECT_MODERATE { return "> moderate" }
+        return "> strict"
+    }
+    if config.starts_with("public.key") {
+        let id = c.get_self_id()
+        return "> ${to_hex(id.pub_key)}"
+    }
+    if config.starts_with("role") { return "> ${c.get_role()}" }
+    if config.starts_with("bridge.type") {
+        return if cli.rs232_bridge { "> rs232" } else if cli.espnow_bridge { "> espnow" } else { "> none" }
+    }
+    if cli.rs232_bridge || cli.espnow_bridge {
+        if config.starts_with("bridge.enabled") { return "> ${cli_on_off(p.bridge.bridge_enabled != 0u8)}" }
+        if config.starts_with("bridge.delay") { return "> ${p.bridge.bridge_delay}" }
+        if config.starts_with("bridge.source") { return if p.bridge.bridge_pkt_src == 0u8 { "> logTx" } else { "> logRx" } }
+    }
+    if cli.rs232_bridge && config.starts_with("bridge.baud") { return "> ${p.bridge.bridge_baud}" }
+    if cli.espnow_bridge && config.starts_with("bridge.channel") { return "> ${p.bridge.bridge_channel}" }
+    if cli.espnow_bridge && config.starts_with("bridge.secret") { return "> ${cli_cstr(p.bridge.bridge_secret)}" }
+    if config.starts_with("bootloader.ver") {
+        if !cli.nrf52 { return "Error: unsupported" }
+        let ver: str = b.get_bootloader_version() ?? "unknown"
+        return "> ${cli_cap(ver, 31u64)}"
+    }
+    if config.starts_with("adc.multiplier") {
+        let adc: f32 = b.get_adc_multiplier()
+        if adc == 0.0f32 { return "Error: unsupported" }
+        return "> ${cli_fixed(adc.to_f64(), 3u8)}"
+    }
+    if config.starts_with("pwrmgt.support") { return if cli.nrf52_power_management { "> supported" } else { "> unsupported" } }
+    if config.starts_with("pwrmgt.source") {
+        if !cli.nrf52_power_management { return "ERROR: Power management not supported" }
+        return if b.is_external_powered() { "> external" } else { "> battery" }
+    }
+    if config.starts_with("pwrmgt.bootreason") {
+        let reset: str = b.get_reset_reason_string()
+        let reason: str = b.get_shutdown_reason_string()
+        return "> Reset: $reset; Shutdown: $reason"
+    }
+    if config.starts_with("pwrmgt.bootmv") {
+        if !cli.nrf52_power_management { return "ERROR: Power management not supported" }
+        return "> ${b.get_boot_voltage()} mV"
+    }
+    if config.starts_with("extra.sf") {
+        let reply: str = ""
+        for i in 0u64..3u64 {
+            if p.extra_sf[i] == 0u8 { break }
+            if i > 0u64 { reply.push_byte(',') }
+            std.text.push_u64(mut reply, p.extra_sf[i].to_u64())
+        }
+        return if reply == "" { "No extra SF configured" } else { reply }
+    }
+    "??: $config"
+}
+
+priv fn cli_region_flags(mut regions: RegionMap, idx: i64, flags: u8) {
+    if idx == REGION_REF_WILDCARD {
+        regions.wildcard.flags = flags
+    } else if idx >= 0i64 && idx.to_u64() < regions.regions.len() {
+        regions.regions[idx.to_u64()].flags = flags
+    }
+}
+
+priv fn cli_region_def(mut regions: RegionMap, payload: str) -> str {
+    let parts = parse_text_parts(payload, payload.len(), ' ')
+    let cursor: u16 = regions.get_wildcard().id
+    let any: bool = false
+    for i in 0u64..parts.len() {
+        let tok: str = parts[i].clone()
+        if tok == "" { continue }
+        any = true
+        let off: u64 = 0u64
+        while off < tok.len() && tok.byte(off) != '|' && tok.byte(off) != ',' { off += 1u64 }
+        if off == 0u64 { return "Err - empty name" }
+        let name: str = tok[0u64..off]
+        let jump: str = cli_tail(tok, off + 1u64)
+        if off < tok.len() && jump == "" { return "Err - empty jump" }
+        let idx = regions.put_region(name, cursor)
+        if idx == REGION_REF_NONE { return cli_cap("Err - put failed: $name", 159u64) }
+        cli_region_flags(mut regions, idx, 0u8)
+        if off < tok.len() {
+            let target = regions.find_by_name_prefix(jump)
+            if target == REGION_REF_NONE { return cli_cap("Err - unknown jump: $jump", 159u64) }
+            cursor = regions.entry_of(target).id
+        } else {
+            cursor = regions.entry_of(idx).id
+        }
+    }
+    if !any { return "Err - empty def" }
+    regions.export_to(160u64)
+}
+
+pub fn CommonCli.handle_region_cmd<C: CommonCliCallbacks, K: RtcClock>(mut c: C, mut p: CliNodePrefs, mut regions: RegionMap, mut rtc: K, command: str) -> str {
+    let start: u64 = 0u64
+    while start < command.len() && command.byte(start) == ' ' { start += 1u64 }
+    let trimmed: str = command[start..command.len()]
+    if cli_word(trimmed, "region def") { return cli_region_def(mut regions, cli_tail(trimmed, 10u64)) }
+    let parts = parse_text_parts(command, 4u64, ' ')
+    let n: u64 = parts.len()
+    if n == 1u64 { return regions.export_to(160u64) }
+    if n < 2u64 { return "Err - ??" }
+    let op: str = parts[1u64].clone()
+    let name: str = if n >= 3u64 { parts[2u64].clone() } else { "" }
+    if op == "load" {
+        c.start_regions_load()
+        return ""
+    }
+    if op == "save" {
+        p.discovery_mod_timestamp = rtc.get_current_time()
+        cli_commit(mut c, mut p)
+        return if c.save_regions(regions) { "OK" } else { "Err - save failed" }
+    }
+    if n >= 3u64 && (op == "allowf" || op == "denyf" || op == "get" || op == "home") {
+        let idx = regions.find_by_name_prefix(name)
+        if idx == REGION_REF_NONE { return "Err - unknown region" }
+        let entry = regions.entry_of(idx)
+        if op == "allowf" {
+            cli_region_flags(mut regions, idx, entry.flags & 254u8)
+            return "OK"
+        }
+        if op == "denyf" {
+            cli_region_flags(mut regions, idx, entry.flags | REGION_DENY_FLOOD)
+            return "OK"
+        }
+        let label = entry.name_text()
+        if op == "home" {
+            regions.set_home_region(idx)
+            return " home is now $label"
+        }
+        let parent = regions.entry_of(regions.find_by_id(entry.parent))
+        let allowed: str = if (entry.flags & REGION_DENY_FLOOD) != 0u8 { "" } else { "F" }
+        if parent.id != 0u16 { return " $label (${parent.name_text()}) $allowed" }
+        return " $label $allowed"
+    }
+    if op == "home" && n == 2u64 {
+        let idx = regions.get_home_region()
+        let label: str = if idx == REGION_REF_NONE { "*" } else { regions.entry_of(idx).name_text() }
+        return " home is $label"
+    }
+    if op == "default" {
+        if n == 2u64 {
+            let idx = regions.get_default_region()
+            let label: str = if idx == REGION_REF_NONE { "<null>" } else { regions.entry_of(idx).name_text() }
+            return " default scope is $label"
+        }
+        if name == "<null>" {
+            regions.set_default_region(REGION_REF_NONE)
+            c.on_default_region_changed(Option.None)
+            let _ = c.save_regions(regions)
+            return " default scope is now <null>"
+        }
+        let idx = regions.find_by_name_prefix(name)
+        if idx == REGION_REF_NONE { idx = regions.put_region(name, 0u16) }
+        if idx == REGION_REF_NONE { return "Err - region table full" }
+        cli_region_flags(mut regions, idx, 0u8)
+        regions.set_default_region(idx)
+        let entry = regions.entry_of(idx)
+        c.on_default_region_changed(Option.Some(entry))
+        let _ = c.save_regions(regions)
+        return " default scope is now ${entry.name_text()}"
+    }
+    if op == "put" && n >= 3u64 {
+        let parent = if n < 4u64 { REGION_REF_WILDCARD } else { regions.find_by_name_prefix(parts[3u64]) }
+        if parent == REGION_REF_NONE { return "Err - unknown parent" }
+        let parent_id = regions.entry_of(parent).id
+        let idx = regions.put_region(name, parent_id)
+        if idx == REGION_REF_NONE { return "Err - unable to put" }
+        cli_region_flags(mut regions, idx, 0u8)
+        return "OK - (flood allowed)"
+    }
+    if op == "remove" && n >= 3u64 {
+        let idx = regions.find_by_name(name)
+        if idx == REGION_REF_NONE { return "Err - not found" }
+        let entry = regions.entry_of(idx)
+        return if regions.remove_region(entry) { "OK" } else { "Err - not empty" }
+    }
+    if op == "list" && n >= 3u64 {
+        if name != "allowed" && name != "denied" { return "Err - use 'allowed' or 'denied'" }
+        let names = regions.export_names_to(160u64, REGION_DENY_FLOOD, name == "denied")
+        return if names == "" { "-none-" } else { names }
+    }
+    "Err - ??"
+}
+
+priv fn cli_padded2(n: u32) -> str { if n < 10u32 { "0$n" } else { "$n" } }
+
+priv fn cli_leap_year(year: u32) -> bool {
+    year % 4u32 == 0u32 && (year % 100u32 != 0u32 || year % 400u32 == 0u32)
+}
+
+priv fn cli_clock_text(epoch: u32) -> str {
+    let hh = cli_padded2((epoch / 3600u32) % 24u32)
+    let mm = cli_padded2((epoch / 60u32) % 60u32)
+    let year: u32 = 1970u32
+    let days: u32 = epoch / 86400u32
+    while true {
+        let count: u32 = if cli_leap_year(year) { 366u32 } else { 365u32 }
+        if days < count { break }
+        days -= count
+        year += 1u32
+    }
+    let month: u32 = 1u32
+    while month < 12u32 {
+        let count: u32 = match month {
+            2u32 => if cli_leap_year(year) { 29u32 } else { 28u32 },
+            4u32 => 30u32,
+            6u32 => 30u32,
+            9u32 => 30u32,
+            11u32 => 30u32,
+            _ => 31u32,
+        }
+        if days < count { break }
+        days -= count
+        month += 1u32
+    }
+    "$hh:$mm - ${days + 1u32}/$month/$year UTC"
+}
+
+priv fn cli_sensor_get<S: CliSensors>(s: S, key: str) -> str {
+    let end: i32 = s.get_num_settings()
+    let i: i32 = 0i32
+    while i < end {
+        if s.get_setting_name(i) is .Some(name) {
+            if name == key {
+                if s.get_setting_value(i) is .Some(value) { return "> $value" }
+                break
+            }
+        }
+        i += 1i32
+    }
+    "null"
+}
+
+priv fn cli_sensor_list<S: CliSensors>(s: S, start: i32) -> str {
+    let end: i32 = s.get_num_settings()
+    if start >= end { return "no custom var" }
+    let reply: str = "$end vars\n"
+    let i: i32 = start
+    while i < end {
+        let name: str = s.get_setting_name(i) ?? "?"
+        let value: str = s.get_setting_value(i) ?? ""
+        let entry: str = "$name=$value\n"
+        let room: u64 = 144u64 - reply.len()
+        if entry.len() >= room && i > start { break }
+        std.text.push(mut reply, cli_cap(entry, room - 1u64))
+        i += 1i32
+        if entry.len() >= room { break }
+    }
+    if i < end {
+        std.text.push(mut reply, "... next:$i")
+    } else if reply.ends_with("\n") {
+        return cli_cap(reply, reply.len() - 1u64)
+    }
+    reply
+}
+
+// Authorization is upstream of this dispatcher (in each role), not in CommonCLI.
+// sender_timestamp == 0 is the local serial command sentinel.
+pub fn CommonCli.handle_command<C: CommonCliCallbacks, B: CliBoard, S: CliSensors, K: RtcClock + CliClock>(cli: CommonCli, mut c: C, mut p: CliNodePrefs, mut b: B, mut sensors: S, mut regions: RegionMap, mut rtc: K, sender_timestamp: u32, command: str) -> str {
+    let n: u64 = 0u64
+    while n < command.len() && command.byte(n) != 0u8 { n += 1u64 }
+    let cmd: str = command[0u64..n].clone()
+    let radio_reply = common_radio_handle_command(mut p.custom.fallback.values, mut c, cmd, sender_timestamp)
+    if radio_reply is .Some(reply) {
+        if p.custom.fallback.values.dirty { cli_commit(mut c, mut p) }
+        return reply.clone()
+    }
+    let board_reply = b.handle_command(cmd, sender_timestamp, mut p)
+    if board_reply is .Some(reply) {
+        if p.is_dirty() { cli_commit(mut c, mut p) }
+        return reply.clone()
+    }
+    if cmd.starts_with("poweroff") || cmd.starts_with("shutdown") {
+        b.power_off()
+        return ""
+    }
+    if cmd.starts_with("reboot") || cmd.starts_with("clkreboot") {
+        if cmd.starts_with("clkreboot") { rtc.set_current_time(1715770351u32) }
+        b.reboot()
+        return ""
+    }
+    if cli_word(cmd, "advert.zerohop") {
+        c.send_self_advertisement(1500i32, false)
+        return "OK - zerohop advert sent"
+    }
+    if cmd.starts_with("advert") {
+        c.send_self_advertisement(1500i32, true)
+        return "OK - Advert sent"
+    }
+    if cmd.starts_with("clock sync") {
+        if sender_timestamp <= rtc.get_current_time() { return "ERR: clock cannot go backwards" }
+        rtc.set_current_time(sender_timestamp.wrapping_add(1u32))
+        common_gps_on_clock_set_manually(mut sensors, p.gps.guard_configured)
+        return "OK - clock set: ${cli_clock_text(rtc.get_current_time())}"
+    }
+    if cmd.starts_with("start ota") {
+        let name = cli_cstr(p.node_name)
+        return b.start_ota_update(name) ?? "Error"
+    }
+    if cmd.starts_with("clock") { return cli_clock_text(rtc.get_current_time()) }
+    if cmd.starts_with("time ") {
+        let epoch: u32 = cli_unsigned(cli_tail(cmd, 5u64))
+        if epoch <= rtc.get_current_time() { return "(ERR: clock cannot go backwards)" }
+        rtc.set_current_time(epoch)
+        common_gps_on_clock_set_manually(mut sensors, p.gps.guard_configured)
+        return "OK - clock set: ${cli_clock_text(rtc.get_current_time())}"
+    }
+    if cmd.starts_with("neighbors") { return c.format_neighbors_reply() }
+    if cmd.starts_with("neighbor.remove ") {
+        let hex: str = cli_tail(cmd, 16u64)
+        let nbytes: u64 = std.num.min(hex.len(), 64u64) / 2u64
+        let pubkey: [u8; 32] = [0u8; 32]
+        if !from_hex(mut pubkey[0u64..nbytes], hex) { return "ERR: bad pubkey" }
+        c.remove_neighbor(pubkey[0u64..nbytes])
+        return "OK"
+    }
+    if cmd.starts_with("tempradio ") {
+        let parts = parse_text_parts(cli_tail(cmd, 10u64), 5u64, ',')
+        if parts.len() >= 5u64 {
+            if cli_modem_params(parts.view_of()) is .Some(params) {
+                let timeout: i32 = cli_atoi(parts[4u64])
+                if timeout > 0i32 {
+                    c.apply_temp_radio_params(params.freq, params.bw, params.sf, params.cr, timeout)
+                    return "OK - temp params for $timeout mins"
+                }
+            }
+        }
+        return "Error, invalid params"
+    }
+    if cmd.starts_with("password ") {
+        let pw: str = cli_cap(cli_tail(cmd, 9u64), 15u64)
+        if pw == cli_cstr(p.guest_password) || (p.ro_password[0u64] != 0u8 && pw == cli_cstr(p.ro_password)) {
+            return "Error, must differ from guest and ro passwords"
+        }
+        str_helper_strncpy(mut p.password, pw)
+        cli_commit(mut c, mut p)
+        return "password now: ${cli_cstr(p.password)}"
+    }
+    if cmd.starts_with("clear stats") {
+        c.clear_stats()
+        return "(OK - stats reset)"
+    }
+    if cmd.starts_with("get ") {
+        return CommonCli.handle_get_cmd(cli, mut c, p, mut b, sender_timestamp, cli_tail(cmd, 4u64))
+    }
+    if cmd.starts_with("set ") {
+        return CommonCli.handle_set_cmd(cli, mut c, mut p, mut b, mut sensors, sender_timestamp, cli_tail(cmd, 4u64))
+    }
+    if sender_timestamp == 0u32 && cmd == "erase" {
+        return if c.format_file_system() { "File system erase: OK" } else { "File system erase: Err" }
+    }
+    if cmd.starts_with("ver") {
+        let ver: str = c.get_firmware_ver()
+        let build: str = c.get_build_date()
+        return "$ver (Build: $build)"
+    }
+    if cmd.starts_with("board") { return b.get_manufacturer_name() }
+    if cmd == "power" {
+        let usb = cli_supply(b.usb_power())
+        let solar = cli_supply(b.solar_charger())
+        let batt = b.get_batt_millivolts()
+        let ext = cli_yes_no(b.is_external_powered())
+        let charger = cli_yes_no(b.is_charger_active())
+        return "batt:$batt mV usb:$usb solar_chg:$solar ext:$ext charger:$charger"
+    }
+    if cmd.starts_with("sensor get ") { return cli_sensor_get(sensors, cli_tail(cmd, 11u64)) }
+    if cmd.starts_with("sensor set ") {
+        let parts = parse_text_parts(cli_tail(cmd, 11u64), 2u64, ' ')
+        let key: str = if parts.len() > 0u64 { parts[0u64].clone() } else { "" }
+        let value: str = if parts.len() > 1u64 { parts[1u64].clone() } else { "null" }
+        return if sensors.set_setting_value(key, value) { "ok" } else { "can't find custom var" }
+    }
+    if cmd.starts_with("sensor list") {
+        let start: i32 = cli_unsigned(cli_tail(cmd, 12u64)).to_i32()
+        return cli_sensor_list(sensors, start)
+    }
+    let guard: bool = p.gps.guard_configured
+    let gps_reply = common_gps_handle_command(mut p.gps, mut sensors, cmd, guard)
+    if gps_reply is .Some(reply) {
+        if p.gps.values.dirty { cli_commit(mut c, mut p) }
+        return reply.clone()
+    }
+    if cmd.starts_with("region") { return CommonCli.handle_region_cmd(mut c, mut p, mut regions, mut rtc, cmd) }
+    if cli.gps_aliases && cmd.starts_with("gps setloc") {
+        let loc = sensors.location()
+        p.gps.node_lat = loc.lat
+        p.gps.node_lon = loc.lon
+        cli_apply_guard(p.gps, mut sensors)
+        cli_commit(mut c, mut p)
+        return "OK"
+    }
+    if cli.gps_aliases && cmd.starts_with("gps advert") {
+        if cmd.len() == 10u64 { return cli_policy_name(p.gps.values.advert_loc_policy) }
+        return cli_set_loc_policy(mut c, mut p, cli_tail(cmd, 11u64))
+    }
+    if cmd.starts_with("powersaving on") {
+        let has_bridge: bool = cli.rs232_bridge || cli.espnow_bridge
+        if cli.nrf52 || (cli.esp32 && !has_bridge) {
+            p.power.powersaving_enabled = 1u8
+            cli_commit(mut c, mut p)
+            return if cli.nrf52 { "on - Immediate effect" } else { "on - After 2 minutes" }
+        }
+        return if has_bridge { "Bridge not supported" } else { "Board not supported" }
+    }
+    if cmd.starts_with("powersaving off") {
+        p.power.powersaving_enabled = 0u8
+        cli_commit(mut c, mut p)
+        return "off"
+    }
+    if cmd.starts_with("powersaving") { return cli_on_off(p.power.powersaving_enabled != 0u8) }
+    if cmd.starts_with("log start") {
+        c.set_logging_on(true)
+        return "   logging on"
+    }
+    if cmd.starts_with("log stop") {
+        c.set_logging_on(false)
+        return "   logging off"
+    }
+    if cmd.starts_with("log erase") {
+        c.erase_log_file()
+        return "   log erased"
+    }
+    if sender_timestamp == 0u32 {
+        if cmd.starts_with("log") {
+            c.dump_log_file()
+            return "   EOF"
+        }
+        if cli_word(cmd, "stats-packets") { return c.format_packet_stats_reply() }
+        if cli_word(cmd, "stats-radio") { return c.format_radio_stats_reply() }
+        if cli_word(cmd, "stats-core") { return c.format_stats_reply() }
+    }
+    "Unknown command"
+}

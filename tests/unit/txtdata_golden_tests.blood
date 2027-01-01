@@ -1,0 +1,17 @@
+namespace meshblood.tests;
+
+test "TxtDataHelpers formatting matches the pinned C++ oracle" {
+    let vectors = meshblood.golden.txtdata_vectors()
+    for i in 0u64..vectors.len() {
+        let f = std.f32.from_bits(vectors[i].bits)
+        assert(meshblood.core.str_helper_ftoa(f) == vectors[i].ftoa)
+        if vectors[i].ftoa3 != "-" {
+            assert(meshblood.core.str_helper_ftoa3(f) == vectors[i].ftoa3)
+        }
+    }
+}
+
+test "ftoa3 has a defined fallback for a C++ out-of-range conversion" {
+    assert(meshblood.core.str_helper_ftoa3(2147483520.0f32) == "0")
+    assert(meshblood.core.str_helper_ftoa3(std.f32.from_bits(2143289344u32)) == "0")
+}

@@ -2,12 +2,9 @@
 // src/helpers/TxtDataHelpers.cpp
 // (pinned at 0ec908371c9e3e6c9244edff323990cfcf794a88).
 //
-// Scope: the TXT_TYPE_* / DATA_TYPE_* constants and the StrHelper text helpers
-// (strncpy, strzcpy, isBlank, fromHex). ftoa and ftoa3 are deliberately NOT translated
-// here: they are a custom STM32 float formatter (an integer-only mantissa/exponent
-// decoder, plus snprintf for the fixed 3-decimal variant), needed only by the
-// CommonCLI slice. This module therefore stays partial; the parity ledger entries for
-// TxtDataHelpers.h and TxtDataHelpers.cpp remain inventoried (HELP-0053, HELP-0052).
+// Scope: TXT_TYPE_* / DATA_TYPE_* and StrHelper (strncpy, strzcpy, isBlank,
+// fromHex, ftoa, ftoa3). Slice 16 adds the two float formatters. They return
+// owned strings instead of a pointer to a reused static buffer.
 //
 // Differences from upstream's `const char*` + `buf_sz` signatures:
 //  * `dest.len()` is upstream's `buf_sz`; `src` is a Blood `str`, so `src.len()` is the
@@ -107,4 +104,62 @@ pub fn str_helper_from_hex(s: str) -> u32 {
         i += 1u64
     }
     value
+}
+
+// STM32 _ftoa: a binary32 significand and 24-bit fractional accumulator.
+// The seven extracted digits are truncated, never rounded; strip trailing
+// zeroes but keep at least one fractional digit. C used a union for the bits.
+pub fn str_helper_ftoa(f: f32) -> str {
+    let bits: u32 = f.to_bits()
+    if (bits & 0x7FFFFFFFu32) == 0u32 { return "0.0" }
+    let exp: i32 = ((bits >> 23u32) & 255u32).to_i32() - 127i32
+    if exp >= 31i32 || exp < -23i32 { return "0" }
+    let mantissa: u32 = (bits & 16777215u32) | 8388608u32
+    let whole: u32 = 0u32
+    let frac: u32 = 0u32
+    if exp >= 23i32 {
+        whole = mantissa << (exp - 23i32).to_u32()
+    } else if exp >= 0i32 {
+        whole = mantissa >> (23i32 - exp).to_u32()
+        // Widen before shifting so the intermediate never overflows.
+        frac = ((mantissa.to_u64() << (exp + 1i32).to_u64()) & 16777215u64).to_u32()
+    } else {
+        frac = mantissa >> (-1i32 - exp).to_u32()
+    }
+    let out: str = if (bits >> 31u32) != 0u32 { "-" } else { "" }
+    std.text.push_u64(mut out, whole.to_u64())
+    out.push_byte('.' & 127u8)
+    let digits: [u8; 7] = ['0'; 7]
+    for i in 0u64..7u64 {
+        frac *= 10u32
+        digits[i] = (frac >> 24u32).to_u8() + '0'
+        frac = frac & 16777215u32
+    }
+    let n: u64 = 7u64
+    while n > 1u64 && digits[n - 1u64] == '0' { n -= 1u64 }
+    for i in 0u64..n { out.push_byte(digits[i] & 127u8) }
+    out
+}
+
+// C casts the biased binary32 product to int, then formats the signed whole
+// and absolute remainder separately (so -0.125 prints as "0.125").
+pub fn str_helper_ftoa3(f: f32) -> str {
+    let scaled: f32 = f * 1000.0f32
+    let rounded: f32 = scaled + (if f >= 0.0f32 { 0.5f32 } else { -0.5f32 })
+    // The C cast is undefined outside signed int32; choose a portable fallback.
+    if !(rounded >= -2147483648.0f32 && rounded < 2147483648.0f32) { return "0" }
+    let v: i64 = rounded.to_i64()
+    let whole: i64 = v / 1000i64
+    let rest: i64 = v - whole * 1000i64
+    let frac: u64 = (if rest < 0i64 { 0i64 - rest } else { rest }).to_u64()
+    let out: str = "$whole"
+    if frac == 0u64 { return out }
+    out.push_byte('.' & 127u8)
+    let hundreds: u64 = frac / 100u64
+    let tens: u64 = (frac / 10u64) % 10u64
+    let units: u64 = frac % 10u64
+    out.push_byte((hundreds.to_u8() + '0') & 127u8)
+    if tens != 0u64 || units != 0u64 { out.push_byte((tens.to_u8() + '0') & 127u8) }
+    if units != 0u64 { out.push_byte((units.to_u8() + '0') & 127u8) }
+    out
 }

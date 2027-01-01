@@ -2845,3 +2845,456 @@ and type 2.
   this slice declares the narrow `StatsBoard` / `RadioDriverStats` traits and wires
   `OutboundTotal` for `StaticPoolPacketManager`. M5 should implement the traits on the real
   board/driver (or fold `StatsBoard` into `MainBoard`).
+
+### Slice 16 — command interface: CommonCLI, its NodePrefs, CommonRadioPrefs.cpp / CommonGpsPrefs.cpp, ftoa
+
+Closes the M3 "supported application-facing command/event interfaces" line for the shared CLI
+helpers. Upstream files: `helpers/CommonCLI.{h,cpp}` (another `NodePrefs` + `BridgePrefs`,
+`GPSPrefs`, `PowerPrefs`, `RepeatPrefs`, `RoomPrefs`, `CommonCLICallbacks`, `CommonCLI` with
+`loadPrefs`/`savePrefs`/`handleCommand`/`handleSetCmd`/`handleGetCmd`/`handleRegionCmd`/
+`buildAdvertData`), `helpers/CommonRadioPrefs.cpp`, `helpers/CommonGpsPrefs.cpp`, and
+`TxtDataHelpers::ftoa`/`ftoa3` (the custom STM32 float formatter — complete `txt_data_helpers`).
+
+Blood shape (no inheritance, no pointers, no raw char*):
+- `CommonCLICallbacks` becomes a trait carrying the upstream virtuals (status text returned as `str`,
+  self identity passed/returned by value, `applyTempRadioParams(freq, bw, sf, cr, timeout_mins)`,
+  region/bridge/rx-boost hooks with upstream defaults expressed on the implementing side).
+- `CommonCLI<C: CommonCLICallbacks, ...>` owns its collaborators or takes them per call following
+  the repo's aliasing rules: RTC time is the role's `rtc_now`-style value passed as an argument (or
+  an `RtcClock` parameter), `RegionMap`/`ClientACL`/prefs by explicit `mut` parameters where
+  upstream dereferences `_region_map`/`_acl`/`_prefs`, board/sensor readings via narrow traits where
+  upstream calls `MainBoard`/`SensorManager` directly (declare the minimum trait, e.g.
+  `CliBoard { get_battery_mv -> u16 }`, `CliSensors { ... }`, with the concrete MainBoard/SensorManager
+  bindings in M5). Everything else is a faithful translation: the exact command words, replies,
+  set/get key names, error strings ("Err..."), `ver`/`board`/`role`/`prefs` output, region commands,
+  ACL commands, `buildAdvertData` (uses AdvertDataBuilder + the prefs), `ftoa` 6-decimal STM32 output
+  reproduced bit-for-bit (port the `_ftoa` integer algorithm over the f32 bit pattern rather than
+  using Rust-style formatting; `ftoa3` is the simple rounded `%d.%03d` trim).
+- `TxtDataHelpers.ftoa/ftoa3`: extend `src/core/txt_data_helpers.blood` with `str_helper_ftoa(f: f32) -> str`
+  and `str_helper_ftoa3(f: f32) -> str` matching upstream outputs for 0.0, negatives, small
+  (<0.0000001 → "0"), large (>2147483520 → "0"), typical voltages.
+- Tests: port the set/get/region/ACL/command behaviours with known-answer replies; ftoa/ftoa3 KATs
+  generate first with a small C++ oracle (tools/oracle/txtdata_oracle.cpp linking the unmodified
+  upstream TxtDataHelpers.cpp with an Arduino/itoa shim) and replay them in Blood (golden vectors
+  under tests/golden/). Tests for CommonCLI itself: handleCommand covering every command word the
+  file handles that does not need hardware (ver, board, role, prefs, set/get key cases, region
+  cases, ACL cases, advert data length/type), prefs load/save round trip, buildAdvertData.
+
+#### Slice 16 contract (folded from the worker draft, 2027-01-01)
+
+# Slice 16: CommonCLI, CLI prefs, radio/GPS commands, and float formatting
+
+Upstream pin: `0ec908371c9e3e6c9244edff323990cfcf794a88`. This draft covers
+`src/helpers/CommonCLI.{h,cpp}`, `CommonRadioPrefs.cpp`, `CommonGpsPrefs.cpp`,
+and the remaining `TxtDataHelpers.cpp` methods. **Blood is ported-unverified:**
+no Blood compile, tests, or hardware runs were performed by the author. The
+separate C++ formatter oracle was built and run successfully.
+
+## Shape and wire behavior
+
+- This is the other upstream `NodePrefs`, **not** the companion `NodePrefs`
+  from slice 14. `CliNodePrefs` and its CLI-prefixed subobjects avoid name
+  collisions. `CliRadioPrefs` wraps slice 14's `RadioPrefs` (identical accessors
+  and structure), and `CliGpsPrefs` reuses `GpsPrefs` for its data and most
+  accessors, but always provides the configured coordinates as a reference.
+- A lightweight `CommonCli` carries build choices; command calls borrow
+  board, sensors, callbacks, regions, prefs and RTC as siblings. The callback
+  `save_prefs` receives live prefs so it can call `CommonCli.save_prefs` using
+  its own `FileStore`. On command saves only, local advert intervals under
+  60 minutes are zeroed before the callback and the node dirty flags clear
+  afterward. Dirty is the upstream union of base, radio, GPS, custom, not
+  bridge/repeat/room/power. The board command hook may mutate prefs; radio
+  commands have first refusal, board second, the dispatch chain third.
+- Callers authenticate before dispatch. At this pin `CommonCLI` never uses its
+  `_acl`; no `ClientACL` argument is needed. There is no generic `acl`,
+  `setperm` or `prefs` command in these files. `setperm` is in the role
+  implementations; role ACL and client authorization are outside this slice.
+  The shared CLI still owns its upstream password settings, conflict checks,
+  and serial-only gates (`get prv.key`, `set freq`, filesystem erase, bare log
+  dump, and stats replies). The shared `set prv.key` remains role-gated, not
+  serial-only. Key import/export calls the existing identity and hex helpers.
+- Build choices are runtime values in the port: `gps_aliases` models
+  `ENV_INCLUDE_GPS == 1` (`gps setloc`/`gps advert` only), `rs232_bridge` and
+  `espnow_bridge` model `WITH_RS232_BRIDGE` and `WITH_ESPNOW_BRIDGE`; `nrf52`,
+  `esp32`, `nrf52_power_management`, and `lr2021` gate their original branches.
+  `CliGpsPrefs.guard_configured` models `GPS_GUARD` for serialization, guard
+  dispatch, reference apply and manual clock notifications. Runtime provider
+  and guard presence is distinct from the build switch. `get extra.sf` is
+  unconditional upstream; `set extra.sf` is LR2021-only and uses commas at this pin.
+- `load_prefs` prefers `/prefs.json` by existence. The 295-byte `/com_prefs`
+  loader overlays available bytes at the pinned little-endian offsets, skips
+  the original padding, then applies upstream's sanitizers. Successful
+  legacy conversion is saved as `/prefs.json`, and the old file is kept.
+  The scalar/array helper models even partial field reads; fields not read
+  from the old stream retain their input value before clamps. Serial loading
+  does not run legacy sanitizers. File save does not clear dirty state or
+  adjust advert intervals.
+- Config root keys in order: `name`, `pass`, `guest`, `ro_pass`, `owner`,
+  `adv_int`, `f_adv_int`, `lat`, `lon`, `radio`, `bridge`, `gps`, `repeat`,
+  `room`, `power`, `custom`. `gps` is `en`, `int`, `period`, `adv_loc`,
+  `ffix`, plus `fence`, `guard` if enabled at build. `bridge` is `en`,
+  `delay`, `src`, `baud`, `ch`, `secret`; `repeat` is `disable`, `f_max`,
+  `f_max_uns`, `f_max_adv`, `loop`; `room` is `rd_only`; `power` is
+  `adc_mult`, `pwr_sav_en`. `radio` reuses slice 14's full field order.
+  `guard`, `discovery_mod_timestamp` and `extra_sf` are not serialized by
+  upstream `structure()`. The radio lives at `p.custom.fallback.values`: the
+  `radio` object and `custom`'s FEM-key fallback address one value, including
+  on load. The configured coordinates live at `p.gps.node_lat/node_lon`, but
+  remain root JSON keys. The custom config and all serial encoding use
+  `ConfigSerializer`, `ConfigContext.def_sub`, and `DynamicConfigSerializer`.
+- Region editing reuses `RegionMap` storage and export. `def` parses
+  space-separated segments with `name|jump` / `name,jump`, puts a segment
+  before resolving its jump, and keeps partial edits on error. `get/home`
+  and default/flood commands use prefix lookup; removal uses exact names.
+  Default changes clear deny flags before notifying and saving, including
+  auto-create, and ignore the persistence result. Explicit `region save`
+  timestamps prefs, saves those, then returns the region save result.
+- `CommonCli.build_advert_data` uses `AdvertDataBuilder`: name only for
+  `NONE`, sensor coordinates for `SHARE`, configured coordinates otherwise.
+  Reply-specific formatting uses `str_helper_ftoa` for lat/lon and selected
+  radio values, `str_helper_ftoa3` for bandwidth, and ties-to-even fixed
+  formatting separately for the upstream `printf` ADC and GPS values.
+- Radio/GPS helpers are reusable with the slice-14 traits. Radio FEM `get/set`
+  is separate from the radio CLI, and uses the existing `KeyValueStore`
+  buffer length/terminator contract. `ConfigSerializerHooks` is the extra
+  bound for FEM setting because `setByKey` marks dirty explicitly. `tx` and
+  `radio.rxgain` call callbacks instead of the global `radio_driver`; a
+  refused RX-boost operation still stores the requested value and saves.
+  GPS uses provider operations followed by prefs setters; guard reference,
+  fence and enabled apply in order before first-fix timeout, period and GPS
+  enable. `gps once` does not change the stored prefs; manual RTC changes
+  invalidate the guard anchor except for `clkreboot`, as in the pin.
+
+## Boundary differences
+
+- Replies are owned UTF-8 `str`, with empty text where the C++ function does
+  not write a reply (region load, returning board power actions). Input is
+  not mutated. The top-level C string stops at embedded NUL; lengths and
+  C buffer capacities are checked, and truncation backs up to a UTF-8 scalar
+  boundary. Fixed prefs buffers are zero-initialized, including bytes the
+  C++ constructor leaves unspecified. `cli_cstr` exposes only the valid UTF-8
+  prefix of imported prefs bytes. Non-ASCII serialization inherits the
+  existing ConfigSerializer's token-decoding limits. Where upstream used
+  unbounded `sprintf`/`strcpy`, the port has no 160-byte output buffer to
+  overrun; explicit caps/pagination are preserved.
+- `FileStore` is whole-file I/O; a `MemoryStream` feeds ConfigSerializer.
+  The adapter reads up to 8193 bytes and refuses `/prefs.json` over 8192,
+  including if no longer input is representable by that adapter. There is
+  no platform-specific remove/open/close, and the adapter cannot distinguish
+  an open failure from an empty file. An empty legacy file therefore skips
+  sanitization before the attempted migration save. `/prefs.json` presence
+  never falls back to the legacy file, even when the first read fails.
+- C decimal prefix parsing (including whitespace/sign/exponent where the
+  original function did so), prefix-based command matching, target-width
+  `strtoul`, narrowing (`atoi` low bits), and `_atoi` rollover are explicit.
+  Hexadecimal C floats are not supported: a `0x...` input is read only through
+  its decimal prefix. C `atoi` overflow is undefined; the port uses modulo
+  32-bit accumulation. The `ftoa3` int32 cast out of range and the invalid
+  duty-cycle result are undefined in C++; Blood chooses `"0"` and `"0.0%"`
+  respectively. Region replies inherit bounds and the name behavior of
+  slice 15's `RegionMap` instead of reproducing out-of-bounds C reads.
+- RTC reads reuse `RtcClock`; `CliClock` adds writes. UTC output is Gregorian
+  for the full unsigned epoch domain; some RTClib implementations only
+  promise dates in 2000–2099. Status/location and guard diagnostics are
+  platform bindings rather than direct board/driver calls. GPS status is a
+  snapshot, not a sequence of potentially inconsistent hardware reads.
+  M5 must bind the traits to actual MainBoard, SensorManager/LocationProvider,
+  GpsGuard, radio driver, role and RTC services. Identity returned by
+  `get_self_id` is an owned snapshot, and `save_identity` borrows a new identity.
+
+## Formatter evidence
+
+The request described a fixed six-decimal formatter, but the pinned C++
+`_ftoa` instead extracts at most **seven** fractional digits from its 24-bit
+accumulator, truncates (never rounds), and strips trailing zeroes down to
+one digit. It returns `"0.0"` for either signed zero and `"0"` for exponent
+underflow/overflow (including Inf/NaN). Examples observed from the oracle:
+`0.1f → "0.0999999"`, `3.3f → "3.2999999"`, `4.2f → "4.1999998"`,
+`12345.678f → "12345.6777343"`, `2147483520.0f → "2147483520.0"`.
+The Blood code uses `f32.to_bits()` / `std.f32.from_bits`, not generic
+float-to-text or a C union. `ftoa3` performs a binary32 multiply and signed
+half bias, truncates to an integer, formats its signed whole and absolute
+remainder, and trims. In particular `-0.125f → "0.125"` for `ftoa3` upstream.
+
+Exact oracle commands from the repository root:
+
+```sh
+g++ -std=c++17 -O1 -ffp-contract=off -I tools/oracle -I /home/ben/meshblood-work/meshcore-upstream/test/mocks -I /home/ben/meshblood-work/meshcore-upstream/src tools/oracle/txtdata_oracle.cpp -o /home/ben/.hermes/cache/scratch/meshblood-txtdata-oracle
+/home/ben/.hermes/cache/scratch/meshblood-txtdata-oracle
+```
+
+The test-only translation unit supplies base-10 `ltoa` and uses the upstream
+Arduino and Stream mocks; it includes the unmodified
+`TxtDataHelpers.cpp`. Both commands exited 0. The oracle emitted 20 bit-keyed
+`ftoa` cases, 16 with defined `ftoa3` answers. `-` means no `ftoa3` oracle call
+was made because the C++ cast would be undefined. `tests/golden/txtdata_vectors.blood`
+contains the observed output; `tests/unit/txtdata_golden_tests.blood` compares
+it and independently checks the portable out-of-range fallback.
+
+`tests/unit/common_cli_tests.blood` exercises dispatch and guards, saves and
+callbacks, general set/get and platform gates, radio and GPS, region state,
+advert encode/parse, modern serial round-trip including the FEM fallback,
+and old-file migration/precedence. These are authored tests, not evidence of
+Blood execution. The pinned upstream `test/` had no reference to `CommonCLI`.
+
+## Public signatures (`meshblood.core`)
+
+The callbacks with upstream default bodies have same-purpose `default_*`
+helpers below; implementers supply every method. The power, bridge, radio
+and preference callbacks pass the data that C++ kept behind pointers, and
+all reply handlers return owned strings. `CliBoard` combines each optional
+hardware detector and reading into `Option<bool>`, and each reason number
+and formatter into a single string query. `CliSensors` groups the
+LocationProvider and guard operations used by `CommonGpsPrefs.cpp`.
+
+```blood
+pub trait CommonCliCallbacks {
+    fn save_prefs(mut c: Self, mut prefs: CliNodePrefs);
+    fn get_firmware_ver(mut c: Self) -> str;
+    fn get_build_date(mut c: Self) -> str;
+    fn get_role(mut c: Self) -> str;
+    fn format_file_system(mut c: Self) -> bool;
+    fn send_self_advertisement(mut c: Self, delay_millis: i32, flood: bool);
+    fn update_advert_timer(mut c: Self, interval: u8);
+    fn update_flood_advert_timer(mut c: Self, interval: u8);
+    fn set_logging_on(mut c: Self, enable: bool);
+    fn erase_log_file(mut c: Self);
+    fn dump_log_file(mut c: Self);
+    fn set_tx_power(mut c: Self, power_dbm: i8);
+    fn format_neighbors_reply(mut c: Self) -> str;
+    fn remove_neighbor(mut c: Self, pubkey: [u8]);
+    fn format_stats_reply(mut c: Self) -> str;
+    fn format_radio_stats_reply(mut c: Self) -> str;
+    fn format_packet_stats_reply(mut c: Self) -> str;
+    fn get_self_id(mut c: Self) -> LocalIdentity;
+    fn save_identity(mut c: Self, new_id: LocalIdentity);
+    fn clear_stats(mut c: Self);
+    fn apply_temp_radio_params(mut c: Self, freq: f32, bw: f32, sf: u8, cr: u8, timeout_mins: i32);
+    fn start_regions_load(mut c: Self);
+    fn save_regions(mut c: Self, regions: RegionMap) -> bool;
+    fn on_default_region_changed(mut c: Self, entry: Option<RegionEntry>);
+    fn set_bridge_state(mut c: Self, enable: bool);
+    fn restart_bridge(mut c: Self, bridge: CliBridgePrefs);
+    fn set_rx_boosted_gain(mut c: Self, enable: bool) -> bool;
+    fn config_side_detectors(mut c: Self, side_det_sfs: [u8], num: u8, bw: f32) -> bool;
+}
+
+pub trait CliBoard {
+    fn handle_command(mut b: Self, command: str, sender_timestamp: u32, mut prefs: CliNodePrefs) -> Option<str>;
+    fn power_off(mut b: Self);
+    fn reboot(mut b: Self);
+    fn start_ota_update(mut b: Self, name: str) -> Option<str>;
+    fn get_manufacturer_name(b: Self) -> str;
+    fn get_batt_millivolts(mut b: Self) -> u16;
+    fn usb_power(b: Self) -> Option<bool>;
+    fn solar_charger(b: Self) -> Option<bool>;
+    fn is_external_powered(mut b: Self) -> bool;
+    fn is_charger_active(mut b: Self) -> bool;
+    fn get_bootloader_version(mut b: Self) -> Option<str>;
+    fn set_adc_multiplier(mut b: Self, multiplier: f32) -> bool;
+    fn get_adc_multiplier(b: Self) -> f32;
+    fn get_reset_reason_string(mut b: Self) -> str;
+    fn get_shutdown_reason_string(mut b: Self) -> str;
+    fn get_boot_voltage(mut b: Self) -> u16;
+}
+
+pub trait CliClock {
+    fn set_current_time(mut k: Self, epoch: u32);
+}
+
+pub trait CliSensors {
+    fn location(s: Self) -> GuardReference;
+    fn get_num_settings(s: Self) -> i32;
+    fn get_setting_name(s: Self, idx: i32) -> Option<str>;
+    fn get_setting_value(s: Self, idx: i32) -> Option<str>;
+    fn set_setting_value(mut s: Self, key: str, value: str) -> bool;
+    fn has_gps(s: Self) -> bool;
+    fn gps_status(mut s: Self) -> CliGpsStatus;
+    fn gps_set_on(mut s: Self, enabled: bool);
+    fn gps_set_period(mut s: Self, seconds: u32);
+    fn gps_get_first_fix_timeout(s: Self) -> u32;
+    fn gps_set_first_fix_timeout(mut s: Self, seconds: u32);
+    fn gps_sync_time(mut s: Self);
+    fn gps_start_once(mut s: Self) -> bool;
+    fn gps_fix_stats(s: Self) -> CliGpsFixStats;
+    fn gps_diagnostics(mut s: Self) -> str;
+    fn has_guard(s: Self) -> bool;
+    fn gps_guard_set_reference(mut s: Self, reference: GuardReference);
+    fn gps_guard_set_fence(mut s: Self, metres: u32);
+    fn gps_guard_set_enabled(mut s: Self, enabled: bool);
+    fn gps_guard_clock_set_manually(mut s: Self);
+    fn gps_guard_status(mut s: Self) -> str;
+    fn gps_guard_has_time_alert(s: Self) -> bool;
+    fn gps_clock_offset(mut s: Self) -> Option<i32>;
+    fn gps_timestamp(mut s: Self) -> u32;
+    fn gps_guard_accept_alerted_time(mut s: Self, offset: i32, timestamp: u32) -> bool;
+    fn gps_apply_time_now(mut s: Self) -> bool;
+    fn gps_guard_fence(s: Self) -> u32;
+    fn gps_guard_reference(s: Self) -> GuardReference;
+}
+```
+
+```blood
+pub fn CommonCli.new() -> CommonCli
+pub fn default_remove_neighbor(pubkey: [u8])
+pub fn default_start_regions_load()
+pub fn default_save_regions(regions: RegionMap) -> bool
+pub fn default_on_default_region_changed(entry: Option<RegionEntry>)
+pub fn default_set_bridge_state(enable: bool)
+pub fn default_restart_bridge(bridge: CliBridgePrefs)
+pub fn default_set_rx_boosted_gain(enable: bool) -> bool
+pub fn default_config_side_detectors(side_det_sfs: [u8], num: u8, bw: f32) -> bool
+pub fn CliRadioPrefs.new() -> CliRadioPrefs
+pub fn CliGpsPrefs.new(guard_configured: bool = false) -> CliGpsPrefs
+pub fn CliNodePrefs.new(guard_configured: bool = false) -> CliNodePrefs
+pub fn CliBridgePrefs.new() -> CliBridgePrefs
+pub fn CliPowerPrefs.new() -> CliPowerPrefs
+pub fn CliRepeatPrefs.new() -> CliRepeatPrefs
+pub fn CliRoomPrefs.new() -> CliRoomPrefs
+pub fn CommonCli.load_prefs<F: FileStore>(cli: CommonCli, mut p: CliNodePrefs, mut fs: F)
+pub fn CommonCli.save_prefs<F: FileStore>(mut p: CliNodePrefs, mut fs: F) -> bool
+pub fn CommonCli.load_prefs_int(cli: CommonCli, mut p: CliNodePrefs, data: [u8])
+pub fn CommonCli.build_advert_data<S: CliSensors>(p: CliNodePrefs, sensors: S, node_type: u8, mut app_data: [u8]) -> u8
+pub fn common_radio_set_by_key<P: CommonRadioPrefs + ConfigSerializerHooks>(mut p: P, key: str, value: str) -> bool
+pub fn common_radio_get_by_key<P: CommonRadioPrefs>(p: P, key: str, mut value: [u8]) -> bool
+pub fn common_radio_handle_command<P: CommonRadioPrefs, C: CommonCliCallbacks>(mut p: P, mut c: C, command: str, sender_timestamp: u32) -> Option<str>
+pub fn common_gps_set_enabled<P: CommonGpsPrefs, S: CliSensors>(mut p: P, mut sensors: S, enabled: bool) -> bool
+pub fn common_gps_set_period<P: CommonGpsPrefs, S: CliSensors>(mut p: P, mut sensors: S, seconds: u32) -> bool
+pub fn common_gps_apply_guard_reference<P: CommonGpsPrefs, S: CliSensors>(p: P, mut sensors: S, guard_configured: bool)
+pub fn common_gps_on_clock_set_manually<S: CliSensors>(mut sensors: S, guard_configured: bool)
+pub fn common_gps_apply<P: CommonGpsPrefs, S: CliSensors>(p: P, mut sensors: S, guard_configured: bool) -> bool
+pub fn common_gps_handle_command<P: CommonGpsPrefs, S: CliSensors>(mut p: P, mut sensors: S, command: str, guard_configured: bool) -> Option<str>
+pub fn CommonCli.handle_set_cmd<C: CommonCliCallbacks, B: CliBoard, S: CliSensors>(cli: CommonCli, mut c: C, mut p: CliNodePrefs, mut b: B, mut sensors: S, sender_timestamp: u32, config: str) -> str
+pub fn CommonCli.handle_get_cmd<C: CommonCliCallbacks, B: CliBoard>(cli: CommonCli, mut c: C, p: CliNodePrefs, mut b: B, sender_timestamp: u32, config: str) -> str
+pub fn CommonCli.handle_region_cmd<C: CommonCliCallbacks, K: RtcClock>(mut c: C, mut p: CliNodePrefs, mut regions: RegionMap, mut rtc: K, command: str) -> str
+pub fn CommonCli.handle_command<C: CommonCliCallbacks, B: CliBoard, S: CliSensors, K: RtcClock + CliClock>(cli: CommonCli, mut c: C, mut p: CliNodePrefs, mut b: B, mut sensors: S, mut regions: RegionMap, mut rtc: K, sender_timestamp: u32, command: str) -> str
+pub fn str_helper_ftoa(f: f32) -> str
+pub fn str_helper_ftoa3(f: f32) -> str
+```
+
+`CliNodePrefs`, `CliRadioPrefs`, `CliGpsPrefs`, `CliBridgePrefs`,
+`CliRepeatPrefs`, `CliRoomPrefs` and `CliPowerPrefs` implement the existing
+`ConfigSerializerHooks` methods `structure(mut h: Self, mut c: ConfigContext)`,
+`is_dirty(h: Self) -> bool`, `clear_dirty(mut h: Self)` and
+`mark_dirty(mut h: Self)`. `CliRadioPrefs` implements the existing
+`KeyValueStore` (`set_by_key(mut h: Self, key: str, value: str) -> bool`,
+`get_by_key(mut h: Self, key: str, mut value: [u8]) -> bool`); its `.values`
+implements `CommonRadioPrefs` in slice 14. `CliGpsPrefs` implements the
+existing `CommonGpsPrefs` trait from that slice. Already-defined
+`ADVERT_LOC_NONE`/`ADVERT_LOC_SHARE` are reused; the new public constants
+are `ADVERT_LOC_PREFS: u8 = 2` and `LOOP_DETECT_OFF`, `LOOP_DETECT_MINIMAL`,
+`LOOP_DETECT_MODERATE`, `LOOP_DETECT_STRICT` (`u8`: 0, 1, 2, 3).
+
+Public struct fields:
+
+```blood
+@derive(Copy)
+pub struct CommonCli {
+    pub gps_aliases: bool,
+    pub rs232_bridge: bool,
+    pub espnow_bridge: bool,
+    pub bridge_max_baud: u32,
+    pub nrf52: bool,
+    pub esp32: bool,
+    pub nrf52_power_management: bool,
+    pub lr2021: bool,
+}
+
+pub struct CliNodePrefs {
+    pub node_name: [u8; 32],
+    pub password: [u8; 16],
+    pub guest_password: [u8; 16],
+    pub ro_password: [u8; 16],
+    pub owner_info: [u8; 120],
+    pub advert_interval: u8,
+    pub flood_advert_interval: u8,
+    // Both the radio serializer and the FEM key fallback use this same radio.
+    pub custom: DynamicConfigSerializer<CliRadioPrefs>,
+    pub bridge: CliBridgePrefs,
+    pub gps: CliGpsPrefs,
+    pub repeat: CliRepeatPrefs,
+    pub room: CliRoomPrefs,
+    pub power: CliPowerPrefs,
+    pub discovery_mod_timestamp: u32,
+    pub guard: u32,
+    pub extra_sf: [u8; 4],
+    pub dirty: bool,
+}
+
+@derive(Copy)
+pub struct CliRadioPrefs {
+    pub values: RadioPrefs,
+}
+
+@derive(Copy)
+pub struct CliGpsPrefs {
+    pub values: GpsPrefs,
+    pub node_lat: f64,
+    pub node_lon: f64,
+    pub guard_configured: bool,
+}
+
+@derive(Copy)
+pub struct CliBridgePrefs {
+    pub bridge_enabled: u8,
+    pub bridge_delay: u16,
+    pub bridge_pkt_src: u8,
+    pub bridge_baud: u32,
+    pub bridge_channel: u8,
+    pub bridge_secret: [u8; 16],
+    pub dirty: bool,
+}
+
+@derive(Copy)
+pub struct CliRepeatPrefs {
+    pub disable_fwd: u8,
+    pub flood_max: u8,
+    pub flood_max_unscoped: u8,
+    pub flood_max_advert: u8,
+    pub loop_detect: u8,
+    pub dirty: bool,
+}
+
+@derive(Copy)
+pub struct CliRoomPrefs {
+    pub allow_read_only: u8,
+    pub dirty: bool,
+}
+
+@derive(Copy)
+pub struct CliPowerPrefs {
+    pub adc_multiplier: f32,
+    pub powersaving_enabled: u8,
+    pub dirty: bool,
+}
+
+@derive(Copy)
+pub struct CliGpsStatus {
+    pub on: bool,
+    pub active: bool,
+    pub hardware_enabled: Option<bool>,
+    pub period: u32,
+    pub has_valid_fix: bool,
+    pub current_fix_valid: bool,
+    pub lat_e6: i32,
+    pub lon_e6: i32,
+    pub satellites: i32,
+    pub last_fix_age: u32,
+    pub acquisition_age: u32,
+}
+
+@derive(Copy)
+pub struct CliGpsFixStats {
+    pub last_ttff_ms: u32,
+    pub max_ttff_ms: u32,
+    pub consecutive_fixes: u32,
+    pub consecutive_misses: u32,
+}
+```
+
+Test fixture API (`meshblood.golden`):
+
+```blood
+pub struct TxtDataVector { pub bits: u32, pub ftoa: str, pub ftoa3: str }
+pub fn txtdata_vectors() -> Vec<TxtDataVector>
+```

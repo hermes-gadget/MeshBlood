@@ -4192,3 +4192,835 @@ UART. Set the radio's RX-boost callback capability (`rx_boosted_gain_supported`)
 - room_mesh.blood: compile fix `(TXT_TYPE_SIGNED_PLAIN << 2) | byte` is already u8 (dropped `.to_u8()`); test expectations corrected against upstream: telemetry layout is voltage, sensors, temperature (sensor at bytes 8..11); `setperm zz 3` -> `Err - invalid params` (upstream fromHex yields zero bytes, 1-byte key cannot hold admin); blank-password ACL login skips the putClient block, so `last_timestamp` is NOT updated (upstream MyMesh.cpp 336-378).
 - kiss_modem_tests.blood: `200i8` is out of i8 range; upstream passes int8_t rssi (-56 == byte 0xC8).
 - Ledger: role MyMesh entries for companion/repeater/room stay `inventoried` (destination, tests and evidence filled) because optional build-flag/board regions are deferred (listed in each entry's notes); only files translated in full take `host verified`.
+
+#### Slice 22 contract (folded from the worker draft, 2027-01-01)
+
+# Slice 22 contract — simple_sensor application role
+
+Status: authored for controller integration; uncompiled and unverified. Pinned MeshCore:
+`0ec908371c9e3e6c9244edff323990cfcf794a88`. Scope is
+`examples/simple_sensor/SensorMesh.h` (184 lines), `SensorMesh.cpp` (1217 lines),
+`TimeSeriesData.h` (29 lines) and `TimeSeriesData.cpp` (45 lines). Arduino
+`examples/simple_sensor/main.cpp` (identity boot, serial console, `sensors.begin`,
+display, `ENABLE_ADVERT_ON_BOOT`, RTC tick) is the M5 platform binding and out of scope.
+
+Files:
+
+- `src/roles/sensor_mesh.blood` — `meshblood.core` production translation (TimeSeriesData
+  lives in the same file).
+- `tests/unit/sensor_mesh_tests.blood` — 18 host tests with local board / sensors / radio
+  driver / RTC / filesystem doubles and the shared `MockClock`/`MockRng`/`MockManager`/
+  `SimpleMeshTables`.
+- This contract.
+
+The sensor has no packet log and its `clearStats()` body is empty: the role has no
+logging hooks, no `clear stats` op and no duplicate counters. `GET_STATUS` is not handled
+by `SensorMesh::handleRequest` at all (unlike the repeater and room servers).
+
+The role uses SHA-256 for alert ACK hashes and `Mesh.create_*` for signed adverts,
+encrypted datagrams/requests and transport scope codes. The M5 crypto deployment gate in
+`docs/crypto-assurance.md` applies. Nothing here was built, executed, or run on hardware;
+do not treat the host paths as security evidence.
+
+## What upstream is
+
+`MyMesh : public SensorMesh : public mesh::Mesh, public CommonCLICallbacks` (the sample
+subclass in `main.cpp` is `SensorMesh` plus two `Trigger` members, `battery_data`,
+`onSensorDataRead`, `querySeriesData` and `handleCustomCommand`). SensorMesh itself is:
+
+- the Mesh hook overrides (`allowPacketForward`, `calcRxDelay`, the two retransmit delays,
+  `getAirtimeBudgetFactor`/`getInterferenceThreshold`/`getCADEnabled`/`getAGCResetInterval`,
+  `onRecvPacket` region selection, `onAnonDataRecv` login, `searchPeersByHash`/
+  `getPeerSharedSecret`, `onPeerDataRecv` REQ/TXT, `onPeerPathRecv`, `onControlDataRecv`
+  DISCOVER_REQ, `onAckRecv` alert ACK matching);
+- the CommonCLI callback bodies (prefs save, adverts, stats, identity, regions, temp
+  radio, neighbours "not supported", empty logging/clear-stats bodies);
+- the ACL (`setperm`, `get acl`, login), the region-load state machine, the `io` GPIO
+  command and the custom-command hook;
+- telemetry: a CayenneLPP buffer with self voltage/temperature plus sensor entries,
+  `telemHasChanged` (min-delta comparison with an LPP_GPS distance special case) and
+  subscriber delta pushes;
+- the alert queue (`Trigger`, `alertIf`, `sendAlert`, ACK-driven advance through ACL
+  contacts) and the `loop()` (advert timers, temp radio, 60 s sensor poll, alert queue,
+  lazy full ACL save).
+- `TimeSeriesData` ring buffers and `MinMaxAvg` for `GET_AVG_MIN_MAX`.
+
+It does **not** use `BaseChatMesh`: peer lookups come from the ACL through
+`searchPeersByHash`/`getPeerSharedSecret`, and an admin plain-text TXT is dropped
+because `handleIncomingMsg` (the virtual the sample subclass does not override) returns
+false.
+
+## Blood shape
+
+`SensorMesh<F, B, S, K, G, C, M, A, D>` owns its services and state and implements
+`MeshHooks` + `HostServices`, following the slice-19/20 split:
+
+| Param | Seam | Source |
+| --- | --- | --- |
+| `F` | `FileStore` + `SensorFileOps` | prefs/ACL/regions/identity files; `format_filesystem` (`FileStore` has no format) |
+| `B` | `SensorBoard` + `CliBoard` + `StatsBoard` | MainBoard: battery, MCU temperature, GPIO (`get_gpio`/`set_gpio` for `io`), ADC multiplier, CLI board hooks |
+| `S` | `SensorSensors` + `CliSensors` | SensorManager: `query_sensors(perm_mask, dest)` appends LPP entries, `gps_lat`/`gps_lon`/`gps_alt` expose `node_lat`/`node_lon`/`node_altitude` for `get_gps` |
+| `K` | `RtcClock` + `CliClock` | RTClib wall clock (read + set for the CLI) |
+| `G` | `Rng` | platform RNG |
+| `C` | `MillisecondClock` | uptime millis |
+| `M` | `PacketManager` + `OutboundTotal` | static pool; `get_outbound_total` for the stats JSON |
+| `A` | `AirtimeEstimator` | radio airtime for the retransmit delays |
+| `D` | `SensorRadioDriver` + `RadioDriverStats` | params/tx power + RSSI/SNR/packet counters |
+
+`SensorRadioSnapshot` is a `Radio` value carrying the cached noise floor so
+`StatsFormatHelper.format_radio_stats` can be called without the radio sibling;
+`SensorClock` is an `RtcClock` value snapshot used for `Mesh.create_advert` (the role may
+not pass itself and its own `rtc` field to one call). The LPPDataHelpers port from slice
+19 (`lpp_data_size`, `lpp_multiplier`, `lpp_is_signed`, `lpp_get_float`, `lpp_put_float`)
+is reused for the CayenneLPP records.
+
+Storage layout is unchanged: identity `"${identity_dir}/_main.id"` (96-byte
+prv||pub through `LocalIdentity.write_to_stream`), `/prefs.json` + legacy `/com_prefs`
+through `CommonCli.load_prefs`/`save_prefs`, `/s_contacts` via `ClientACL`,
+`/regions2` via `RegionMap`. Defaults reproduce the upstream constructor: 915/250/10/5/20
+dBm, `airtime_factor` 1.0, `rx_delay_base` 0.0, `tx_delay_factor` 0.5,
+`direct_tx_delay_factor` 0.2, `advert_interval` 1 (2 min), `flood_advert_interval` 0
+(disabled), `disable_fwd` **1**, `flood_max` 64, `interference_threshold` 0,
+`cad_enabled` 0, `gps_enabled` 0, `gps_interval` 0, `advert_loc_policy` prefs, FEM rx 1 /
+tx 0, name `"sensor"`, admin password `"password"`. `SENSOR_READ_INTERVAL_SECS` is 60 and
+`MAX_SEARCH_RESULTS` is 24 (fixed array lengths).
+
+## Public API (exact)
+
+`SensorMesh.new(move self_id, move rng, move clock, move mgr, move airtime, move rtc,
+move board, move sensors, move radio_driver, move fs)`;
+`SensorMesh.new_with_options(..., identity_dir: str, default_flood_scope_name: str)`
+(models the IdentityStore dir and the optional `DEFAULT_FLOOD_SCOPE_NAME`).
+
+```
+SensorMesh.begin(mut r)                                  // prefs, ACL, regions, default scope, radio params, timers, ADC
+SensorMesh.load_identity / save_identity / new_identity / load_or_create_identity
+SensorMesh.create_self_advert(mut r, mut m, mut d) -> Option<Packet>
+SensorMesh.send_self_advertisement(mut r, delay_millis: i32, flood: bool)
+SensorMesh.update_advert_timer / update_flood_advert_timer / has_pending_work
+SensorMesh.allow_packet_forward(r, pkt) / calc_rx_delay(r, score, air_time)
+SensorMesh.get_retransmit_delay / get_direct_retransmit_delay / extra_ack_transmit_count
+SensorMesh.start_regions_load(mut r) / save_regions(r) -> bool
+SensorMesh.telem_reset / telem_add_voltage / telem_add_temperature / telem_query_sensors
+SensorMesh.get_telem_value(r, channel, type) / get_voltage(r, channel) / get_temperature(r, channel)
+SensorMesh.get_gps(r, channel) -> SensorGps
+SensorMesh.telem_has_changed(r, mut c) -> bool
+SensorMesh.search_peers / peer_secret
+SensorMesh.handle_login_req(mut r, sender, secret, sender_timestamp, data, is_flood) -> Vec<u8>
+SensorMesh.recv_anon_data(mut r, mut pkt, secret, sender, data)
+SensorMesh.recv_peer_data(mut r, mut pkt, typ, sender_idx, secret, data)
+SensorMesh.recv_peer_path(mut r, mut pkt, sender_idx, secret, path, path_len, extra_type, extra) -> bool
+SensorMesh.recv_control_data(mut r, mut pkt)
+SensorMesh.recv_ack(mut r, mut pkt, ack_crc)
+SensorMesh.handle_request(mut r, client_idx, sender_timestamp, req_type, payload, recv_region) -> Vec<u8>
+SensorMesh.query_series_data(mut r, start_secs_ago, end_secs_ago, max_num) -> Vec<MinMaxAvg>
+SensorMesh.add_series(mut r, num_slots, interval_secs, channel, lpp_type) -> i64
+SensorMesh.record_series(mut r, series_idx, value)
+SensorMesh.new_trigger(mut r) -> i64 / trigger_active(r, idx) -> bool
+SensorMesh.alert_if(mut r, trigger_idx, condition, pri, text)
+SensorMesh.process_alerts(mut r)                         // the loop's alert-queue block (also callable by the driver)
+SensorMesh.add_custom_command(mut r, name, reply)
+SensorMesh.handle_command_core(mut r, sender_timestamp, command, stats) -> str
+SensorMesh.handle_command(mut r, mut m, mut d, sender_timestamp, command) -> str   // answers, then flush
+SensorMesh.apply_cli / apply_temp_radio_params
+SensorMesh.flush(mut r, mut m, mut d)                    // ops -> sends
+SensorMesh.r#loop(mut r, mut m, mut d) -> bool           // true == the poll ran (onSensorDataRead call point)
+SensorMesh.format_stats_reply / format_radio_stats_reply / format_packet_stats_reply
+SensorMesh.sync_radio(role, radio) / set_tx_power
+sensor_dispatch_stats(d, role_err) -> SensorDispatchStats
+sensor_make_cli(mut r, stats, flags) -> SensorCli
+sensor_send_flood_scoped / sensor_send_flood_reply / sensor_recv_region / sensor_region_is_wildcard
+sensor_airtime_budget_factor / sensor_interference_threshold / sensor_cad_enabled /
+sensor_agc_reset_interval                              // prefs-driven DispatcherHost policy values
+sensor_cstr / sensor_read_gps / sensor_calc_great_arc_meters / sensor_find_telem_raw /
+sensor_find_telem_value / sensor_copy_telem_without_gps / sensor_has_gps_delta
+MinMaxAvg / TimeSeriesData (.new, .record_data(now, value), .calc_min_max_avg(now, ...))
+Trigger (.new, .is_triggered) / SensorSend / SensorSendKind / SensorRoute / SensorCli /
+SensorCliFlags / SensorAdvertRequest / SensorTempRadio / SensorDispatchStats /
+SensorRadioSnapshot / SensorClock / SensorGps / SeriesChannel / SensorCustomCommand /
+SensorBoard / SensorSensors / SensorRadioDriver / SensorFileOps
+```
+
+`handle_request` takes the request type separately from its payload, exactly upstream's
+`handleRequest(from, ts, req_type, &payload[1], len-5)`: `req_type` is `data[4]` and
+`payload` is `data[5..]`. It returns the sender-timestamp tag followed by the reply body,
+or an empty Vec for an unknown/refused request. `handle_command_core` is the
+serial/over-the-air core; `handle_command` is the serial driver entry and flushes intents.
+
+Driver contract (M5): `MeshNode.begin`; each pass `MeshNode.r#loop` → `SensorMesh.r#loop`
+→ (when it returns true, run the app's `onSensorDataRead` equivalent: `get_voltage` /
+`record_series` / `alert_if`, then `SensorMesh.process_alerts`) → `SensorMesh.flush`;
+`SensorMesh.sync_radio(role, radio)` next to the loop; local serial commands through
+`SensorMesh.handle_command` (timestamp 0); `SensorMesh.begin` after `MeshNode.begin`;
+identity through `load_or_create_identity` (the `main.cpp` block) before `begin`.
+
+## CLI composition
+
+Blood rejects passing a struct together with its own fields, and `CommonCli.handle_command`
+takes callbacks plus prefs/board/sensors/regions/rtc as siblings. Per invocation the role
+builds a `SensorCli` snapshot implementing `CommonCliCallbacks` (`sensor_make_cli`):
+synchronous answers are rendered before the call (stats-core/radio/packets, `"not
+supported"` neighbours, firmware strings, self id, the pre-executed `erase` / `region
+save` results) and every side effect is an intent `SensorMesh.apply_cli` applies
+afterwards. `handle_command_core` keeps the upstream `SensorMesh::handleCommand`
+branches (region-load lines, the optional 3-byte `xx|` companion prefix, the custom
+command table, `setperm`, serial-only `get acl`, `io`), then calls
+`CommonCli.handle_command`. Over-the-air admin TXT CLI runs the same core with zeroed
+dispatcher stats (stats-* commands are serial-only upstream).
+
+## Deviations (also for the parity ledger)
+
+1. **Callbacks adapter.** `CommonCliCallbacks` is implemented by `SensorCli`, not the
+   role, because the callback bodies need the role's state and cannot be reached from a
+   `c: Self` callback signature. Every upstream callback is present; `set_logging_on`,
+   `erase_log_file`, `dump_log_file` and `clear_stats` are no-ops exactly as
+   `SensorMesh`'s empty bodies; `set_rx_boosted_gain` returns false (SensorMesh does not
+   override `setRxBoostedGain`); `remove_neighbor` is a no-op.
+2. **Deferred send/ops intents.** Hooks cannot reach `Mesh<T>`/`Dispatcher`. Adverts,
+   PATH returns, datagrams, ACKs, control responses, alert datagrams and telemetry
+   pushes are recorded in `pending_sends`; a late `region save` in `pending_ops`. `flush`
+   builds and sends them in the same pass. Refused builds (pool exhausted, invalid type)
+   consume the intent without sending, as upstream's NULL checks do. Unlike slices
+   19/20 there are **no queued PEER REQs**: the sensor's `handleRequest` has no dispatcher
+   dependency, so REQ replies are built inline in `recv_peer_data` (upstream order).
+3. **`recv_pkt_region`.** `SensorMesh::onRecvPacket` cannot be installed through the
+   fixed `MeshNodeHost`. The identical value (`find_match(pkt, REGION_DENY_FLOOD)` for
+   transport floods, wildcard unless denied for floods, NULL otherwise) is stored in
+   `filter_recv_flood_packet` (mut receiver) and cleared on entry to the direct-packet
+   hooks. `sensor_recv_region` is the shared helper.
+4. **Application virtuals become role state.**
+   - `onSensorDataRead` (app): the role's `r#loop` returns true when the poll ran; the
+     driver runs its own callback there (upstream calls it inside `loop`). `last_read_time`
+     is updated inside `r#loop` regardless. `alert_if`/`record_series`/`get_voltage` are
+     the helpers the app uses.
+   - `querySeriesData` (app): the role owns `series: Vec<SeriesChannel>` (a
+     `TimeSeriesData` plus its LPP channel/type) added with `add_series`; `GET_AVG_MIN_MAX`
+     answers from `query_series_data` (one `MinMaxAvg` per series, capped at 8). The sample
+     `MyMesh::querySeriesData` (one battery series) is `add_series(..) + record_series`.
+   - `handleCustomCommand` (app): a role-owned equality-matched table
+     (`add_custom_command`), checked after the `xx|` prefix strip like upstream.
+   - The two `Trigger` members and the `alert_tasks` pointer array: `triggers:
+     Vec<Trigger>` plus `alert_tasks: Vec<i64>` indices (`new_trigger`, `alert_if`,
+     `trigger_active`); `Trigger` is 184-byte text + fields (no Copy).
+5. **Trigger queue semantics.** `alert_if` arms only when the trigger's text is empty and
+   the queue holds fewer than 4 tasks; cancelling clears text[0] and removes the first
+   queue entry for that index. A task that exhausts the ACL is dequeued but its text is
+   left set (upstream). `sendAlert` computes the ACK hash into
+   `expected_acks[attempt]` (LE u32), advances `attempt`, sets the 8 s expiry in all cases
+   (even if the datagram build later refuses), and sends direct when `out_path` is known
+   else scoped-flooded with `default_scope`.
+6. **`getRetransmitDelay` input length.** Upstream uses
+   `getPathByteLen() + payload_len + 2` (no transport-code bytes); `AirtimeEstimator`
+   gets exactly that sum. The RNG draw is `rng_next_int(0, 6) * t` (0..=5 times t), as
+   upstream, and the DISCOVER_RESP delay is that value times 4.
+7. **Statistics sources.** `_err_flags` lives in `Dispatcher`; role-level bits
+   (`ERR_EVENT_DIAG1` from a bad UTF-8 admin TXT) are kept in `role.err_events` and ORed
+   in `sensor_dispatch_stats`. `format_stats_reply` renders `err_flags` into the core
+   JSON; there is no GET_STATUS/ServerStats record in the sensor (upstream has none).
+8. **Radio access.** The role does not own the radio sibling: noise floor for the stats
+   reply comes from `sync_radio`'s cache; RSSI/SNR come from `RadioDriverStats`.
+9. **FileStore is whole-file.** `erase` formats through `SensorFileOps.format_filesystem`
+   (M5 binding). `get acl` appends `"ACL:\n"` + `"%02X "` + 64 uppercase hex + `"\n"` per
+   non-zero-permission client to `role.serial_log` instead of printing. `formatFileSystem`
+   platform branches (InternalFS/LittleFS/SPIFFS) are the seam.
+10. **Identity store.** `load_identity`/`save_identity` read/write
+    `"${identity_dir}/_main.id"` directly through the role's `FileStore` (value
+    filesystems cannot hand ownership to `IdentityStore.new`). Layout is the
+    `write_to_stream` 96-byte prv||pub order. `load_or_create_identity` reproduces
+    `main.cpp`'s 10-retry reserved-prefix loop using `Rng` seeds (`LocalIdentity.from_seed`).
+11. **CayenneLPP.** A 180-byte buffer (`MAX_PACKET_PAYLOAD - 4`) with the same
+    `[channel, type, big-endian value]` records for `addVoltage` (0.01 V, LPP 116) and
+    `addTemperature` (0.1 C, LPP 103); truncation matches upstream (4200 mV -> 4.2f*100
+    -> 419 = 0x01A3). `querySensors` is the `SensorSensors` seam. `telem_has_changed`
+    ports `findTelemValue`, `findTelemValueRaw`, `LPPData::getFloat/putFloat` and the
+    LPP_GPS distance special case (min_delta read as a 4-byte LPP_DISTANCE, great-arc
+    metres compared through `sensor_calc_great_arc_meters`, float subtraction then
+    double haversine).
+12. **Bounds guards (cannot change valid frames).** `min_deltas` scanning breaks when an
+    entry would exceed the 14-byte `prev_telem`/`min_deltas` slot (upstream reads past it
+    for a GPS entry followed by more data); `sensor_has_gps_delta` bounds at the slice
+    length; a SUBSCRIBE payload shorter than `8 + min_deltas_len` is zero-padded into the
+    14-byte slot instead of reading past `payload_len`; a telemetry/AVG_MIN_MAX/access
+    list reply stops at 180 bytes; `find_telem_value` requires the value bytes inside the
+    buffer; `handle_request` requires the payload bytes each branch reads; ANON_REQ/REQ
+    payloads shorter than 4/5 bytes are ignored.
+13. **Passwords.** Byte-wise C `strcmp` against the fixed pref buffers (`sensor_password_eq`),
+    so invalid UTF-8 cannot fold to an empty string. Blank password means ACL membership
+    only (no permission/secret/timestamp change). `ro_password`/`guest_password` must be
+    non-empty to match; an empty `guest_password` is disabled upstream.
+14. **`setperm`/`get acl`/`set name` behaviour** is the CommonCli/ClientACL behaviour of
+    slices 15/16: `setperm` replies `OK`, `Err - bad params` (no separator),
+    `Err - bad pubkey` (fromHex length mismatch) or `Err - invalid params`
+    (applyPermissions false, including a 1-byte key decoded from non-hex text); a
+    successful setperm arms `dirty_contacts_expiry` 5 s ahead and the loop saves the whole
+    ACL (`ClientACL.save`, not the admin-filtered variant).
+15. **`io` command.** `SensorBoard.get_gpio`/`set_gpio` model MainBoard::getGpio/setGpio.
+    `%x` parsing implements C sscanf semantics (leading space/sign, optional 0x, digits)
+    and returns `Err - bad params` when no digit converts; the reply is lowercase hex
+    without leading zeros. For `r`/`s`/`t` the parsed mask is combined with the old value
+    as upstream (`g & ~mask`, `mask | g`, `mask ^ g`).
+16. **`calc_rx_delay`** uses binary64 `pow` before truncation; `rx_delay_base <= 0` returns
+    0. **`allow_packet_forward`** uses only `disable_fwd` and `path_hash_count >=
+    flood_max` (no unscoped/advert limit, no loop detect, no scope check — SensorMesh
+    overrides no such checks).
+17. **No `onAdvertRecv`/group/ack/trace work** — upstream SensorMesh leaves them as Mesh
+    defaults; the same empty hooks are implemented (`on_ack_recv` handles alert ACKs).
+    `getExtraAckTransmitCount` is Mesh's 0 (SensorMesh does not override it), so the
+    `send_ack_to` multi-ACK branch is unreachable.
+18. **Alert ACK loop bound.** `recv_ack` scans `i < attempt` with an `i < 4` guard against
+    `expected_acks[4]`; attempts are 0..3 when an alert was sent.
+19. **`SENSOR_MAX_SEARCH_RESULTS`** is the fixed 24-entry `matching_peer_indexes` array
+    (upstream `MAX_SEARCH_RESULTS 24`).
+
+## Guarded / out-of-scope regions
+
+- `examples/simple_sensor/main.cpp` — identity boot block (represented by the role's
+  identity helpers), `radio_init`, filesystem mount/IdentityStore, `sensors.begin`, the
+  serial command loop, `ENABLE_ADVERT_ON_BOOT`, `ui_task`/display, external watchdog,
+  `sensors.loop()`, `rtc_clock.tick()`: **M5**.
+- `ENV_INCLUDE_GPS == 1` `applyGpsPrefs()` (`sensors.setSettingValue("gps_interval", ..)`,
+  `_prefs.getGpsPrefs()->apply(sensors)`) and the GPS CLI aliases: the CLI part exists in
+  `CommonCli`; `begin` omits the sensor apply (**M5**). GPS telemetry itself only arrives
+  through `SensorSensors.query_sensors` / `gps_lat|lon|alt`.
+- `board.attachDynamicPrefs(_prefs.getCustom())`: **M5 board binding** (omitted in
+  `begin`).
+- `Serial` prints (`get acl` output) and `MESH_DEBUG*` prints: omitted / collected in
+  `serial_log`.
+- Arduino `File::open(..., "a")` platform branches, SPIFFS/LittleFS/InternalFS, display,
+  BLE/WiFi and platform power save: **M5**.
+- `MyMesh::onSensorDataRead` body (battery sample + `alertIf` thresholds), `magic` custom
+  command text, `battery_data` size (12*24 slots, 5 min interval) are the sample app; the
+  role exposes the helpers and the table.
+- `handleIncomingMsg` (the virtual sensor hook for admin plain text) is not translateable
+  as an app override; the sample returns false, so admin PLAIN TXTs are dropped with no
+  ACK and no timestamp change (documented).
+- `LPPReader`/`LPPWriter` classes (only used by sensor managers) and the CayenneLPP
+  library itself are not translated; only the subsets the role calls.
+
+## Tests (`tests/unit/sensor_mesh_tests.blood`, 18)
+
+1. constructor defaults and `ver`/`get role`/`board` CLI;
+2. self advert type/name/lat-lon and allocation;
+3. anonymous admin login: 13-byte reply, ACL fields (0xC3), shared secret, dirty expiry,
+   path-return intent, replay and wrong-password refusal;
+4. login password mapping (read-only, guest, blank ACL member, disabled empty guest);
+5. REQ GET_TELEMETRY_DATA: voltage/sensors/temperature order, 4.2 V -> 419, guest mask,
+   shared-login location bit (GPS entry stripped);
+6. TimeSeriesData ring buffer (interval gating, wrap, window filtering, min/max/avg, NaN);
+7. REQ GET_AVG_MIN_MAX aggregate reply bytes, non-zero reserved query bytes, guest denial;
+8. REQ SUBSCRIBE/UNSUBSCRIBE: scope name, stored fields, min-delta length error, shared
+   login GPS delta rejection, 10-byte unsubscribe suffix;
+9. REQ GET_ACCESS_LIST admin-only 6-byte prefixes (deleted entries skipped);
+10. peer REQ telemetry served inline: PATH-return intent, timestamps, replay, direct
+    datagram when an out_path is known;
+11. admin CLI over the air: `CLI_DATA` reply at 1000 ms, echo guard, invalid UTF-8 DIAG1,
+    plain text ignored, non-admin ignored;
+12. alerts: arm, first send (expected ACK, attempt, expiry), ACK advance + do-not-
+    retransmit, cancel, low-priority attempt 3, ACL exhaustion;
+13. control DISCOVER_REQ: 38/14-byte zero-hop sensor response, widened delay, filter and
+    `since` gates;
+14. loop telemetry delta push (scoped datagram payload, snapshot refresh) and shared-login
+    GPS stripping; flush builds the datagrams;
+15. loop timers: local advert, temp radio apply/revert, lazy ACL save, 60 s poll interval;
+16. setperm/get acl/io/erase/region load+save/custom command and prefix reflection;
+17. prefs round-trip across `begin` and identity save/load;
+18. forwarding policy, 24-entry peer search cap, peer path storage, retransmit delays,
+    `calc_rx_delay`, recv-region selection and direct-packet clearing.
+
+All inputs are synthetic seeds and mock services. None was compiled or executed by the
+author.
+
+## Open parity and integration items
+
+- The role does not own `Mesh<T>`/`Dispatcher`/radio; M5 must bind `MeshNode` and call
+  `r#loop` → app `onSensorDataRead` equivalent (when true) → `process_alerts` → `flush`,
+  and `sync_radio` for the stats noise floor.
+- `SensorMesh.get_telem_value` covers every header wrapper through the exported
+  `SENSOR_LPP_*` ids; only `get_voltage`/`get_temperature` have named wrappers.
+- `handle_request` replies are built inline in `recv_peer_data`, so `flush` does not serve
+  REQs; the CLI stats snapshot in `handle_command` still uses the live Dispatcher.
+- `sensor` advert/control/flood delays depend on `AirtimeEstimator` and the RNG draw
+  order; differential review against the pinned C++ is still open, as for slices 19/20.
+- `SENSOR_DEFAULT_FLOOD_SCOPE_NAME` auto-creates the default region (flood allowed) when
+  no default exists, like upstream's `DEFAULT_FLOOD_SCOPE_NAME` branch.
+- No Blood compiler, tests, oracle, RF, network, or hardware ran in the worker.
+
+
+#### Slice 23 contract (folded from the worker draft, 2027-01-01)
+
+# Slice 23 contract draft — `simple_secure_chat` application role
+
+Status: **drafted by the slice author, NOT compiled or run** (controller compiles/tests).
+Upstream source: `examples/simple_secure_chat/main.cpp` (613 lines) at pin
+`0ec908371c9e3e6c9244edff323990cfcf794a88` (read-only).
+Blood files:
+
+- `src/roles/secure_chat.blood` — namespace `meshblood.core`
+- `tests/unit/secure_chat_tests.blood` — 14 host tests
+
+## 1. What upstream contains
+
+`main.cpp` is the complete terminal chat application:
+
+| upstream block | lines | summary |
+|---|---|---|
+| config defines | 20–59 | LoRa defaults, `FIRMWARE_VER_TEXT`, `MAX_CONTACTS 100`, send-timeout constants, `PUBLIC_GROUP_PSK`, `SEND_TIMEOUT_*`/`DIRECT_SEND_*` |
+| `_atoi` | 42–52 | digits-only u32 parse of `&command[5]` for `time` |
+| `NodePrefs` | 64–71 | 64-byte raw struct persisted at `/node_prefs` |
+| `class MyMesh : BaseChatMesh, ContactVisitor` | 73–560 | prefs, expected ACK CRC, `_public` channel, `last_msg_sent`, `curr_recipient`, `command[522]`, `tmp_buf[256]`, `hex_buf[512]`; `loadContacts`/`saveContacts`/`savePrefs`/`setClock`/`importCard`/`begin`/`showWelcome`/`sendSelfAdvert`/`onContactVisit`/`handleCommand`; `getAirtimeBudgetFactor`, `calcRxDelay`, `allowPacketForward`; `onDiscoveredContact`, `onContactPathUpdated`, `processAck`, `onMessageRecv`, `onCommandDataRecv`, `onCLICommandRecv`, `onSignedMessageRecv`, `onChannelMessageRecv`, `onContactRequest`, `onContactResponse`, `calcFloodTimeoutMillisFor`, `calcDirectTimeoutMillisFor`, `onSendTimeout`; the `loop()` serial reader |
+| globals | 562–568 | `StdRNG fast_rng`, `SimpleMeshTables tables`, `MyMesh the_mesh(radio, rng, rtc, tables)`, `halt()` |
+| `setup()` | 570–605 | Serial/board/watchdog/radio init, RNG seed, FS mount, `the_mesh.begin(fs)`, radio params from prefs, `showWelcome`, `ENABLE_ADVERT_ON_BOOT` advert |
+| `loop()` | 607–613 | `the_mesh.loop(); rtc_clock.tick();` + watchdog |
+
+The role logic (chat state machine, contact discovery via adverts, message send/receive/
+ACK/path handling, CLI, persistence, device prefs) is translated here. Board, display,
+keys, radio driver init, filesystem mount, serial port, watchdog, RTC ticking and the
+RTClib dependency are the M5 board/UI binding (section 8).
+
+## 2. Composition (no inheritance)
+
+Blood has no inheritance and rejects passing a struct with its own fields to one call, so
+`MyMesh` is split exactly like slice 18 (companion):
+
+```
+SecureChatNode<G,C,M,A,F,K,Q,T,R>      driver: Dispatcher + host + radio
+  d:  Dispatcher
+  radio: R
+  host: SecureChatHost<...,T>           DispatcherHost (Mesh virtuals) + HostServices
+          role: SecureChatRole<G,C,M,A,F,K,Q>     MeshHooks + HostServices
+            chat: BaseChatMesh<G,C,M,A,SecureChatMesh<F,K,Q>>   (existing core, slice 12b)
+              app: SecureChatMesh<F,K,Q>                  ChatMeshApp callbacks
+          mesh: Mesh<T>
+```
+
+- `SecureChatMesh` is the `ChatMeshApp`: every callback `MyMesh` overrides, the
+  `NodePrefs`-shaped `SecureChatPrefs`, `expected_ack_crc`, `recipient_idx`
+  (`curr_recipient`), `last_msg_sent`, `now_ms`, the serial line buffer `cmd_buf[522]`
+  (`command`), and the terminal output (`console`). Inside a callback it can only touch
+  what it owns, so the `FileStore`, the RTC (`SecureChatClock`) and the console
+  (`SecureChatConsole`) also live there.
+- `SecureChatRole` owns `BaseChatMesh<...>` and holds `identity_dir` and `public_idx`
+  (`_public`). It implements `MeshHooks` + `HostServices` and the `MyMesh` methods that
+  need the sibling `Mesh<T>`/`Dispatcher` take them as parameters (`handle_command`,
+  `import_card`, `create_self_advert`, `send_self_advert`, `begin`, `r#loop`).
+- `SecureChatHost` implements `DispatcherHost` (the `Mesh` virtual policy) and
+  `HostServices`; `SecureChatNode` is the `main.cpp` driver (`setup`/`loop`).
+- The fixed `MeshNodeHost` defaults are **not** reused because `MyMesh` overrides
+  `getAirtimeBudgetFactor` (→ `prefs.airtime_factor`), `calcRxDelay` (→ 0), and
+  `allowPacketForward` (→ true). `SecureChatHost` installs them.
+
+## 3. Constants (`pub const` in `meshblood.core`)
+
+| name | value | upstream |
+|---|---|---|
+| `SECURE_CHAT_FIRMWARE_VER_TEXT` | `"v2 (build: 4 Feb 2025)"` | `FIRMWARE_VER_TEXT` |
+| `SECURE_CHAT_LORA_FREQ` | `915.0f32` | `LORA_FREQ 915.0` |
+| `SECURE_CHAT_LORA_BW` | `250.0f32` | `LORA_BW 250` |
+| `SECURE_CHAT_LORA_SF` | `10u8` | `LORA_SF 10` |
+| `SECURE_CHAT_LORA_CR` | `5u8` | `LORA_CR 5` |
+| `SECURE_CHAT_LORA_TX_POWER` | `20i8` | `LORA_TX_POWER 20` |
+| `SECURE_CHAT_MAX_CONTACTS` | `100u64` | `MAX_CONTACTS 100` (informational, see D15) |
+| `SECURE_CHAT_SEND_TIMEOUT_BASE_MILLIS` | `500u32` | `SEND_TIMEOUT_BASE_MILLIS 500` |
+| `SECURE_CHAT_FLOOD_SEND_TIMEOUT_FACTOR` | `16.0f32` | `FLOOD_SEND_TIMEOUT_FACTOR` |
+| `SECURE_CHAT_DIRECT_SEND_PERHOP_FACTOR` | `6.0f32` | `DIRECT_SEND_PERHOP_FACTOR` |
+| `SECURE_CHAT_DIRECT_SEND_PERHOP_EXTRA_MILLIS` | `250u32` | `DIRECT_SEND_PERHOP_EXTRA_MILLIS` |
+| `SECURE_CHAT_PUBLIC_GROUP_PSK` | `"izOH6cXN6mrJ5e26oRXNcg=="` | `PUBLIC_GROUP_PSK` (published MeshCore Public channel PSK, not a secret) |
+| `SECURE_CHAT_COMMAND_CAPACITY` | `522u64` | `sizeof(command) = 512+10` |
+| `SECURE_CHAT_PREFS_FILE` | `"/node_prefs"` | path |
+| `SECURE_CHAT_CONTACTS_FILE` | `"/contacts"` | path |
+| `SECURE_CHAT_DEFAULT_IDENTITY_DIR` | `"/identity"` | RP2040/ESP32 `IdentityStore(fs, "/identity")`; NRF52 uses `""` via `new_with_options` |
+| `SECURE_CHAT_PREFS_BYTES` | `64u64` | `sizeof(NodePrefs)` for the LE 4-byte-aligned ABI |
+| `SECURE_CHAT_CONTACT_BYTES` | `140u64` | record size in `saveContacts`/`loadContacts` |
+
+## 4. Traits and structs
+
+```blood
+pub trait SecureChatConsole { fn available(c: Self) -> u64; fn read(mut c: Self) -> u8; fn write_byte(mut c: Self, b: u8); }
+pub trait SecureChatClock   { fn get_current_time(c: Self) -> u32; fn set_current_time(mut c: Self, time: u32); }
+@derive(Copy) pub struct SecureChatEpoch { pub now: u32 }        // impl RtcClock for create_self_advert_at
+pub struct SecureChatPrefs { pub airtime_factor: f32, pub node_name: [u8; 32],
+    pub node_lat: f64, pub node_lon: f64, pub freq: f32, pub tx_power_dbm: i8 }
+pub struct SecureChatMesh<F: FileStore, K: SecureChatClock, Q: SecureChatConsole> {   // ChatMeshApp
+    pub fs, pub rtc, pub console, pub prefs,
+    pub expected_ack_crc: u32, pub last_msg_sent: u32, pub recipient_idx: i64,
+    pub now_ms: u32, pub contacts_dirty: bool, pub cmd_buf: [u8; 522],
+    pub callback_contact: ContactInfo, pub callback_path_len: u8 }
+pub struct SecureChatRole<G,C,M,A,F,K,Q> {           // MeshHooks + HostServices
+    pub chat: BaseChatMesh<G,C,M,A,SecureChatMesh<F,K,Q>>, pub identity_dir: str, pub public_idx: i64 }
+pub struct SecureChatHost<G,C,M,A,F,K,Q,T> { pub role: …, pub mesh: Mesh<T> }     // DispatcherHost + HostServices
+pub struct SecureChatNode<G,C,M,A,F,K,Q,T,R> { pub host: …, pub d: Dispatcher, pub radio: R }
+```
+
+Struct headers carry `+ Discard` on every role/app generic parameter (struct header only),
+matching slice 18's `CompanionMesh`/`CompanionRole`/`CompanionHost` (the host's `T` has no
+`Discard`, same as `CompanionHost`).
+
+## 5. API summary
+
+### Free helpers (pub unless noted)
+
+| function | behaviour (upstream) |
+|---|---|
+| `secure_u32_le(b, off) -> u32` | LE u32 read |
+| `secure_chat_text([u8]) -> str` | C string in bytes before first NUL → valid UTF-8 str or `""` |
+| `secure_c_len_str(str)`, `secure_c_len_bytes([u8])` | strlen / c_byte_len (stop at first NUL) |
+| `secure_c_str(str) -> str` | str cut at first NUL (C-string value of a command) |
+| `secure_ltrim(str) -> str` | `while (*command == ' ') command++;` |
+| `secure_is_hex(u8) -> bool` | `isHexChar` set |
+| `secure_atoi_prefix(str) -> i64` | C `atoi` (leading spaces, optional sign, digits) for `list`, `set tx` |
+| `secure_uint_atoi_prefix(str) -> u32` | the file's own `_atoi` for `time `: digits from index 0 only, u32 wrap; `" 1700"` → 0 |
+| `secure_atof(str) -> f64` | C `atof` numeric prefix (spaces, sign, digits, optional `.`, optional exponent) |
+| `secure_chat_relative_time(i32) -> str` | `AdvertTimeHelper::formatRelativeTimeDiff(dest, secs, false)` (`"%d secs/mins/hours/days"` + `" ago"`/`" from now"`) |
+| `secure_chat_type_name(u8) -> str` | `getTypeName`: Chat / Repeater / Room / `??` |
+| `secure_chat_utc_text(u32) -> str` | RTClib `DateTime(now)` as `"%02d:%02d - %d/%d/%d UTC"` (subtracts 946684800 in u32, 2000-based leap rules) |
+| `secure_chat_prefs_image(SecureChatPrefs) -> Vec<u8>` | 64-byte raw struct image (`/node_prefs`) |
+| `secure_chat_load_prefs_bytes(mut SecureChatPrefs, [u8])` | partial raw-struct read (later fields keep prior values) |
+| `secure_chat_contacts_image(BaseChatMesh) -> Vec<u8>` | 140-byte records for every contact from `startContactsIterator` |
+| `SecureChatPrefs.new()` | ctor defaults: airtime_factor 1.0, name `"NONAME"`, freq 915.0, tx 20 |
+| `SecureChatMesh.new(move fs, move rtc, move console)` | zeroes fields, allocates the Public channel entry left empty until `add_channel` |
+
+### `SecureChatMesh` (ChatMeshApp)
+
+- `set_clock(timestamp)` — `MyMesh::setClock`: forward only, prints `   (OK - clock set!)`
+  or `   (ERR: clock cannot go backwards)`.
+- `on_discovered_contact` prints `ADVERT from -> name`, `  type: <type>`,
+  `   public key: <hex>` and marks contacts dirty (upstream `saveContacts()`).
+- `process_ack(data)` compares `data[0..4]` to `expected_ack_crc`; on match prints
+  `   Got ACK! (round trip: N millis)`, resets the CRC to 0, and returns `-1` (upstream
+  returns `NULL`, so `BaseChatMesh` does not cancel the text timeout). Non-match returns
+  `-1` silently. `N = now_ms - last_msg_sent` (u32 wrap, printed as i32).
+- `on_contact_path_updated` prints `PATH to: name, path_len=N` and marks contacts dirty.
+- `on_contact_path_recv` → `Option.None` (BaseChatMesh default path handling).
+- `on_message_recv` prints `(DIRECT|FLOOD) MSG -> from <name>` then `   <text>`; text
+  exactly `"clock sync"` → `set_clock(sender_timestamp + 1)`.
+- Empty: `on_command_data_recv`, `on_cli_command_recv` (0), `on_signed_message_recv`,
+  `on_channel_data_recv`, `on_contact_response`, `enter_cli_rescue`,
+  `on_contacts_full`, `on_contact_overwrite`, `enter_cli_rescue`.
+- `on_channel_message_recv`: `PUBLIC CHANNEL MSG -> (Direct!)` or
+  `PUBLIC CHANNEL MSG -> (Flood) hops <path_len>`, then `   <text>`.
+- `on_contact_request` → 0 (`unknown`); `on_contact_response` empty.
+- `calc_flood_timeout_millis_for(air) = (500 + 16*air)` in f32 → u32;
+  `calc_direct_timeout_millis_for(air, path_len) = (500 + (air*6 + 250) * ((path_len&63)+1))` in f32 → u32.
+- `on_send_timeout` prints `   ERROR: timed out, no ACK.`
+- `handle_return_path_retry` → false; `send_flood_scoped[_channel]` → default
+  `ChatFloodScope` (hash size 1, no codes); `get_blob_by_key` → 0;
+  `put_blob_by_key` → false; `is_auto_add_enabled`/`should_auto_add_contact_type` → true;
+  `should_overwrite_when_full` → false; `get_auto_add_max_hops` → 0.
+- `save_prefs` writes the 64-byte image to `/node_prefs`.
+
+### `SecureChatRole`
+
+| function | summary |
+|---|---|
+| `new(move id, move rng, move clock, move mgr, move airtime, move app)` | `identity_dir = SECURE_CHAT_DEFAULT_IDENTITY_DIR` |
+| `new_with_options(..., identity_dir)` | NRF52 passes `""` |
+| `get_freq_pref()`, `get_tx_power_pref()` | prefs for `radio_driver.setParams/setTxPower` |
+| `sync(mut h)` | refresh `chat.rtc_now` from `app.rtc` and `app.now_ms` from `chat.clock` |
+| `load_identity(mut h) -> bool` | 96-byte pub||prv header; a longer file supplies up to 32 name bytes into `prefs.node_name`; `node_name[31] = 0` |
+| `save_identity(mut h, id) -> bool` | 96 bytes to `<identity_dir>/_main.id` (no name trailer) |
+| `new_identity(mut h) -> LocalIdentity` | `LocalIdentity.from_seed(rng.random(32))` |
+| `load_or_create_identity(mut h)` | load; else prompt `Press ENTER to generate key:`, block on `'\n'`, draw, retry ≤10 while `pub_key[0]` is 0x00/0xFF, save |
+| `load_prefs(mut h)` | read `/node_prefs` (≤64 bytes) over defaults |
+| `load_contacts(mut h)` | read `/contacts` in 140-byte records until short read or `add_contact` failure; `gps_lat=gps_lon=0`, `lastmod=0`; `ContactInfo.new()` zeroes the fields upstream leaves uninitialised |
+| `save_contacts(mut h) -> bool` | rewrite `/contacts` from the contacts iterator |
+| `save_prefs(mut h) -> bool` | rewrite `/node_prefs` |
+| `begin(mut h)` | role half of `MyMesh::begin`: mkdir identity dir if absolute, identity, prefs, contacts, `add_channel("Public", PUBLIC_GROUP_PSK)` → `public_idx` |
+| `show_welcome(mut h)` | `===== MeshCore Chat Terminal =====`, blank, `WELCOME  <name>`, hex pubkey, blank, `   (enter 'help' for basic commands)`, blank |
+| `create_self_advert(mut h, mut m, mut d) -> Option<Packet>` | `createSelfAdvert(node_name, node_lat, node_lon)` via `BaseChatMesh.create_self_advert_at` |
+| `send_self_advert(mut h, mut m, mut d, delay)` | create + `Mesh.send_flood(..., delay, 1)` |
+| `import_card(mut h, mut m, mut d, rest)` | `importCard`: skip spaces, require `meshcore://`, trim trailing junk to last hex char, even length ≤512, `fromHex` into the 256-byte scratch, `import_contact`, then the pending-loopback step (`Mesh.on_recv_packet` + `flush_pending`); otherwise `   error: invalid format` |
+| `handle_command(mut h, mut m, mut d, command)` | `handleCommand` in upstream order (section 6) |
+| `poll_console(mut h, mut m, mut d)` | serial line assembly (section 6) |
+| `r#loop(mut h, mut m, mut d)` | sync, `flush_pending`, `check_loop`, `poll_console`, save dirty contacts |
+| `SecureChatNode.new(move role, move tables, move radio)` | builds `Mesh`, sets `mesh.self_id` from `role.chat.self_id` |
+| `SecureChatNode.begin(mut n)` | `Dispatcher.begin` → `SecureChatRole.begin` → set `mesh.self_id` → sync |
+| `SecureChatNode.sync(mut n)` | role sync + `mesh.self_id` refresh |
+| `SecureChatNode.r#loop(mut n)` | sync → `Dispatcher.r#loop` → `SecureChatRole.r#loop` |
+| `SecureChatNode.handle_command(mut n, command)` | driver convenience over `SecureChatRole.handle_command` |
+
+`MeshHooks for SecureChatRole`: `allow_packet_forward → true`; `get_retransmit_delay`,
+`get_direct_retransmit_delay`, `get_extra_ack_transmit_count`,
+`filter_recv_flood_packet`, `search_peers_by_hash`, `get_peer_shared_secret`,
+`on_peer_data_recv`, `on_peer_path_recv`, `on_advert_recv`, `search_channels_by_hash`,
+`on_group_data_recv`, `on_ack_recv` delegate to the same-named `BaseChatMesh` members;
+`on_trace_recv`, `on_anon_data_recv`, `on_path_recv`, `on_control_data_recv`,
+`on_raw_data_recv` are empty (BaseChatMesh defaults). `on_peer_data_recv`,
+`on_peer_path_recv` stage the sender contact (section 7) and `on_advert_recv` /
+`on_peer_path_recv` flush dirty contacts.
+
+`HostServices for SecureChatRole` and for `SecureChatHost`: forward `now_ms`,
+`rng_next_int`, `rng_random`, `pkt_alloc`, `pkt_free`, `pkt_queue_outbound`,
+`pkt_next_outbound`, `pkt_outbound_count`, `pkt_queue_inbound`, `pkt_next_inbound`
+(the host delegates to the role, exactly like `MeshNodeHost` at slice 12a).
+
+`DispatcherHost for SecureChatHost`:
+`on_recv_packet → Mesh.on_recv_packet(mut h.mesh, mut h.role, mut d, mut pkt)`;
+`log_rx_raw/log_rx/log_tx/log_tx_fail` empty; `get_airtime_budget_factor →
+h.role.chat.app.prefs.airtime_factor`; `calc_rx_delay → 0`;
+`get_cad_fail_retry_delay → h.role.rng_next_int(1,4) * 120`;
+`get_cad_fail_max_duration`, `get_interference_threshold`, `get_cad_enabled`,
+`get_agc_reset_interval`, `get_duty_cycle_window_ms` → the `default_*` helpers (pod
+overrides none of them). `get_duty_cycle_window_ms` comes from `Monitor`/CC1101 upstream
+as well (same default as `MeshNodeHost`).
+
+## 6. Command contract (`handle_command`)
+
+Leading spaces are skipped; comparisons follow upstream's `memcmp`/`strcmp` widths.
+
+| command | condition | output / effect |
+|---|---|---|
+| `send <text>` | `memcmp "send "` | recipient unset → `   ERROR: no recipient selected (use 'to' cmd).`; text C-length > 160 → `   ERROR: unable to send.` with `expected_ack_crc` left unchanged (upstream `composeMsgPacket` NULL before computing ACK); else `BaseChatMesh.send_message(chat, m, d, idx, rtc epoch, 0, text)`; set `expected_ack_crc = ack`; `MSG_SEND_FAILED` → `   ERROR: unable to send.`; else `last_msg_sent = app.now_ms = clock.get_millis()`, `   (message sent - FLOOD|DIRECT)` |
+| `public <text>` | `memcmp "public "` | `<node_name>: <text>` (C-string, text cut at NUL) with 4-byte timestamp + 0 flags as group data via `BaseChatMesh.send_group_message` on the Public channel; ok → `   Sent.`, else `   ERROR: unable to send` |
+| `list [N]` | `memcmp "list"` | `N` from `atoi(&command[5])` when `command[4]==' '` (0 = all, negative = none); `recent_contact_indexes` then per index `   <name> - <relative time>` using `last_advert_timestamp - rtc.get_current_time()` |
+| `clock` | `strcmp` | `secret_chat_utc_text(rtc.get_current_time())` + newline |
+| `time <epoch>` | `memcmp "time "` | `secure_uint_atoi_prefix(&command[5])` → `set_clock` |
+| `to <prefix>` | `memcmp "to "` | `BaseChatMesh.search_contacts_by_prefix` → `recipient_idx`; found → `   Recipient <name> now selected.`, else `   Error: Name prefix not found.` |
+| `to` | `strcmp` | set → `   Current: <name>`, else `   Err: no recipient selected` |
+| `advert` | `strcmp` | `create_self_advert`; Some → `Mesh.send_zero_hop(pkt, 0)` + `   (advert sent, zero hop).`; None → `   ERR: unable to send` |
+| `reset path` | `strcmp` | recipient set → `BaseChatMesh.reset_path_to` + `save_contacts` + `   Done.`; unset → silent |
+| `card` | `memcmp "card"` | `Hello <name>`, `create_self_advert`, `pkt.write_to` into a 256-byte scratch, release the packet, `Your MeshCore biz card:`, `meshcore://<hex>`, blank line; None → `  Error` |
+| `import <card>` | `memcmp "import "` | `import_card(&command[7])` |
+| `set af / name / lat / lon / tx / freq` | `memcmp` on `&command[4]` | assign (atof/atoi/strncpy semantics), `savePrefs`, `  OK` (af/name/lat/lon) or `  OK - reboot to apply` (tx/freq); otherwise `  ERROR: unknown config: <config>` |
+| `ver` | `memcmp 3` | `v2 (build: 4 Feb 2025)` |
+| `help` | `memcmp 4` | `Commands:` and the 12 help lines verbatim |
+| anything else | | `   ERROR: unknown command: <command>` |
+
+`set name` uses `StrHelper::strncpy` (NUL-padded 32 bytes); the value is the C string of
+the remainder.
+
+### Serial line assembly (`poll_console`)
+
+- `len = strlen(command)` over the 522-byte buffer; if `len >= 522` the buffer is cleared
+  to 0 and `len = 0` (upstream clamp).
+- while `console.available() > 0` and `len < 521`: read one byte; if it is not `'\n'`,
+  store at `command[len++]` and NUL-terminate at `command[len]`; every byte is echoed via
+  `write_byte` (newline included).
+- `len == 521` (buffer full): `command[520] = '\r'`, `command[521] = 0` — the byte just
+  read is kept in the echo but replaced in the buffer, so a line of 521+ bytes is handled
+  as 520 bytes plus the implicit CR.
+- `len > 0 && command[len-1] == '\r'`: replace with NUL, call `handle_command` on the
+  0..len-1 bytes, then `command[0] = 0`.
+
+This is byte-for-byte the `loop()` tail of `main.cpp` including LF being echoed but
+ignored, partial lines persisting across passes, and CR-only termination.
+
+## 7. State mapping
+
+| upstream global / member | Blood field |
+|---|---|
+| `MyMesh::_prefs` | `app.prefs` (`SecureChatPrefs`) |
+| `MyMesh::_fs` | `app.fs` (`FileStore`) |
+| `MyMesh::expected_ack_crc` | `app.expected_ack_crc` |
+| `MyMesh::_public` | `role.public_idx` (index; looked up with `BaseChatMesh.get_channel`) |
+| `MyMesh::last_msg_sent` | `app.last_msg_sent` (u32 like `unsigned long` on 32-bit targets) |
+| `MyMesh::curr_recipient` | `app.recipient_idx` (-1 = NULL) |
+| `MyMesh::command[522]` | `app.cmd_buf` |
+| `MyMesh::tmp_buf[256]` / `hex_buf[512]` | local scratch / `to_hex` result |
+| `_ms` (`ArduinoMillis`) for `_ms->getMillis()` | `app.now_ms`, refreshed by `SecureChatRole.sync` and at send time |
+| `rtc_clock` (`mesh::RTCClock`) | `app.rtc` (`SecureChatClock`; `SecureChatEpoch` adapts read access to `RtcClock`) |
+| `IdentityStore` dir (`""` / `"/identity"`) | `role.identity_dir` (`new_with_options`) |
+| `Serial` | `app.console` (`SecureChatConsole`) |
+| `fast_rng` | `chat.rng` (`G: Rng`), passed into `BaseChatMesh.new` |
+| `tables` | `node.host.mesh.tables` (parameter of `SecureChatNode.new`) |
+
+Callbacks that upstream passes a `ContactInfo*` to and Blood passes only the index are
+served by staging: the role's `on_peer_data_recv` / `on_peer_path_recv` hooks copy
+`contacts[matching_peer_indexes[peer]]` into `app.callback_contact`
+(`on_peer_path_recv` also sets `app.callback_path_len = path_len`, which equals the
+`out_path_len` the base stores because `Packet.copy_path` returns the same encoding) and
+clear both after the base call. This mirrors slice 18's companion staging.
+
+`contacts_dirty` stands in for `saveContacts()` being called inside the two callbacks: the
+callback can only see itself, so it sets the flag and the role hook writes the file
+immediately after the `BaseChatMesh` call returns (so the file is already updated before
+`Mesh.on_recv_packet` returns, as upstream).
+
+## 8. M5 hardware / UI binding (not role logic)
+
+| upstream | bound through |
+|---|---|
+| `Serial.begin(115200)`, UART/USB text console | M5 driver; the role only needs `SecureChatConsole` (`available/read/write_byte`) |
+| `board.begin()`, display, keyboard, trackball/LED | M5 board binding; not modelled by this role (upstream main.cpp's `board.begin()` only) |
+| `external_watchdog.begin()/loop()` | M5 |
+| `radio_init()`, `radio_driver` | M5 `Radio` impl; `Dispatcher`/`Mesh` already own the radio seam |
+| `radio_driver.setParams(getFreqPref(), LORA_BW, LORA_SF, LORA_CR)` | M5 driver calls `radio.set_params(role.get_freq_pref(), SECURE_CHAT_LORA_BW, SECURE_CHAT_LORA_SF, SECURE_CHAT_LORA_CR)` |
+| `radio_driver.setTxPower(getTxPowerPref())` | M5 driver calls `radio.set_tx_power(role.get_tx_power_pref())` |
+| `fast_rng.begin(radio_driver.getRngSeed())` | M5 RNG binding (`Rng` has no `begin`) |
+| `InternalFS/LittleFS/SPIFFS.begin(); the_mesh.begin(fs)` | M5 mounts the `FileStore`; `identity_dir` is `""` for NRF52, `"/identity"` otherwise |
+| `StdRNG::begin(millis())` before the `ENTER` identity draw | M5 RNG binding (see D7) |
+| `rtc_clock.tick()` in `loop()` | M5 RTC binding (`SecureChatClock` is the RTClib-equivalent clock; `tick()`/RTClib itself is outside the pinned tree) |
+| `ENABLE_ADVERT_ON_BOOT == 1`: `the_mesh.sendSelfAdvert(1200)` | M5 setup calls `SecureChatRole.send_self_advert(mut role, mut mesh, mut d, 1200u32)` when the build define is on |
+| `setup()` order | M5 driver: Serial/board/watchdog/radio/RNG/FS → `SecureChatNode.begin(mut node)` → radio params from getters → `SecureChatRole.show_welcome(mut role)` → optional boot advert; `loop()` → `SecureChatNode.r#loop(mut node)` → `rtc_clock.tick()` |
+
+## 9. Deviations from upstream (all documented at the site)
+
+- **D1 — no inheritance / `ContactVisitor`.** `MyMesh` is split into `SecureChatMesh`
+  (`ChatMeshApp`) + `SecureChatRole` (`BaseChatMesh` owner, `MeshHooks`, `HostServices`)
+  + `SecureChatHost`/`SecureChatNode` (driver). `onContactVisit` becomes the explicit
+  per-contact print in the `list` branch (`   <name> - <relative>`); `scanRecentContacts`
+  order comes from `BaseChatMesh.recent_contact_indexes` (already signed off).
+- **D2 — `loadContacts` stack `ContactInfo`.** Upstream's local `ContactInfo c` leaves
+  `sync_since` and `shared_secret_valid` uninitialised; `ContactInfo.new()` zeroes them.
+  `lastmod = 0`, `gps_lat = gps_lon = 0` are set as upstream. Records are read while a
+  full 140-byte record is available (equivalent to the chained `file.read(...) == N`
+  short-read break); the first `addContact` failure stops the loop (table full).
+- **D3 — `saveContacts` during adverts / path updates.** The `ChatMeshApp` callback sets
+  `contacts_dirty`; the role hook performs the write immediately after the
+  `BaseChatMesh` call and clears the flag. `BaseChatMesh.on_advert_recv` therefore
+  finishes and the file is written before the enclosing `Mesh.on_recv_packet` returns.
+- **D4 — `from.name` / `contact.name` in callbacks.** `onMessageRecv` and
+  `onContactPathUpdated` read the staged `callback_contact`; `PATH to: ..., path_len=N`
+  prints `callback_path_len` (the inbound path encoding, equal to the stored
+  `out_path_len` for valid paths). If a callback were ever invoked without the role hook
+  (not reachable from `Mesh.on_recv_packet`), the staged contact would be empty.
+- **D5 — ACK round-trip milli boundary.** Upstream reads `_ms->getMillis()` inside
+  `processAck`; the app callback caches `now_ms` from the role's `sync` (loop entry,
+  before `Dispatcher.r#loop`) and from the send path. Direct calls to the role hook
+  without `sync` use the last synced value. ACK matching, `expected_ack_crc` reset and
+  the timeout behaviour are identical.
+- **D6 — `import` loopback.** Upstream sets `_pendingLoopback` in `importContact` and
+  `BaseChatMesh::loop()` processes it on the next pass. Here `import_card` runs the
+  pending-loopback step synchronously (`Mesh.on_recv_packet` through the role/host, then
+  `flush_pending`), so the advert is processed and printed during the same command.
+  `fromHex` failure, odd length, short hex, bad prefix and >256 decoded bytes (impossible
+  through the 520-byte console line; direct API callers) print `   error: invalid format`
+  rather than overflowing `tmp_buf` as upstream would.
+- **D7 — RNG reseed.** `StdRNG::begin(millis())` before the identity draw and
+  `fast_rng.begin(radio_driver.getRngSeed())` in setup are M5: `Rng` has `random` only.
+  `new_identity` draws 32 bytes and calls `LocalIdentity.from_seed`.
+- **D8 — `attiny`/RTClib.** `DateTime(uint32_t)` is reimplemented in
+  `secure_chat_utc_text` (u32 wrap around 946684800, 2000-based Gregorian leap rules; for
+  all reachable years ≥ 2000 this equals RTClib's offset-based `isLeapYear(yOff)`).
+  `rtc_clock.tick()` is M5.
+- **D9 — defensive recipient/channel guards.** Upstream dereferences
+  `curr_recipient`/`_public` without checking. `send` checks `recipient_idx >= 0 &&
+  < num_contacts` (so a stale index prints the same "no recipient" text as NULL);
+  `to`/`reset path` print the "selected/current" text only when the index is valid;
+  `public` prints `   ERROR: unable to send` when the Public channel is absent instead of
+  crashing. After `begin` these guards are inert.
+- **D10 — `send` text length pre-check.** Upstream lets `composeMsgPacket` return NULL
+  before the expected ACK is computed. Blood's `BaseChatMesh.send_message` would return
+  `(MSG_SEND_FAILED, 0, 0)` for that case, which would clear `expected_ack_crc` if
+  assigned; the role pre-checks `c_strlen(text) > MAX_TEXT_LEN` and prints the same
+  `   ERROR: unable to send.` without touching the ACK or calling `send_message`. The
+  other failure path (datagram allocation) still assigns the computed ACK before the
+  error, matching upstream's ordering inside `composeMsgPacket`.
+- **D11 — text vs bytes.** Commands and stored names keep C-string semantics (str may
+  contain embedded NULs, so truncation happens in `secure_c_str`/`secure_c_len_*`).
+  Terminal text (received `text`, advert `name`, sender name) is rendered through UTF-8
+  (`std.text.from_utf8_slice(...) ?? ""`); non-UTF-8 bytes show nothing where upstream
+  would print raw bytes. Packet bytes, hashes, HEX card output and file images are
+  byte-exact.
+- **D12 — `atof` fidelity.** `secure_atof` matches C `atof` prefix/sign/decimal/exponent
+  behaviour and the exact values used by the CLI (`af`, `lat`, `lon`, `freq`); it is not a
+  bit-exact `strtod` for arbitrary 17-digit inputs (documented limitation).
+- **D13 — `NodePrefs` ABI.** The 64-byte image assumes the little-endian 4-byte-aligned
+  layout: float 0, char[32] 4, 4 bytes padding at 36, double 40, double 48, float 56,
+  int8 60, unused[3] 61. All supported boards are LE ARM/RISC-V with that ABI;
+  `sizeof(NodePrefs)` is echoed as `SECURE_CHAT_PREFS_BYTES`.
+- **D14 — `saveContacts` write failures.** Upstream checks each field write and stops
+  mid-record; `FileStore.write_file` is all-or-nothing, so a failed write is reported as
+  a false return (upstream ignores later records too). `mkdir`/file-create failures are
+  ignored as upstream ignores `File` validity.
+- **D15 — contact capacity.** The example's `#define MAX_CONTACTS 100` is a build
+  constant of the shared `BaseChatMesh`; the signed-off Blood core fixes the allocator at
+  8 anonymous + 32 permanent slots (`BaseChatMesh` slice 12b). The example's 100 is kept
+  as an informational constant; the loader stops when `add_contact` reports the table
+  full, as upstream's `full` flag does.
+- **D16 — `public` body assembly.** `BaseChatMesh.send_group_message` performs the
+  upstream `sprintf("%s: %s")` + `temp[5 + MAX_TEXT_LEN] = 0` truncation exactly
+  (`name_len + 2 + min(text_len, 160 - name_len - 2)` bytes) and sends with
+  `send_flood_scoped_channel` (default scope → `sendFlood(pkt)` path hash size 1). The
+  only difference is a name longer than 158 characters (impossible through the 31-byte
+  `node_name`): the core helper returns false instead of cutting the name mid-way.
+- **D17 — boot advert & setup.** `ENABLE_ADVERT_ON_BOOT` is a build define that exists
+  only in `examples/*/main.cpp` (never in `src/`); the role exposes
+  `send_self_advert(..., 1200)` and does not send on `begin`.
+- **D18 — `IdentityStore::load` edge cases.** Upstream reads the 32-byte name trailer
+  unconditionally after `id.readFrom(file)` (partial reads leave the old `node_name`
+  bytes) and sets `display_name[31] = 0` even when the identity read failed. Here the
+  trailer and the `[31] = 0` clamp run only when the 96-byte identity was present and
+  valid; a missing trailer leaves the previous `node_name` bytes exactly like Arduino's
+  `File.read` (verified by the "FromId" reload test and the "NONAME" no-trailer case).
+  A short/corrupt `_main.id` therefore leaves `node_name` at its prior value instead of
+  the partially overwritten upstream buffer.
+- **D19 — `save_identity` / `load_identity` I/O mode.** `IdentityStore` uses
+  `remove`+create on NRF52 and `"w"` elsewhere; `FileStore.write_file` replaces the
+  file. `IdentityStore::save("_main", self_id)` writes the 96-byte
+  `pub_key||prv_key` via `LocalIdentity.write_to_stream`.
+
+## 10. Not expressible / left to M5
+
+- RTClib (`DateTime`, `rtc_clock.tick()`, RTC hardware) is outside the pinned tree; the
+  epoch→UTC arithmetic is translated but no clock-chip driver is provided.
+- Arduino `File`/`FILESYSTEM` semantics (open modes, `FILE_O_WRITE`, truncate, remove on
+  NRF52) collapse to the `FileStore` trait; NRF52's "remove then create" in
+  `saveContacts`/`savePrefs` is the binding's `write_file` behaviour.
+- `Serial.print/printf` formatting (`%02d`, `%s`, `printHex`) is rendered by
+  `secure_println` and the `list`/`card` string builders; the console transport is M5.
+- `board.begin()`, display/keys/UI (the user message about UI state transitions: this
+  upstream build has no display or keyboard API — its only UI is the serial terminal and
+  the boolean recipient/channel/ACK state exposed as fields), external watchdog, `halt()`
+  and the radio init/RNG seeding/setParams calls are M5 as listed in section 8.
+
+## 11. Tests (`tests/unit/secure_chat_tests.blood`, 14 tests)
+
+Local doubles: `ScFs` (`FileStore`), `ScRtc` (`SecureChatClock`), `ScConsole`
+(`SecureChatConsole`), `ScAirtime` (2 µs/byte), plus the shared `MockRng`, `MockClock`,
+`MockManager`, `MockRadio`, `MockRtc`, `SimpleMeshTables`.
+
+1. defaults, `formatRelativeTimeDiff` text, RTClib UTC text (incl. pre-2000 wrap),
+   `atof`/`atoi`/`_atoi` prefix rules, 64-byte prefs image + partial read.
+2. `begin`: ENTER prompt, reserved-prefix retry (MockRng 7 → second draw), 96-byte
+   identity save, Public channel (hash/secret bytes), name unchanged without trailer;
+   prefs save + reload in a second role.
+3. `set` commands (`af/name/lat/lon/tx/freq`), atof prefix, `(int8_t)300`,
+   `set name` / unknown config / bare `set` messages, `/node_prefs` round trip + reload.
+4. help text shape, `ver`/`version`, unknown command, `clock` UTC text, `time` forward /
+   backwards / leading-space `_atoi` quirk.
+5. `to`/`to` show, send FLOOD (priority/sched, expected ACK from sha256_two, flood
+   timeout formula), unknown prefix, no-recipient error, overlong 161-byte text leaves
+   ACK and queue untouched, DIRECT send with zero-hop path, direct timeout formula.
+6. matching ACK round trip / CRC reset / timeout left armed; non-matching ACK silent;
+   text timeout boundary (1600 no, 1601 fires and clears).
+7. received peer TXT: flood `(FLOOD)` + staged name + `clock sync` → RTC 502 + lastmod +
+   pending PATH ACK flushed at priority 2 / now+200; DIRECT text prints `(DIRECT)` and
+   queues direct ACK; CLI data silent; staged contact cleared.
+8. adverts: prints name/type/hex, auto-add to slot 8 with `OUT_PATH_UNKNOWN`/lastmod,
+   `/contacts` 140-byte record fields, replay ignored, newer advert updates name/type in
+   place and file timestamp.
+9. `advert` zero-hop packet (direct, path_len 0, priority 0), `card` text and valid
+   packet hex, `import meshcore://<hex>` loopback adds and saves the contact; odd-hex and
+   missing-prefix errors; all-junk body silent.
+10. `list N` ordering/relative times, `list` all 10 lines (incl. 8 anon slots) with length,
+    `list 0`, `list -1`, `listx` (memcmp 4 with no param) all.
+11. `reset path` updates `out_path_len` and writes `/contacts`; reload zeroes
+    `lastmod`/gps; identity file with 32-byte name trailer fills `prefs.node_name`.
+12. `public` group datagram: priority/sched, channel hash byte, decrypts to
+    `timestamp + flags + "NONAME: hello all"`; received group TXT prints Flood/hops and
+    Direct forms.
+13. serial assembly: LF echoed but not terminating, CR completes pending line, partial
+    line persists, 521-byte input handled as 520 chars with 521 echoed, buffer reset,
+    next command works.
+14. `SecureChatNode`: begin adopts role identity into mesh; host `airtime_factor` drives
+    `Dispatcher.begin` budget (1200000 for 2.0) and `calc_rx_delay` = 0; a signed advert
+    built by a remote role and delivered through `MockRadio` reaches the role hook, adds
+    the contact, saves `/contacts` and prints the advert line.
+
+## 12. Verification status
+
+**Unverified.** Not compiled, not run, no execute/git/network per the slice-author rules.
+The controller compiles the crate and runs the unit suite; expected evidence path
+`docs/evidence/m4-slice23-tests.log`. Known risk spots for the compiler pass:
+- method-syntax calls into trait-only methods (`rig.role.on_ack_recv`,
+  `rig.role.on_peer_data_recv`, `rig.role.on_advert_recv`, `rig.role.on_group_data_recv`,
+  `h.chat.get_retransmit_delay`, the generic `sc_host_*` helpers);
+- `"?`/interpolation edge cases (`${mag.to_u32()}`, `${plen.to_u32()}`,
+  `${pkt.path_len.to_u32()}`);
+- `assert(false)` in the test-only `sc_require_packet` helper (patterned on
+  `base_chat_mesh_tests.blood`'s `assert false`).
+
+#### Controller integration notes for slices 22+23
+
+- sensor_mesh.blood: `sensor_calc_great_arc_meters` returns f32 (converts the f64 body); `save_regions` takes `mut r`; `process_alerts` clones the trigger before storing it and reloads the client; SUBSCRIBE now stores `push_tag` before the validity check (upstream memcpy order, kept on the error path); test fixes: `region` is a keyword (renamed `rgn`), second MockRng draw gives multiplier 5 (direct retransmit delay 1200).
+- secure_chat_tests.blood: send/direct timeout expectations derive from the composed packet's raw length while route bits are still 0 (TRANSPORT_FLOOD, hasTransportCodes adds 4 -> raw 26, air 52, est 1332/1062); AdvertTimeHelper prints minutes from 60 s ("1 mins ago", "10 mins ago", anon "- 18 mins ago"); the decrypted group plaintext is padded to the 16-byte block (32 bytes, text NUL-terminated at 22); secure_atof masks digit bytes `& 127` to satisfy the unsafe_text_push_byte lint.

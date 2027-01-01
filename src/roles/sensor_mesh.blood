@@ -1,0 +1,3252 @@
+// MeshBlood translation of the upstream simple_sensor application role:
+// examples/simple_sensor/SensorMesh.h/.cpp and TimeSeriesData.h/.cpp at
+// 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/contract-drafts/slice22.md.
+//
+// Upstream MyMesh (examples/simple_sensor/main.cpp, a SensorMesh subclass) is the
+// CommonCLICallbacks implementation and the owner of the sensor's ACL, regions,
+// telemetry buffer, alert queue and filesystem. Blood has no inheritance and rejects
+// passing a struct together with its own fields to one call, so the composition follows
+// the slice-19/20 roles:
+//  * SensorMesh owns its platform services and role state and implements
+//    MeshHooks + HostServices. Mesh<T>/Dispatcher/Radio remain siblings (MeshNode).
+//  * CommonCliCallbacks is implemented by SensorCli, a per-invocation snapshot + intent
+//    recorder (sensor_make_cli). The role applies the recorded intents afterwards with
+//    SensorMesh.apply_cli.
+//  * Sends that need Mesh/Dispatcher (adverts, replies, ACKs, alert datagrams, control
+//    responses, telemetry pushes, region save) are recorded in pending_sends / pending_ops
+//    and applied by SensorMesh.flush right after the receive step / CLI call in the same
+//    loop pass.
+//  * Upstream SensorMesh::onRecvPacket (which sets recv_pkt_region before chaining to
+//    Mesh::onRecvPacket) cannot be installed through the fixed MeshNodeHost. The identical
+//    value is computed in filter_recv_flood_packet for flood packets and cleared on entry
+//    to the direct-packet hooks.
+//  * The three application virtuals (onSensorDataRead, querySeriesData, handleCustomCommand)
+//    and the two app-owned Trigger members of main.cpp's MyMesh cannot be called from a
+//    role. They are rendered as: a role-owned time-series table (TimeSeriesData ring
+//    buffers, SensorMesh.query_series_data), a role-owned custom command table
+//    (add_custom_command), and the bool returned by SensorMesh.r#loop (a sensor poll
+//    just completed: the driver runs its onSensorDataRead equivalent there). Alert
+//    Triggers live in role.triggers and are addressed by index.
+//
+// Upstream SensorMesh has no packet log and its clearStats() is empty: there are no
+// pending clear-stats ops and no logging hooks. GET_STATUS is not handled by
+// SensorMesh::handleRequest at all.
+//
+// The role uses SHA-256 for alert ACK hashes and "mesh.create_*" for signed adverts,
+// encrypted datagrams/requests and transport scope codes; the M5 crypto assurance gate
+// (docs/crypto-assurance.md) applies.
+//
+// Authored against the contract and upstream; NOT compiled or run by the author.
+namespace meshblood.core;
+
+// ── Upstream SensorMesh.h / SensorMesh.cpp config defaults ───────────────────
+
+pub const SENSOR_FIRMWARE_VERSION: str = "v1.19.0"
+pub const SENSOR_FIRMWARE_BUILD_DATE: str = "3 Dec 2026"
+pub const SENSOR_FIRMWARE_VER_LEVEL: u8 = 1u8
+pub const SENSOR_ADVERT_NAME: str = "sensor"
+pub const SENSOR_ADMIN_PASSWORD: str = "password"
+pub const SENSOR_LORA_FREQ: f32 = 915.0f32
+pub const SENSOR_LORA_BW: f32 = 250.0f32
+pub const SENSOR_LORA_SF: u8 = 10u8
+pub const SENSOR_LORA_CR: u8 = 5u8
+pub const SENSOR_LORA_TX_POWER: i8 = 20i8
+pub const SENSOR_SERVER_RESPONSE_DELAY: u32 = 300u32
+pub const SENSOR_TXT_ACK_DELAY: u32 = 200u32
+pub const SENSOR_SENSOR_READ_INTERVAL_SECS: u32 = 60u32
+pub const SENSOR_CLI_REPLY_DELAY_MILLIS: u32 = 1000u32
+pub const SENSOR_LAZY_CONTACTS_WRITE_DELAY: i64 = 5000i64
+pub const SENSOR_ALERT_ACK_EXPIRY_MILLIS: u32 = 8000u32
+pub const SENSOR_MAX_SEARCH_RESULTS: u64 = 24u64
+pub const SENSOR_MAX_CONCURRENT_ALERTS: u64 = 4u64
+pub const SENSOR_TELEM_CHANNEL_SELF: u8 = 1u8
+// SensorManager.h TELEM_PERM_LOCATION: dropped for shared read-only logins.
+pub const SENSOR_TELEM_PERM_LOCATION: u8 = 0x02u8
+// SensorMesh.h PERM_RECV_ALERTS_LO / _HI (the cpp also defines PERM_RESERVED1..4,
+// unused anywhere in SensorMesh.cpp).
+pub const SENSOR_PERM_RECV_ALERTS_LO: u8 = 0x40u8
+pub const SENSOR_PERM_RECV_ALERTS_HI: u8 = 0x80u8
+// Alert priorities (SensorMesh.h enum AlertPriority).
+pub const SENSOR_LOW_PRI_ALERT: u8 = 0u8
+pub const SENSOR_HIGH_PRI_ALERT: u8 = 1u8
+// DEFAULT_FLOOD_SCOPE_NAME is an optional build define; empty means "not defined".
+pub const SENSOR_DEFAULT_FLOOD_SCOPE_NAME: str = ""
+
+// Request codes handled by SensorMesh::handleRequest. The header also defines
+// REQ_TYPE_LOGIN 0x00, REQ_TYPE_GET_STATUS 0x01, REQ_TYPE_KEEP_ALIVE 0x02 (base chat
+// constants) and REQ_TYPE_GET_NEIGHBOURS 0x06, which handleRequest never answers.
+pub const SENSOR_REQ_TYPE_GET_TELEMETRY_DATA: u8 = 0x03u8
+pub const SENSOR_REQ_TYPE_GET_AVG_MIN_MAX: u8 = 0x04u8
+pub const SENSOR_REQ_TYPE_GET_ACCESS_LIST: u8 = 0x05u8
+pub const SENSOR_REQ_TYPE_SUBSCRIBE: u8 = 0x08u8
+pub const SENSOR_REQ_TYPE_UNSUBSCRIBE: u8 = 0x09u8
+// RESP_SERVER_LOGIN_OK is reused from base_chat_mesh.blood (value 0).
+
+pub const SENSOR_CTL_TYPE_NODE_DISCOVER_REQ: u8 = 0x80u8
+pub const SENSOR_CTL_TYPE_NODE_DISCOVER_RESP: u8 = 0x90u8
+
+// pending_ops code: the one CLI callback whose upstream body touches Mesh/storage.
+pub const SENSOR_OP_SAVE_REGIONS: u8 = 2u8
+
+// LPP type ids (LPPDataHelpers.h) the role reads or apps pass to get_telem_value.
+pub const SENSOR_LPP_TEMPERATURE: u8 = 103u8
+pub const SENSOR_LPP_RELATIVE_HUMIDITY: u8 = 104u8
+pub const SENSOR_LPP_BAROMETRIC_PRESSURE: u8 = 115u8
+pub const SENSOR_LPP_VOLTAGE: u8 = 116u8
+pub const SENSOR_LPP_CURRENT: u8 = 117u8
+pub const SENSOR_LPP_ALTITUDE: u8 = 121u8
+pub const SENSOR_LPP_POWER: u8 = 128u8
+pub const SENSOR_LPP_DISTANCE: u8 = 130u8
+pub const SENSOR_LPP_GPS: u8 = 136u8
+
+// ── Narrow platform seams (M5 binds these to MainBoard / SensorManager / radio driver) ──
+
+// The extra MainBoard readings this role needs beyond CliBoard + StatsBoard. get_gpio /
+// set_gpio model MainBoard::getGpio()/setGpio() used by the `io` CLI command; a board
+// without GPIO returns 0 and ignores writes.
+pub trait SensorBoard {
+    fn get_mcu_temperature(b: Self) -> f32;
+    fn get_gpio(b: Self) -> u32;
+    fn set_gpio(mut b: Self, val: u32);
+}
+
+// SensorManager::querySensors(perm_mask, telemetry): appends CayenneLPP entries for the
+// sensors permitted by perm_mask into dest and returns the byte count appended.
+// gps_lat/gps_lon/gps_alt expose SensorManager::node_lat/node_lon/node_altitude
+// (double in upstream; used by the app-facing get_gps helper).
+pub trait SensorSensors {
+    fn query_sensors(mut s: Self, perm_mask: u8, mut dest: [u8]) -> u64;
+    fn gps_lat(s: Self) -> f64;
+    fn gps_lon(s: Self) -> f64;
+    fn gps_alt(s: Self) -> f64;
+}
+
+// The radio driver surface the role calls directly (upstream `radio_driver`).
+pub trait SensorRadioDriver {
+    fn set_params(mut d: Self, freq: f32, bw: f32, sf: u8, cr: u8);
+    fn set_tx_power(mut d: Self, dbm: i8);
+}
+
+// FileStore has no format; the `erase` CLI command formats the filesystem.
+pub trait SensorFileOps {
+    fn format_filesystem(mut fs: Self) -> bool;
+}
+
+// ── Small helpers (memcpy / little-endian stores) ────────────────────────────
+
+priv fn sensor_copy(mut dest: [u8], src: [u8]) {
+    let n: u64 = std.num.min(dest.len(), src.len())
+    let i: u64 = 0u64
+    while i < n {
+        dest[i] = src[i]
+        i += 1u64
+    }
+}
+
+priv fn sensor_read_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn sensor_write_u32_le(mut buf: [u8], off: u64, v: u32) {
+    buf[off] = (v & 0xFFu32).to_u8()
+    buf[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    buf[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    buf[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+priv fn sensor_write_u16_le(mut buf: [u8], off: u64, v: u16) {
+    buf[off] = (v & 0xFFu16).to_u8()
+    buf[off + 1u64] = ((v >> 8u16) & 0xFFu16).to_u8()
+}
+
+priv fn sensor_read_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
+}
+
+// Append a little-endian u32 to a byte vector.
+priv fn sensor_push_u32(mut out: Vec<u8>, v: u32) {
+    let b: [u8; 4] = [0u8; 4]
+    sensor_write_u32_le(mut b, 0u64, v)
+    out.push(b[0u64])
+    out.push(b[1u64])
+    out.push(b[2u64])
+    out.push(b[3u64])
+}
+
+// The C string in `buf`: bytes before the first NUL, bounded by the slice.
+pub fn sensor_cstr(buf: [u8]) -> str {
+    let n: u64 = 0u64
+    while n < buf.len() && buf[n] != 0u8 {
+        n += 1u64
+    }
+    std.text.from_utf8_slice(buf[0u64..n]) ?? ""
+}
+
+// Bytes before the first NUL inside a slice (strnlen / strlen helper).
+priv fn sensor_c_byte_len(buf: [u8]) -> u64 {
+    let n: u64 = 0u64
+    while n < buf.len() && buf[n] != 0u8 {
+        n += 1u64
+    }
+    n
+}
+
+// C atoi on a decimal byte range (leading spaces, optional sign, digits, modulo 2^32).
+priv fn sensor_atoi(s: str) -> i32 {
+    let i: u64 = 0u64
+    while i < s.len() && (s.byte(i) == 32u8 || s.byte(i) == 9u8) {
+        i += 1u64
+    }
+    let neg: bool = false
+    if i < s.len() && (s.byte(i) == 45u8 || s.byte(i) == 43u8) {
+        neg = s.byte(i) == 45u8
+        i += 1u64
+    }
+    let v: u32 = 0u32
+    while i < s.len() && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 {
+        v = v.wrapping_mul(10u32).wrapping_add((s.byte(i) - 48u8).to_u32())
+        i += 1u64
+    }
+    if neg { (0u32.wrapping_sub(v)).to_i32() } else { v.to_i32() }
+}
+
+// (int)(now - deadline) > 0: upstream millisHasNowPassed with 32-bit millis.
+priv fn sensor_millis_passed(now: u32, deadline: u32) -> bool {
+    now.wrapping_sub(deadline).to_i32() > 0i32
+}
+
+// C strcmp of a supplied C-string byte range against a fixed NUL-terminated buffer.
+// Used for the admin/read-only/guest login passwords so invalid UTF-8 can never fold to
+// an empty string and match an empty configured password.
+priv fn sensor_password_eq(supplied: [u8], fixed: [u8]) -> bool {
+    let i: u64 = 0u64
+    while true {
+        let a: u8 = if i < supplied.len() { supplied[i] } else { 0u8 }
+        let b: u8 = if i < fixed.len() { fixed[i] } else { 0u8 }
+        if a != b {
+            return false
+        }
+        if a == 0u8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+// ── TimeSeriesData (TimeSeriesData.h / TimeSeriesData.cpp) ───────────────────
+
+// struct MinMaxAvg (TimeSeriesData.h): one aggregated record for GET_AVG_MIN_MAX.
+@derive(Copy)
+pub struct MinMaxAvg {
+    pub min: f32,
+    pub max: f32,
+    pub avg: f32,
+    pub lpp_type: u8,
+    pub channel: u8,
+}
+
+pub fn MinMaxAvg.new() -> MinMaxAvg {
+    let nan: f32 = std.f32.from_bits(0x7FC00000u32)
+    MinMaxAvg { min: nan, max: nan, avg: nan, lpp_type: 0u8, channel: 0u8 }
+}
+
+// class TimeSeriesData: a fixed-size ring buffer of float samples sampled at most once
+// per `interval_secs`. Upstream's `float* data` (borrowed array or new[]) is a Vec<f32>.
+pub struct TimeSeriesData {
+    pub data: Vec<f32>,
+    pub next: u64,
+    pub last_timestamp: u32,
+    pub interval_secs: u32,
+}
+
+// TimeSeriesData(int num, uint32_t secs): num zeroed slots. The (float*, int, uint32_t)
+// constructor is the same storage in Blood.
+pub fn TimeSeriesData.new(num_slots: u64, interval_secs: u32) -> TimeSeriesData {
+    TimeSeriesData {
+        data: Vec.filled(num_slots, 0.0f32),
+        next: 0u64,
+        last_timestamp: 0u32,
+        interval_secs: interval_secs,
+    }
+}
+
+// void TimeSeriesData::recordData(mesh::RTCClock* clock, float value): `now` is
+// clock->getCurrentTime(). One sample per interval_secs; a new sample overwrites the
+// oldest slot and advances the write cursor.
+pub fn TimeSeriesData.record_data(mut s: TimeSeriesData, now: u32, value: f32) {
+    let slots: u64 = s.data.len()
+    if slots == 0u64 {
+        return
+    }
+    if now >= s.last_timestamp.wrapping_add(s.interval_secs) {
+        s.last_timestamp = now
+        s.data[s.next] = value
+        s.next = (s.next + 1u64) % slots
+    }
+}
+
+// void TimeSeriesData::calcMinMaxAvg(clock, start_secs_ago, end_secs_ago, MinMaxAvg* dest,
+// uint8_t channel, uint8_t lpp_type) const. `ago` starts at now - last_timestamp and
+// advances by interval_secs per slot while walking backwards from the most recent sample;
+// a slot is included when start_secs_ago > ago >= end_secs_ago. With no sample the three
+// values are NAN (f32 quiet NaN bit pattern, as std.f32.from_bits).
+pub fn TimeSeriesData.calc_min_max_avg(s: TimeSeriesData, now: u32, start_secs_ago: u32,
+    end_secs_ago: u32, channel: u8, lpp_type: u8) -> MinMaxAvg {
+    let dest: MinMaxAvg = MinMaxAvg.new()
+    dest.channel = channel
+    dest.lpp_type = lpp_type
+    let slots: u64 = s.data.len()
+    if slots == 0u64 {
+        return dest
+    }
+    let slots_i: i64 = slots.to_i64()
+    let mut_i: i64 = s.next.to_i64()
+    let mut_n: i64 = slots_i
+    let ago: u32 = now.wrapping_sub(s.last_timestamp)
+    let count: u64 = 0u64
+    let total: f32 = 0.0f32
+    while mut_n > 0i64 {
+        mut_n -= 1i64
+        mut_i = (mut_i + slots_i - 1i64) % slots_i   // go back by one
+        if ago >= end_secs_ago && ago < start_secs_ago {
+            let v: f32 = s.data[mut_i.to_u64()]
+            count += 1u64
+            total = total + v
+            if count == 1u64 {
+                dest.max = v
+                dest.min = v
+            } else {
+                if v < dest.min { dest.min = v }
+                if v > dest.max { dest.max = v }
+            }
+        }
+        ago = ago.wrapping_add(s.interval_secs)
+    }
+    if count > 0u64 {
+        dest.avg = total / count.to_f32()
+    } else {
+        let nan: f32 = std.f32.from_bits(0x7FC00000u32)
+        dest.max = nan
+        dest.min = nan
+        dest.avg = nan
+    }
+    dest
+}
+
+// One monitored series: a TimeSeriesData plus the LPP channel/type its samples map to.
+pub struct SeriesChannel {
+    pub series: TimeSeriesData,
+    pub channel: u8,
+    pub lpp_type: u8,
+}
+
+// ── CayenneLPP helpers (SensorMesh.cpp 85-135) ───────────────────────────────
+// LPPDataHelpers.h getDataSize/getMultiplier/isSigned/getFloat/putFloat are the shared
+// ports in repeater_mesh.blood (slice 19): lpp_data_size, lpp_multiplier, lpp_is_signed,
+// lpp_get_float, lpp_put_float.
+
+// A decoded LPP_GPS record (3 x 3-byte values: lat, lon, alt).
+@derive(Copy)
+pub struct SensorGps {
+    pub lat: f32,
+    pub lon: f32,
+    pub alt: f32,
+}
+
+// LPPData::readGPS(const uint8_t*): lat/lon 1e-4 deg signed, alt 0.01 m signed.
+pub fn sensor_read_gps(buf: [u8]) -> SensorGps {
+    let g: SensorGps = SensorGps { lat: 0.0f32, lon: 0.0f32, alt: 0.0f32 }
+    if buf.len() < 9u64 {
+        return g
+    }
+    g.lat = lpp_get_float(buf[0u64..3u64], 3u8, 10000u32, true)
+    g.lon = lpp_get_float(buf[3u64..6u64], 3u8, 10000u32, true)
+    g.alt = lpp_get_float(buf[6u64..9u64], 3u8, 100u32, true)
+    g
+}
+
+// GPSLocHelper::calcGreatArcMeters(lat1, lon1, lat2, lon2): double haversine on a
+// 6371e3 m sphere; the float subtraction happens before promotion, as upstream.
+pub fn sensor_calc_great_arc_meters(lat1: f32, lon1: f32, lat2: f32, lon2: f32) -> f32 {
+    let pi: f64 = 3.14159265358979323846f64
+    let diff_lati: f64 = ((lat1 - lat2).to_f64() * pi) / 180.0f64
+    let diff_long: f64 = ((lon1 - lon2).to_f64() * pi) / 180.0f64
+    let radius_start: f64 = (lat2.to_f64() * pi) / 180.0f64
+    let radius_end: f64 = (lat1.to_f64() * pi) / 180.0f64
+    let sin_lati: f64 = std.f64.sin(diff_lati / 2.0f64)
+    let sin_long: f64 = std.f64.sin(diff_long / 2.0f64)
+    let a: f64 = sin_lati * sin_lati
+        + sin_long * sin_long * std.f64.cos(radius_start) * std.f64.cos(radius_end)
+    let c: f64 = 2.0f64 * std.f64.asin(std.f64.sqrt(a))
+    (6371e3f64 * c).to_f32()
+}
+
+// static const uint8_t* findTelemValueRaw(buf, size, channel, type): offset of the value
+// bytes inside the LPP buffer, or -1 (NULL) when the entry is absent.
+pub fn sensor_find_telem_raw(buf: [u8], size: u8, channel: u8, typ: u8) -> i64 {
+    let i: u64 = 0u64
+    let n: u64 = std.num.min(size.to_u64(), buf.len())
+    while i + 2u64 < n {
+        let ch: u8 = buf[i]
+        i += 1u64
+        let t: u8 = buf[i]
+        i += 1u64
+        let sz: u8 = lpp_data_size(t)
+        if ch == channel && t == typ {
+            if i + sz.to_u64() <= n {
+                return i.to_i64()
+            }
+            return -1i64
+        }
+        i += sz.to_u64()
+    }
+    -1i64
+}
+
+// static float findTelemValue(buf, size, channel, type, def_value)
+pub fn sensor_find_telem_value(buf: [u8], size: u8, channel: u8, typ: u8, def_value: f32) -> f32 {
+    let off: i64 = sensor_find_telem_raw(buf, size, channel, typ)
+    if off < 0i64 {
+        return def_value
+    }
+    let sz: u8 = lpp_data_size(typ)
+    lpp_get_float(buf[off.to_u64()..off.to_u64() + sz.to_u64()], sz, lpp_multiplier(typ),
+        lpp_is_signed(typ))
+}
+
+// static uint8_t copyTelemWithoutGPS(uint8_t* dest, const uint8_t* buf, uint8_t size):
+// copies every LPP record except LPP_GPS (shared read-only logins get no location).
+pub fn sensor_copy_telem_without_gps(mut dest: [u8], buf: [u8], size: u8) -> u8 {
+    let n: u64 = std.num.min(size.to_u64(), buf.len())
+    let i: u64 = 0u64
+    let out: u64 = 0u64
+    while i + 2u64 < n {
+        let sz: u64 = 2u64 + lpp_data_size(buf[i + 1u64]).to_u64()
+        if i + sz > n {
+            break   // truncated record
+        }
+        if buf[i + 1u64] != SENSOR_LPP_GPS {
+            if out + sz <= dest.len() {
+                let k: u64 = 0u64
+                while k < sz {
+                    dest[out + k] = buf[i + k]
+                    k += 1u64
+                }
+                out += sz
+            }
+        }
+        i += sz
+    }
+    out.to_u8()
+}
+
+// static bool hasGPSDelta(const uint8_t* deltas, uint8_t len): a subscription min-delta
+// list that monitors an LPP_GPS entry.
+pub fn sensor_has_gps_delta(deltas: [u8], len: u8) -> bool {
+    let n: u64 = std.num.min(len.to_u64(), deltas.len())
+    let i: u64 = 0u64
+    while i + 2u64 < n {
+        if deltas[i + 1u64] == SENSOR_LPP_GPS {
+            return true
+        }
+        i += 2u64 + lpp_data_size(deltas[i + 1u64]).to_u64()
+    }
+    false
+}
+
+// ── Dispatcher-derived statistics (the role's CLI reads only dispatcher values) ──
+
+@derive(Copy)
+pub struct SensorDispatchStats {
+    pub err_flags: u16,
+    pub total_air_ms: u64,
+    pub rx_air_ms: u64,
+    pub n_sent_flood: u32,
+    pub n_sent_direct: u32,
+    pub n_recv_flood: u32,
+    pub n_recv_direct: u32,
+}
+
+pub fn SensorDispatchStats.new() -> SensorDispatchStats {
+    SensorDispatchStats {
+        err_flags: 0u16, total_air_ms: 0u64, rx_air_ms: 0u64, n_sent_flood: 0u32,
+        n_sent_direct: 0u32, n_recv_flood: 0u32, n_recv_direct: 0u32,
+    }
+}
+
+pub fn sensor_dispatch_stats(d: meshblood.core.Dispatcher, role_err: u16) -> SensorDispatchStats {
+    SensorDispatchStats {
+        err_flags: d.err_flags | role_err,
+        total_air_ms: d.total_air_time,
+        rx_air_ms: d.rx_air_time,
+        n_sent_flood: d.n_sent_flood,
+        n_sent_direct: d.n_sent_direct,
+        n_recv_flood: d.n_recv_flood,
+        n_recv_direct: d.n_recv_direct,
+    }
+}
+
+// ── Radio snapshot (Mesh::Radio) so stats can be rendered without the radio sibling ──
+
+@derive(Copy)
+pub struct SensorRadioSnapshot {
+    pub noise_floor: i64,
+    pub last_snr: f32,
+    pub last_rssi: f32,
+}
+
+pub fn SensorRadioSnapshot.new(noise_floor: i64, last_snr: f32, last_rssi: f32) -> SensorRadioSnapshot {
+    SensorRadioSnapshot { noise_floor: noise_floor, last_snr: last_snr, last_rssi: last_rssi }
+}
+
+impl meshblood.core.Radio for SensorRadioSnapshot {
+    fn begin(mut r: Self) { let _ = r }
+    fn recv_raw(mut r: Self, mut bytes: [u8], sz: i64) -> i64 {
+        let _ = r
+        let _ = bytes
+        let _ = sz
+        0i64
+    }
+    fn get_est_airtime_for(r: Self, len_bytes: i64) -> u32 {
+        let _ = r
+        let _ = len_bytes
+        0u32
+    }
+    fn packet_score(r: Self, snr: f32, packet_len: i64) -> f32 {
+        let _ = r
+        let _ = snr
+        let _ = packet_len
+        0.0f32
+    }
+    fn start_send_raw(mut r: Self, bytes: [u8], len: i64) -> bool {
+        let _ = r
+        let _ = bytes
+        let _ = len
+        false
+    }
+    fn is_send_complete(mut r: Self) -> bool { let _ = r; true }
+    fn on_send_finished(mut r: Self) { let _ = r }
+    fn r#loop(mut r: Self) { let _ = r }
+    fn get_noise_floor(r: Self) -> i64 { r.noise_floor }
+    fn trigger_noise_floor_calibrate(mut r: Self, threshold: i64) {
+        let _ = r
+        let _ = threshold
+    }
+    fn set_cad_enabled(mut r: Self, enable: bool) {
+        let _ = r
+        let _ = enable
+    }
+    fn reset_agc(mut r: Self) { let _ = r }
+    fn is_in_recv_mode(r: Self) -> bool { let _ = r; false }
+    fn is_receiving(mut r: Self) -> bool { let _ = r; false }
+    fn get_last_rssi(r: Self) -> f32 { r.last_rssi }
+    fn get_last_snr(r: Self) -> f32 { r.last_snr }
+}
+
+// An RTC value snapshot: Mesh.create_advert draws one getCurrentTime(), and the role
+// may not pass itself together with its own rtc field.
+@derive(Copy)
+pub struct SensorClock {
+    pub time: u32,
+}
+
+pub fn SensorClock.new(time: u32) -> SensorClock {
+    SensorClock { time: time }
+}
+
+impl meshblood.core.RtcClock for SensorClock {
+    fn get_current_time(mut c: Self) -> u32 { c.time }
+}
+
+// ── Alert Triggers (SensorMesh.h Trigger, MAX_CONCURRENT_ALERTS = 4) ─────────
+
+// Upstream Trigger (SensorMesh.h 103-114). The app owns Trigger members and passes
+// them by pointer to alertIf; Blood keeps every Trigger in SensorMesh.triggers and the
+// app refers to one by index (new_trigger / alert_if / trigger_active). `text` is the
+// NUL-terminated message; is_triggered() is `text[0] != 0`.
+pub struct Trigger {
+    pub timestamp: u32,
+    pub expected_acks: [u32; 4],
+    pub pri: u8,
+    pub curr_contact_idx: i64,
+    pub attempt: u8,
+    pub send_expiry: u32,
+    pub text: [u8; 184],
+}
+
+pub fn Trigger.new() -> Trigger {
+    Trigger {
+        timestamp: 0u32,
+        expected_acks: [0u32; 4],
+        pri: SENSOR_LOW_PRI_ALERT,
+        curr_contact_idx: -1i64,
+        attempt: 0u8,
+        send_expiry: 0u32,
+        text: [0u8; 184],
+    }
+}
+
+pub fn Trigger.is_triggered(t: Trigger) -> bool {
+    t.text[0u64] != 0u8
+}
+
+// ── Pending send intents ─────────────────────────────────────────────────────
+
+@derive(Copy, Eq)
+pub enum SensorSendKind { Advert, PathReturn, Datagram, Ack, MultiAck, Control }
+
+@derive(Copy, Eq)
+pub enum SensorRoute { FloodReply, Direct, ScopedFlood }
+
+// One intent captured by a hook or CLI callback; flush builds and sends it with the
+// upstream Mesh.create_*/send_* calls using the role as hook host.
+pub struct SensorSend {
+    pub kind: SensorSendKind,
+    pub route: SensorRoute,
+    pub typ: u8,
+    pub delay_millis: u32,
+    pub path_hash_size: u8,
+    pub dest: meshblood.core.Identity,
+    pub secret: [u8; 32],
+    pub data: Vec<u8>,
+    pub path: [u8; 64],
+    pub path_len: u8,
+    pub recv_region: i64,
+    pub scope: meshblood.core.TransportKey,
+    pub flood: bool,
+}
+
+pub fn SensorSend.new() -> SensorSend {
+    SensorSend {
+        kind: SensorSendKind.Datagram,
+        route: SensorRoute.FloodReply,
+        typ: 0u8,
+        delay_millis: 0u32,
+        path_hash_size: 1u8,
+        dest: meshblood.core.Identity.new(),
+        secret: [0u8; 32],
+        data: [],
+        path: [0u8; 64],
+        path_len: 0u8,
+        recv_region: meshblood.core.REGION_REF_NONE,
+        scope: meshblood.core.TransportKey.new(),
+        flood: false,
+    }
+}
+
+// Copy `data` into the intent's payload bytes.
+priv fn sensor_send_data(mut s: SensorSend, data: [u8]) {
+    let i: u64 = 0u64
+    while i < data.len() {
+        s.data.push(data[i])
+        i += 1u64
+    }
+}
+
+// A custom CLI command (`handleCustomCommand` rendering): the app registers equality-
+// matched commands, like main.cpp MyMesh's "magic".
+pub struct SensorCustomCommand {
+    pub name: str,
+    pub reply: str,
+}
+
+// ── The role ─────────────────────────────────────────────────────────────────
+
+// Upstream class MyMesh : public SensorMesh : public mesh::Mesh, public CommonCLICallbacks.
+// Blood: MeshHooks + HostServices (the role side of the Mesh split) and the storage/state
+// upstream keeps as members.
+pub struct SensorMesh<F: meshblood.core.FileStore + SensorFileOps + Discard, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard + Discard, S: SensorSensors + meshblood.core.CliSensors + Discard, K: meshblood.core.RtcClock + meshblood.core.CliClock + Discard, G: meshblood.core.Rng + Discard, C: meshblood.core.MillisecondClock + Discard, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal + Discard, A: meshblood.core.AirtimeEstimator + Discard, D: SensorRadioDriver + meshblood.core.RadioDriverStats + Discard> {
+    pub self_id: meshblood.core.LocalIdentity,
+    pub rng: G,
+    pub clock: C,
+    pub mgr: M,
+    pub airtime: A,
+    pub rtc: K,
+    pub board: B,
+    pub sensors: S,
+    pub radio_driver: D,
+    pub fs: F,
+    pub cli: meshblood.core.CommonCli,
+    pub prefs: meshblood.core.CliNodePrefs,
+    pub acl: meshblood.core.ClientACL,
+    pub reply_echo: meshblood.core.ReplyEchoGuard,
+    pub region_map: meshblood.core.RegionMap,
+    pub temp_map: meshblood.core.RegionMap,
+    pub default_scope: meshblood.core.TransportKey,
+    pub serial_log: str,
+    pub next_local_advert: u32,
+    pub next_flood_advert: u32,
+    pub dirty_contacts_expiry: u32,
+    pub telemetry: [u8; 180],
+    pub telemetry_len: u8,
+    pub last_read_time: u32,
+    pub matching_peer_indexes: [i64; 24],
+    pub triggers: Vec<Trigger>,
+    pub alert_tasks: Vec<i64>,
+    pub set_radio_at: u32,
+    pub revert_radio_at: u32,
+    pub pending_freq: f32,
+    pub pending_bw: f32,
+    pub pending_sf: u8,
+    pub pending_cr: u8,
+    pub region_load_active: bool,
+    pub load_stack: [i64; 8],
+    pub recv_pkt_region: i64,
+    pub err_events: u16,
+    pub last_unique_ts: u32,
+    pub noise_floor: i64,
+    pub last_rssi: f32,
+    pub last_snr: f32,
+    pub identity_dir: str,
+    pub default_flood_scope_name: str,
+    pub series: Vec<SeriesChannel>,
+    pub custom_commands: Vec<SensorCustomCommand>,
+    pub pending_sends: Vec<SensorSend>,
+    pub pending_ops: Vec<u8>,
+}
+
+pub fn SensorMesh.new<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    move self_id: meshblood.core.LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A,
+    move rtc: K, move board: B, move sensors: S, move radio_driver: D, move fs: F) -> SensorMesh<F, B, S, K, G, C, M, A, D> {
+    SensorMesh.new_with_options(move self_id, move rng, move clock, move mgr, move airtime, move rtc, move board,
+        move sensors, move radio_driver, move fs, "/identity", SENSOR_DEFAULT_FLOOD_SCOPE_NAME)
+}
+
+// `identity_dir` models the platform's IdentityStore directory ("/identity" on
+// ESP32/RP2040, "" on nRF52/STM32) and `default_flood_scope_name` the optional
+// DEFAULT_FLOOD_SCOPE_NAME build define.
+pub fn SensorMesh.new_with_options<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    move self_id: meshblood.core.LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A,
+    move rtc: K, move board: B, move sensors: S, move radio_driver: D, move fs: F,
+    identity_dir: str, default_flood_scope_name: str) -> SensorMesh<F, B, S, K, G, C, M, A, D> {
+    // Defaults: SensorMesh::SensorMesh (SensorMesh.cpp 880-923).
+    let p: meshblood.core.CliNodePrefs = meshblood.core.CliNodePrefs.new(false)
+    let radio: meshblood.core.RadioPrefs = p.custom.fallback.values
+    radio.airtime_factor = 1.0f32
+    radio.rx_delay_base = 0.0f32
+    radio.tx_delay_factor = 0.5f32
+    radio.direct_tx_delay_factor = 0.2f32
+    radio.freq = SENSOR_LORA_FREQ
+    radio.sf = SENSOR_LORA_SF
+    radio.bw = SENSOR_LORA_BW
+    radio.cr = SENSOR_LORA_CR
+    radio.tx_power_dbm = SENSOR_LORA_TX_POWER
+    radio.interference_threshold = 0u8
+    radio.cad_enabled = 0u8
+    radio.radio_fem_rxgain = 1u8
+    radio.radio_fem_txgain = 0u8
+    p.custom.fallback.values = radio
+    p.advert_interval = 1u8               // default to 2 minutes for NEW installs
+    p.flood_advert_interval = 0u8         // disabled
+    p.repeat.disable_fwd = 1u8
+    p.repeat.flood_max = 64u8
+    p.gps.values.gps_enabled = 0u8
+    p.gps.values.gps_interval = 0u32
+    p.gps.values.advert_loc_policy = meshblood.core.ADVERT_LOC_PREFS
+    p.gps.node_lat = 0.0f64
+    p.gps.node_lon = 0.0f64
+    meshblood.core.str_helper_strncpy(mut p.node_name, SENSOR_ADVERT_NAME)
+    meshblood.core.str_helper_strncpy(mut p.password, SENSOR_ADMIN_PASSWORD)
+
+    let stack: [i64; 8] = [0i64; 8]
+    let mpi: [i64; 24] = [0i64; 24]
+    let j: u64 = 0u64
+    while j < 24u64 {
+        mpi[j] = -1i64
+        j += 1u64
+    }
+
+    SensorMesh {
+        self_id: self_id,
+        rng: rng,
+        clock: clock,
+        mgr: mgr,
+        airtime: airtime,
+        rtc: rtc,
+        board: board,
+        sensors: sensors,
+        radio_driver: radio_driver,
+        fs: fs,
+        cli: meshblood.core.CommonCli.new(),
+        prefs: p,
+        acl: meshblood.core.ClientACL.new(),
+        reply_echo: meshblood.core.ReplyEchoGuard.new(),
+        region_map: meshblood.core.RegionMap.new(meshblood.core.TransportKeyStore.new()),
+        temp_map: meshblood.core.RegionMap.new(meshblood.core.TransportKeyStore.new()),
+        default_scope: meshblood.core.TransportKey.new(),
+        serial_log: "",
+        next_local_advert: 0u32,
+        next_flood_advert: 0u32,
+        dirty_contacts_expiry: 0u32,
+        telemetry: [0u8; 180],
+        telemetry_len: 0u8,
+        last_read_time: 0u32,
+        matching_peer_indexes: mpi,
+        triggers: [],
+        alert_tasks: [],
+        set_radio_at: 0u32,
+        revert_radio_at: 0u32,
+        pending_freq: 0.0f32,
+        pending_bw: 0.0f32,
+        pending_sf: 0u8,
+        pending_cr: 0u8,
+        region_load_active: false,
+        load_stack: stack,
+        recv_pkt_region: meshblood.core.REGION_REF_NONE,
+        err_events: 0u16,
+        last_unique_ts: 0u32,
+        noise_floor: 0i64,
+        last_rssi: 0.0f32,
+        last_snr: 0.0f32,
+        identity_dir: identity_dir.clone(),
+        default_flood_scope_name: default_flood_scope_name.clone(),
+        series: [],
+        custom_commands: [],
+        pending_sends: [],
+        pending_ops: [],
+    }
+}
+
+// ── Identity persistence (main.cpp 51-75 block, used by saveIdentity) ────────
+
+pub fn SensorMesh.save_identity<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, id: meshblood.core.LocalIdentity) -> bool {
+    let path: str = "${r.identity_dir}/_main.id"
+    let ms: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    let ok: bool = meshblood.core.LocalIdentity.write_to_stream(id, mut ms)
+    ok && r.fs.write_file(path, ms.output.view_of())
+}
+
+pub fn SensorMesh.load_identity<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>) -> bool {
+    let path: str = "${r.identity_dir}/_main.id"
+    if !r.fs.exists(path) {
+        return false
+    }
+    let buf: [u8; 128] = [0u8; 128]
+    let n: u64 = r.fs.read_file(path, mut buf)
+    if n < 96u64 {
+        return false
+    }
+    let ms: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    let i: u64 = 0u64
+    while i < n {
+        ms.input.push(buf[i])
+        i += 1u64
+    }
+    meshblood.core.LocalIdentity.read_from_stream(mut r.self_id, mut ms)
+}
+
+pub fn SensorMesh.new_identity<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>) -> meshblood.core.LocalIdentity {
+    let seed: [u8; 32] = [0u8; 32]
+    r.rng.random(mut seed)
+    meshblood.core.LocalIdentity.from_seed(seed)
+}
+
+// main.cpp: IdentityStore::load("_main") else generate, retry while the hash byte is a
+// reserved 0x00/0xFF (at most 10 draws), and save the new key.
+pub fn SensorMesh.load_or_create_identity<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>) -> bool {
+    if SensorMesh.load_identity(mut r) {
+        return true
+    }
+    r.self_id = SensorMesh.new_identity(mut r)
+    let count: i32 = 0i32
+    while count < 10i32 && (r.self_id.pub_key[0u64] == 0u8 || r.self_id.pub_key[0u64] == 0xFFu8) {
+        r.self_id = SensorMesh.new_identity(mut r)
+        count += 1i32
+    }
+    let me: meshblood.core.LocalIdentity = r.self_id
+    SensorMesh.save_identity(mut r, me)
+}
+
+// ── begin() (SensorMesh.cpp 925-967) ─────────────────────────────────────────
+
+// The driver runs the upstream main.cpp identity block, MeshNode.begin first
+// (upstream SensorMesh::begin chains Mesh::begin()), then this storage/prefs half.
+pub fn SensorMesh.begin<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>) {
+    let cli = r.cli
+    meshblood.core.CommonCli.load_prefs(cli, mut r.prefs, mut r.fs)
+    let me: meshblood.core.LocalIdentity = r.self_id
+    meshblood.core.ClientACL.load(mut r.acl, mut r.fs, me)
+    let _ = meshblood.core.RegionMap.load(mut r.region_map, mut r.fs)
+
+    // establish default-scope
+    let def_ref: i64 = meshblood.core.RegionMap.get_default_region(r.region_map)
+    if def_ref != meshblood.core.REGION_REF_NONE {
+        let entry: meshblood.core.RegionEntry = meshblood.core.RegionMap.entry_of(r.region_map, def_ref)
+        let keys: [meshblood.core.TransportKey; 1] = [meshblood.core.TransportKey.new(); 1]
+        let num: i64 = meshblood.core.RegionMap.get_transport_keys_for(mut r.region_map, entry, mut keys)
+        if num > 0i64 {
+            r.default_scope = keys[0u64]
+        }
+    } else if r.default_flood_scope_name.len() > 0u64 {
+        let name: str = r.default_flood_scope_name.clone()
+        let found: i64 = meshblood.core.RegionMap.find_by_name(r.region_map, name)
+        if found == meshblood.core.REGION_REF_NONE {
+            let made: i64 = meshblood.core.RegionMap.put_region(mut r.region_map, name, 0u16)
+            if made != meshblood.core.REGION_REF_NONE {
+                r.region_map.regions[made.to_u64()].flags = 0u8   // Allow-flood
+                meshblood.core.RegionMap.set_default_region(mut r.region_map, made)
+            }
+        } else {
+            meshblood.core.RegionMap.set_default_region(mut r.region_map, found)
+        }
+        let now_def: i64 = meshblood.core.RegionMap.get_default_region(r.region_map)
+        if now_def != meshblood.core.REGION_REF_NONE {
+            let entry: meshblood.core.RegionEntry = meshblood.core.RegionMap.entry_of(r.region_map, now_def)
+            let keys: [meshblood.core.TransportKey; 1] = [meshblood.core.TransportKey.new(); 1]
+            let num: i64 = meshblood.core.RegionMap.get_transport_keys_for(mut r.region_map, entry, mut keys)
+            if num > 0i64 {
+                r.default_scope = keys[0u64]
+            }
+        }
+    }
+
+    let radio: meshblood.core.RadioPrefs = r.prefs.custom.fallback.values
+    r.radio_driver.set_params(radio.freq, radio.bw, radio.sf, radio.cr)
+    r.radio_driver.set_tx_power(radio.tx_power_dbm)
+
+    // board.attachDynamicPrefs(_prefs.getCustom()) is a MainBoard binding (M5).
+    SensorMesh.update_advert_timer(mut r)
+    SensorMesh.update_flood_advert_timer(mut r)
+    let adc: f32 = r.prefs.power.adc_multiplier
+    let _ = r.board.set_adc_multiplier(adc)
+}
+
+// applyGpsPrefs() is ENV_INCLUDE_GPS-gated (sensors.setSettingValue / GpsPrefs.apply) and
+// a SensorManager binding (M5); omitted here.
+
+// ── Advert timers and adverts (SensorMesh.cpp 1037-1063) ─────────────────────
+
+pub fn SensorMesh.update_advert_timer<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>) {
+    let interval: u8 = r.prefs.advert_interval
+    if interval > 0u8 {
+        let ms: u32 = interval.to_u32() * 2u32 * 60u32 * 1000u32
+        r.next_local_advert = r.clock.get_millis().to_u32().wrapping_add(ms)
+    } else {
+        r.next_local_advert = 0u32
+    }
+}
+
+pub fn SensorMesh.update_flood_advert_timer<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>) {
+    let interval: u8 = r.prefs.flood_advert_interval
+    if interval > 0u8 {
+        let ms: u32 = interval.to_u32() * 60u32 * 60u32 * 1000u32
+        r.next_flood_advert = r.clock.get_millis().to_u32().wrapping_add(ms)
+    } else {
+        r.next_flood_advert = 0u32
+    }
+}
+
+// mesh::Packet* SensorMesh::createSelfAdvert(): CommonCli.buildAdvertData(ADV_TYPE_SENSOR)
+pub fn SensorMesh.create_self_advert<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher) -> Option<meshblood.core.Packet> {
+    let app_data: [u8; 32] = [0u8; 32]
+    let sensors: S = r.sensors
+    let n: u8 = meshblood.core.CommonCli.build_advert_data(r.prefs, sensors, meshblood.core.ADV_TYPE_SENSOR, mut app_data)
+    let me: meshblood.core.LocalIdentity = r.self_id
+    let now: u32 = r.rtc.get_current_time()
+    let clock: SensorClock = SensorClock.new(now)
+    meshblood.core.Mesh.create_advert(m, mut r, mut d, mut clock, me, app_data[0u64..n.to_u64()])
+}
+
+// void SensorMesh::sendSelfAdvertisement(int delay_millis, bool flood)
+pub fn SensorMesh.send_self_advertisement<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, delay_millis: i32, flood: bool) {
+    let s: SensorSend = SensorSend.new()
+    s.kind = SensorSendKind.Advert
+    s.delay_millis = delay_millis.to_u32()
+    s.flood = flood
+    r.pending_sends.push(s)
+}
+
+pub fn SensorMesh.has_pending_work<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    r: SensorMesh<F, B, S, K, G, C, M, A, D>) -> bool {
+    r.mgr.get_outbound_total() > 0i64 || r.pending_sends.len() > 0u64 || r.pending_ops.len() > 0u64
+}
+
+// ── Forwarding policy and retransmit delays (SensorMesh.cpp 383-414) ─────────
+
+// bool SensorMesh::allowPacketForward(const Packet*): disable_fwd and the flood hop
+// limit only (SensorMesh has no scope check, no unscoped/advert limits, no loop detect).
+pub fn SensorMesh.allow_packet_forward<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    r: SensorMesh<F, B, S, K, G, C, M, A, D>, pkt: meshblood.core.Packet) -> bool {
+    if r.prefs.repeat.disable_fwd != 0u8 {
+        return false
+    }
+    if pkt.is_route_flood() && pkt.path_hash_count() >= r.prefs.repeat.flood_max {
+        return false
+    }
+    true
+}
+
+// int SensorMesh::calcRxDelay(float score, uint32_t air_time) const
+pub fn SensorMesh.calc_rx_delay<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    r: SensorMesh<F, B, S, K, G, C, M, A, D>, score: f32, air_time: u32) -> i64 {
+    let base: f32 = r.prefs.custom.fallback.values.rx_delay_base
+    if base <= 0.0f32 {
+        return 0i64
+    }
+    let v: f64 = (std.f64.pow(base.to_f64(), 0.85f64 - score.to_f64()) - 1.0f64) * air_time.to_f64()
+    v.to_i64()
+}
+
+// uint32_t SensorMesh::getRetransmitDelay(const Packet*):
+//   t = getEstAirtimeFor(pathByteLen + payload_len + 2) * _prefs.tx_delay_factor;
+//   return nextInt(0, 6) * t;
+pub fn SensorMesh.get_retransmit_delay<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, pkt: meshblood.core.Packet) -> u32 {
+    let air: u32 = r.airtime.get_est_airtime_for(pkt.path_byte_len().to_i64()
+        + pkt.payload_len.to_i64() + 2i64)
+    let factor: f32 = r.prefs.custom.fallback.values.tx_delay_factor
+    let t: u32 = (air.to_f32() * factor).to_u32()
+    r.rng_next_int(0u32, 6u32) * t
+}
+
+// uint32_t SensorMesh::getDirectRetransmitDelay(const Packet*)
+pub fn SensorMesh.get_direct_retransmit_delay<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, pkt: meshblood.core.Packet) -> u32 {
+    let air: u32 = r.airtime.get_est_airtime_for(pkt.path_byte_len().to_i64()
+        + pkt.payload_len.to_i64() + 2i64)
+    let factor: f32 = r.prefs.custom.fallback.values.direct_tx_delay_factor
+    let t: u32 = (air.to_f32() * factor).to_u32()
+    r.rng_next_int(0u32, 6u32) * t
+}
+
+// SensorMesh does not override Mesh::getExtraAckTransmitCount (Mesh.cpp returns 0), so
+// sendAckTo's extra multi-ACK branch is unreachable.
+pub fn SensorMesh.extra_ack_transmit_count<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    r: SensorMesh<F, B, S, K, G, C, M, A, D>) -> u8 {
+    let _ = r
+    0u8
+}
+
+// ── Dispatcher policy values the sensor's prefs drive (M5 installs these through a
+// role-specific DispatcherHost; MeshNodeHost currently returns the generic defaults) ──
+
+pub fn sensor_airtime_budget_factor(p: meshblood.core.CliNodePrefs) -> f32 {
+    p.custom.fallback.values.airtime_factor
+}
+
+pub fn sensor_interference_threshold(p: meshblood.core.CliNodePrefs) -> i64 {
+    p.custom.fallback.values.interference_threshold.to_i64()
+}
+
+pub fn sensor_cad_enabled(p: meshblood.core.CliNodePrefs) -> bool {
+    p.custom.fallback.values.cad_enabled != 0u8
+}
+
+// ((int)_prefs.agc_reset_interval) * 4000 ms
+pub fn sensor_agc_reset_interval(p: meshblood.core.CliNodePrefs) -> u32 {
+    p.custom.fallback.values.agc_reset_interval.to_u32() * 4000u32
+}
+
+// ── Region load state machine (SensorMesh.cpp 416-433) ───────────────────────
+
+pub fn SensorMesh.start_regions_load<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>) {
+    meshblood.core.RegionMap.reset_from(mut r.temp_map, r.region_map)
+    let i: u64 = 0u64
+    while i < 8u64 {
+        r.load_stack[i] = meshblood.core.REGION_REF_NONE
+        i += 1u64
+    }
+    r.load_stack[0u64] = meshblood.core.REGION_REF_WILDCARD
+    r.region_load_active = true
+}
+
+// region_map = temp_map (upstream copy assignment): copies entries, counters, home,
+// default and wildcard but keeps region_map's own key store (upstream they share one).
+priv fn sensor_copy_region_map<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>) {
+    r.region_map.regions.truncate(0u64)
+    let i: u64 = 0u64
+    while i < r.temp_map.regions.len() {
+        r.region_map.regions.push(r.temp_map.regions[i])
+        i += 1u64
+    }
+    r.region_map.next_id = r.temp_map.next_id
+    r.region_map.home_id = r.temp_map.home_id
+    r.region_map.default_id = r.temp_map.default_id
+    r.region_map.wildcard = r.temp_map.wildcard
+}
+
+// The `region load` indented-line state machine (SensorMesh.cpp 501-533).
+priv fn sensor_regions_load_line<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, command: str) {
+    let np: u64 = 0u64
+    while np < command.len() && command.byte(np) == 32u8 {
+        np += 1u64
+    }
+    let indent: u64 = np
+    let name_end: u64 = np
+    while name_end < command.len() && meshblood.core.RegionMap.is_name_char(command.byte(name_end)) {
+        name_end += 1u64
+    }
+    let name: str = command[np..name_end]
+    let ep: u64 = name_end
+    while ep < command.len() && command.byte(ep) != 70u8 {   // 'F'
+        ep += 1u64
+    }
+    let allow_flood: bool = ep < command.len() && command.byte(ep) == 70u8
+    if indent > 0u64 && indent < 8u64 && name.len() > 0u64 {
+        let parent_ref: i64 = r.load_stack[indent - 1u64]
+        if parent_ref != meshblood.core.REGION_REF_NONE {
+            let parent: meshblood.core.RegionEntry = meshblood.core.RegionMap.entry_of(r.temp_map, parent_ref)
+            let old_ref: i64 = meshblood.core.RegionMap.find_by_name(r.region_map, name)
+            let old_id: u16 = if old_ref != meshblood.core.REGION_REF_NONE {
+                meshblood.core.RegionMap.entry_of(r.region_map, old_ref).id
+            } else {
+                0u16
+            }
+            let new_ref: i64 = meshblood.core.RegionMap.put_region(mut r.temp_map, name, parent.id, old_id)
+            if new_ref != meshblood.core.REGION_REF_NONE {
+                let flags: u8 = if old_ref != meshblood.core.REGION_REF_NONE {
+                    meshblood.core.RegionMap.entry_of(r.region_map, old_ref).flags
+                } else if allow_flood {
+                    0u8
+                } else {
+                    meshblood.core.REGION_DENY_FLOOD
+                }
+                r.temp_map.regions[new_ref.to_u64()].flags = flags
+                r.load_stack[indent] = new_ref
+            }
+        }
+    }
+}
+
+// bool SensorMesh::saveRegions() -> region_map.save(_fs)
+pub fn SensorMesh.save_regions<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>) -> bool {
+    meshblood.core.RegionMap.save(r.region_map, mut r.fs)
+}
+
+// ── Telemetry buffer (CayenneLPP subset; SensorMesh.cpp 141-203, 1082-1095) ──
+
+pub fn SensorMesh.telem_reset<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>) {
+    r.telemetry_len = 0u8
+}
+
+priv fn sensor_telem_add_int<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, channel: u8, typ: u8, raw: i32) {
+    let n: u64 = r.telemetry_len.to_u64()
+    if n + 4u64 > 180u64 {
+        return
+    }
+    let u: u32 = raw.to_u32()
+    r.telemetry[n] = channel
+    r.telemetry[n + 1u64] = typ
+    r.telemetry[n + 2u64] = ((u >> 8u32) & 0xFFu32).to_u8()
+    r.telemetry[n + 3u64] = (u & 0xFFu32).to_u8()
+    r.telemetry_len = (n + 4u64).to_u8()
+}
+
+// CayenneLPP::addVoltage(channel, volts): 0.01 V resolution, 2 bytes.
+pub fn SensorMesh.telem_add_voltage<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, channel: u8, volts: f32) {
+    let raw: i32 = (volts * 100.0f32).to_i32()
+    sensor_telem_add_int(mut r, channel, SENSOR_LPP_VOLTAGE, raw)
+}
+
+// CayenneLPP::addTemperature(channel, celsius): 0.1 C resolution, signed 2 bytes.
+pub fn SensorMesh.telem_add_temperature<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, channel: u8, celsius: f32) {
+    let raw: i32 = (celsius * 10.0f32).to_i32()
+    sensor_telem_add_int(mut r, channel, SENSOR_LPP_TEMPERATURE, raw)
+}
+
+// sensors.querySensors(perm_mask, telemetry): append permitted sensor entries.
+pub fn SensorMesh.telem_query_sensors<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, perm_mask: u8) {
+    let off: u64 = r.telemetry_len.to_u64()
+    if off >= 180u64 {
+        return
+    }
+    let added: u64 = r.sensors.query_sensors(perm_mask, mut r.telemetry[off..180u64])
+    let total: u64 = std.num.min(180u64, off + added)
+    r.telemetry_len = total.to_u8()
+}
+
+// float SensorMesh::getTelemValue(uint8_t channel, uint8_t type)
+pub fn SensorMesh.get_telem_value<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    r: SensorMesh<F, B, S, K, G, C, M, A, D>, channel: u8, typ: u8) -> f32 {
+    let size: u8 = r.telemetry_len
+    sensor_find_telem_value(r.telemetry[0u64..size.to_u64()], size, channel, typ, 0.0f32)
+}
+
+// protected float getVoltage(channel) (app helper; the rest of the header's one-line
+// wrappers are get_telem_value(channel, SENSOR_LPP_*) calls).
+pub fn SensorMesh.get_voltage<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    r: SensorMesh<F, B, S, K, G, C, M, A, D>, channel: u8) -> f32 {
+    let size: u8 = r.telemetry_len
+    sensor_find_telem_value(r.telemetry[0u64..size.to_u64()], size, channel, SENSOR_LPP_VOLTAGE, 0.0f32)
+}
+
+pub fn SensorMesh.get_temperature<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    r: SensorMesh<F, B, S, K, G, C, M, A, D>, channel: u8) -> f32 {
+    let size: u8 = r.telemetry_len
+    sensor_find_telem_value(r.telemetry[0u64..size.to_u64()], size, channel, SENSOR_LPP_TEMPERATURE, 0.0f32)
+}
+
+// bool SensorMesh::getGPS(uint8_t channel, float& lat, float& lon, float& alt): only the
+// self channel has a fix (SensorManager node_lat/node_lon/node_altitude).
+pub fn SensorMesh.get_gps<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    r: SensorMesh<F, B, S, K, G, C, M, A, D>, channel: u8) -> SensorGps {
+    let g: SensorGps = SensorGps { lat: 0.0f32, lon: 0.0f32, alt: 0.0f32 }
+    if channel == SENSOR_TELEM_CHANNEL_SELF {
+        g.lat = r.sensors.gps_lat().to_f32()
+        g.lon = r.sensors.gps_lon().to_f32()
+        g.alt = r.sensors.gps_alt().to_f32()
+    }
+    g
+}
+
+// bool SensorMesh::telemHasChanged(ClientInfo* c): compares the monitored LPP values in
+// `min_deltas` with the previous snapshot in `prev_telem` and re-snapshots when any delta
+// exceeds its minimum. `c` is a client snapshot passed mut (inout) so the caller can store
+// it back into the ACL.
+// LPP_GPS is the special case: its min_delta is read as a 4-byte LPP_DISTANCE value and
+// the change test is the great-arc distance between the previous and current fix.
+pub fn SensorMesh.telem_has_changed<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    r: SensorMesh<F, B, S, K, G, C, M, A, D>, mut c: meshblood.core.ClientInfo) -> bool {
+    let size: u8 = r.telemetry_len
+    let n: u64 = c.extra.sensor.min_deltas_len.to_u64()
+    let changed: bool = false
+    let i: u64 = 0u64
+    while i + 2u64 < n {
+        let ch: u8 = c.extra.sensor.min_deltas[i]
+        let t: u8 = c.extra.sensor.min_deltas[i + 1u64]
+        let sz: u8 = lpp_data_size(t)
+        if i + 2u64 + sz.to_u64() > 14u64 {
+            break   // bound the 14-byte prev_telem slot (input guard)
+        }
+        if t == SENSOR_LPP_GPS {
+            let dsz: u8 = lpp_data_size(SENSOR_LPP_DISTANCE)   // 4 bytes
+            let min_distance: f32 = lpp_get_float(
+                c.extra.sensor.min_deltas[i + 2u64..i + 2u64 + dsz.to_u64()], dsz,
+                lpp_multiplier(SENSOR_LPP_DISTANCE), false)
+            let prev: SensorGps = sensor_read_gps(c.extra.sensor.prev_telem[i + 2u64..i + 11u64])
+            let curr_lat: f32 = 0.0f32
+            let curr_lon: f32 = 0.0f32
+            let off: i64 = sensor_find_telem_raw(r.telemetry[0u64..size.to_u64()], size, ch, t)
+            if off >= 0i64 && off.to_u64() + 9u64 <= size.to_u64() {
+                let cur: SensorGps = sensor_read_gps(r.telemetry[off.to_u64()..off.to_u64() + 9u64])
+                curr_lat = cur.lat
+                curr_lon = cur.lon
+            }
+            let dist: f32 = sensor_calc_great_arc_meters(prev.lat, prev.lon, curr_lat, curr_lon)
+            if dist > min_distance {
+                changed = true
+            }
+        } else {
+            let min_delta: f32 = lpp_get_float(c.extra.sensor.min_deltas[i + 2u64..i + 2u64 + sz.to_u64()],
+                sz, lpp_multiplier(t), lpp_is_signed(t))
+            let pv: f32 = lpp_get_float(c.extra.sensor.prev_telem[i + 2u64..i + 2u64 + sz.to_u64()],
+                sz, lpp_multiplier(t), lpp_is_signed(t))
+            let v: f32 = sensor_find_telem_value(r.telemetry[0u64..size.to_u64()], size, ch, t, 0.0f32)
+            let d: f32 = v - pv
+            if (if d < 0.0f32 { 0.0f32 - d } else { d }) > min_delta {
+                changed = true
+            }
+        }
+        i += 2u64 + sz.to_u64()
+    }
+    if changed {
+        // take snapshot of all monitored telem values, for next cycle
+        let k: u64 = 0u64
+        while k + 2u64 < n {
+            let ch: u8 = c.extra.sensor.min_deltas[k]
+            let t: u8 = c.extra.sensor.min_deltas[k + 1u64]
+            let sz: u8 = lpp_data_size(t)
+            if k + 2u64 + sz.to_u64() > 14u64 {
+                break
+            }
+            c.extra.sensor.prev_telem[k] = ch
+            c.extra.sensor.prev_telem[k + 1u64] = t
+            if t == SENSOR_LPP_GPS {
+                let off: i64 = sensor_find_telem_raw(r.telemetry[0u64..size.to_u64()], size, ch, t)
+                let z: u64 = 0u64
+                while z < 9u64 {
+                    c.extra.sensor.prev_telem[k + 2u64 + z] = 0u8
+                    z += 1u64
+                }
+                if off >= 0i64 && off.to_u64() + 9u64 <= size.to_u64() {
+                    sensor_copy(mut c.extra.sensor.prev_telem[k + 2u64..k + 11u64],
+                        r.telemetry[off.to_u64()..off.to_u64() + 9u64])
+                }
+            } else {
+                let v: f32 = sensor_find_telem_value(r.telemetry[0u64..size.to_u64()], size, ch, t, 0.0f32)
+                lpp_put_float(mut c.extra.sensor.prev_telem[k + 2u64..k + 2u64 + sz.to_u64()], v, sz,
+                    lpp_multiplier(t), lpp_is_signed(t))
+            }
+            k += 2u64 + sz.to_u64()
+        }
+    }
+    changed
+}
+
+// ── Search peers / shared secrets (SensorMesh.cpp 656-674) ───────────────────
+
+pub fn SensorMesh.search_peers<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, hash: [u8]) -> i64 {
+    let n: i64 = 0i64
+    let total: i64 = meshblood.core.ClientACL.get_num_clients(r.acl)
+    let i: i64 = 0i64
+    while i < total {
+        let c: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, i)
+        if c.id.is_hash_match(hash) && n.to_u64() < SENSOR_MAX_SEARCH_RESULTS {
+            r.matching_peer_indexes[n.to_u64()] = i
+            n += 1i64
+        }
+        i += 1i64
+    }
+    n
+}
+
+pub fn SensorMesh.peer_secret<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, mut dest_secret: [u8], peer_idx: i64) {
+    if peer_idx < 0i64 || peer_idx >= 24i64 {
+        return
+    }
+    let i: i64 = r.matching_peer_indexes[peer_idx.to_u64()]
+    if i < 0i64 || i >= meshblood.core.ClientACL.get_num_clients(r.acl) {
+        return
+    }
+    let c: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, i)
+    sensor_copy(mut dest_secret, c.shared_secret[0u64..32u64])
+}
+
+// ── Unique RTC timestamp (RTCClock::getCurrentTimeUnique) ────────────────────
+
+pub fn SensorMesh.get_current_time_unique<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>) -> u32 {
+    let now: u32 = r.rtc.get_current_time()
+    if now <= r.last_unique_ts {
+        r.last_unique_ts = r.last_unique_ts.wrapping_add(1u32)
+    } else {
+        r.last_unique_ts = now
+    }
+    r.last_unique_ts
+}
+
+// ── Anonymous login (SensorMesh.cpp 435-498, 627-654) ────────────────────────
+
+// uint8_t SensorMesh::handleLoginReq(sender, secret, sender_timestamp, data, is_flood).
+// `data` is the password bytes (starting at ANON_REQ payload[4]) including its NUL.
+// Returns the 13-byte login reply, or an empty Vec on refuse.
+pub fn SensorMesh.handle_login_req<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, sender: meshblood.core.Identity, secret: [u8],
+    sender_timestamp: u32, data: [u8], is_flood: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let idx: i64 = -1i64
+
+    // blank password: just check if sender is in ACL
+    if data.len() == 0u64 || data[0u64] == 0u8 {
+        idx = r.acl.get_client_idx(sender.pub_key)
+    } else {
+        let perms: u8 = meshblood.core.PERM_ACL_GUEST
+        let admin_pw: [u8; 16] = r.prefs.password
+        let ro_pw: [u8; 16] = r.prefs.ro_password
+        let guest_pw: [u8; 16] = r.prefs.guest_password
+        let pw_ok: bool = true
+        if sensor_password_eq(data, admin_pw) {
+            perms = meshblood.core.PERM_ACL_ADMIN
+        } else if ro_pw[0u64] != 0u8 && sensor_password_eq(data, ro_pw) {
+            perms = meshblood.core.PERM_ACL_READ_ONLY
+        } else if guest_pw[0u64] != 0u8 && sensor_password_eq(data, guest_pw) {
+            perms = meshblood.core.PERM_ACL_GUEST
+        } else {
+            pw_ok = false
+        }
+        if pw_ok {
+            let shared_pw: bool = perms != meshblood.core.PERM_ACL_ADMIN
+            let init_perms: u8 = if shared_pw { 0u8 } else { SENSOR_PERM_RECV_ALERTS_HI | SENSOR_PERM_RECV_ALERTS_LO }
+            idx = meshblood.core.ClientACL.put_client(mut r.acl, sender, init_perms, shared_pw)
+            if idx >= 0i64 {
+                let c: meshblood.core.ClientInfo = r.acl.clients[idx.to_u64()]
+                if sender_timestamp <= c.last_timestamp {
+                    return out   // e.g. replay attack; client table full -> idx < 0
+                }
+                c.last_timestamp = sender_timestamp
+                let saved: bool = c.permissions != 0u8 && !c.shared_login
+                if !shared_pw {
+                    if !saved {
+                        c.permissions = c.permissions | SENSOR_PERM_RECV_ALERTS_HI | SENSOR_PERM_RECV_ALERTS_LO
+                    }
+                    c.permissions = c.permissions | meshblood.core.PERM_ACL_ADMIN
+                    c.shared_login = false
+                    let until: u32 = r.clock.get_millis().to_u32()
+                        .wrapping_add(SENSOR_LAZY_CONTACTS_WRITE_DELAY.to_u32())
+                    r.dirty_contacts_expiry = until
+                } else if !saved {
+                    c.permissions = perms
+                    c.shared_login = true
+                }
+                sensor_copy(mut c.shared_secret, secret)
+                r.acl.clients[idx.to_u64()] = c
+            }
+        }
+    }
+    if idx < 0i64 {
+        return out
+    }
+
+    let c: meshblood.core.ClientInfo = r.acl.clients[idx.to_u64()]
+    c.last_activity = r.rtc.get_current_time()
+    if is_flood {
+        c.out_path_len = meshblood.core.OUT_PATH_UNKNOWN   // need to rediscover out_path
+    }
+    let id_admin: bool = c.is_admin()
+    let id_perms: u8 = c.permissions
+    r.acl.clients[idx.to_u64()] = c.clone()
+
+    let now: u32 = SensorMesh.get_current_time_unique(mut r)
+    let blob: [u8; 4] = [0u8; 4]
+    r.rng_random(mut blob[0u64..4u64])
+    let reply: [u8; 13] = [0u8; 13]
+    sensor_write_u32_le(mut reply, 0u64, now)
+    reply[4u64] = RESP_SERVER_LOGIN_OK
+    reply[5u64] = 0u8
+    reply[6u64] = if id_admin { 1u8 } else { 0u8 }
+    reply[7u64] = id_perms
+    sensor_copy(mut reply[8u64..12u64], blob[0u64..4u64])
+    reply[12u64] = SENSOR_FIRMWARE_VER_LEVEL
+    let k: u64 = 0u64
+    while k < 13u64 {
+        out.push(reply[k])
+        k += 1u64
+    }
+    out
+}
+
+// Recv region of a packet: the value upstream SensorMesh::onRecvPacket assigned:
+//   TRANSPORT_FLOOD -> region_map.findMatch(pkt, REGION_DENY_FLOOD)
+//   FLOOD           -> wildcard unless the wildcard has REGION_DENY_FLOOD set
+//   anything else   -> NULL (REGION_REF_NONE)
+pub fn sensor_recv_region<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, pkt: meshblood.core.Packet) -> i64 {
+    if pkt.route_type() == meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD {
+        return meshblood.core.RegionMap.find_match(mut r.region_map, pkt, meshblood.core.REGION_DENY_FLOOD)
+    }
+    if pkt.route_type() == meshblood.core.ROUTE_TYPE_FLOOD {
+        let wc: meshblood.core.RegionEntry = meshblood.core.RegionMap.get_wildcard(r.region_map)
+        if (wc.flags & meshblood.core.REGION_DENY_FLOOD) != 0u8 {
+            return meshblood.core.REGION_REF_NONE
+        }
+        return meshblood.core.REGION_REF_WILDCARD
+    }
+    meshblood.core.REGION_REF_NONE
+}
+
+// A region reference is the wildcard when it is REGION_REF_WILDCARD or names the id-0 entry.
+pub fn sensor_region_is_wildcard(regions: meshblood.core.RegionMap, region_ref: i64) -> bool {
+    if region_ref == meshblood.core.REGION_REF_WILDCARD {
+        return true
+    }
+    if region_ref < 0i64 {
+        return false
+    }
+    let e: meshblood.core.RegionEntry = meshblood.core.RegionMap.entry_of(regions, region_ref)
+    e.is_wildcard()
+}
+
+// void SensorMesh::onAnonDataRecv: only a login request (payload type ANON_REQ, first
+// password byte 0 or >= ' ') is answered; the reply is a PATH return for a flood request
+// or a RESPONSE datagram (sent as a scoped flood reply) for a direct one.
+pub fn SensorMesh.recv_anon_data<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, mut pkt: meshblood.core.Packet, secret: [u8],
+    sender: meshblood.core.Identity, data: [u8]) {
+    if pkt.payload_type() != meshblood.core.PAYLOAD_TYPE_ANON_REQ {
+        return
+    }
+    if !pkt.is_route_flood() {
+        r.recv_pkt_region = meshblood.core.REGION_REF_NONE
+    }
+    let len: u64 = data.len()
+    if len < 4u64 {
+        return
+    }
+    let timestamp: u32 = sensor_read_u32_le(data, 0u64)
+    let kind: u8 = if len > 4u64 { data[4u64] } else { 0u8 }   // data[len] = 0 upstream
+    if !(kind == 0u8 || kind >= 32u8) {
+        return   // unknown request type
+    }
+    let body_off: u64 = if len > 4u64 { 4u64 } else { len }
+    let reply: Vec<u8> = SensorMesh.handle_login_req(mut r, sender, secret, timestamp,
+        data[body_off..len], pkt.is_route_flood())
+    if reply.len() == 0u64 {
+        return
+    }
+    let phs: u8 = pkt.path_hash_size()
+    if pkt.is_route_flood() {
+        let s: SensorSend = SensorSend.new()
+        s.kind = SensorSendKind.PathReturn
+        s.route = SensorRoute.FloodReply
+        s.typ = meshblood.core.PAYLOAD_TYPE_RESPONSE
+        s.delay_millis = SENSOR_SERVER_RESPONSE_DELAY
+        s.path_hash_size = phs
+        s.dest = sender
+        sensor_copy(mut s.secret, secret)
+        sensor_send_data(mut s, reply.view_of())
+        s.path_len = pkt.path_len.to_u8()
+        sensor_copy(mut s.path, pkt.path)
+        s.recv_region = r.recv_pkt_region
+        r.pending_sends.push(s)
+    } else {
+        let s: SensorSend = SensorSend.new()
+        s.kind = SensorSendKind.Datagram
+        s.route = SensorRoute.FloodReply
+        s.typ = meshblood.core.PAYLOAD_TYPE_RESPONSE
+        s.delay_millis = SENSOR_SERVER_RESPONSE_DELAY
+        s.path_hash_size = phs
+        s.dest = sender
+        sensor_copy(mut s.secret, secret)
+        sensor_send_data(mut s, reply.view_of())
+        s.recv_region = r.recv_pkt_region
+        r.pending_sends.push(s)
+    }
+}
+
+// ── Alerts (SensorMesh.cpp 330-381, 866-878, loop 1176-1210) ─────────────────
+
+// The app's Trigger member equivalent: allocate a trigger slot, return its index.
+pub fn SensorMesh.new_trigger<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>) -> i64 {
+    r.triggers.push(Trigger.new())
+    (r.triggers.len() - 1u64).to_i64()
+}
+
+pub fn SensorMesh.trigger_active<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    r: SensorMesh<F, B, S, K, G, C, M, A, D>, trigger_idx: i64) -> bool {
+    if trigger_idx < 0i64 || trigger_idx.to_u64() >= r.triggers.len() {
+        return false
+    }
+    r.triggers[trigger_idx.to_u64()].is_triggered()
+}
+
+// void SensorMesh::alertIf(bool condition, Trigger& t, AlertPriority pri, const char* text)
+pub fn SensorMesh.alert_if<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, trigger_idx: i64, condition: bool, pri: u8, text: str) {
+    if trigger_idx < 0i64 || trigger_idx.to_u64() >= r.triggers.len() {
+        return
+    }
+    let t: Trigger = r.triggers[trigger_idx.to_u64()]
+    if condition {
+        if !t.is_triggered() && r.alert_tasks.len() < SENSOR_MAX_CONCURRENT_ALERTS {
+            meshblood.core.str_helper_strncpy(mut t.text, text)
+            t.pri = pri
+            t.send_expiry = 0u32               // signal that initial send is needed
+            t.attempt = 4u8
+            t.curr_contact_idx = -1i64         // start iterating thru contacts[]
+            r.triggers[trigger_idx.to_u64()] = t
+            r.alert_tasks.push(trigger_idx)
+        }
+    } else {
+        if t.is_triggered() {
+            t.text[0u64] = 0u8
+            r.triggers[trigger_idx.to_u64()] = t
+            // remove trigger_idx from the alert queue (upstream memmove)
+            let kept: Vec<i64> = []
+            let removed: bool = false
+            let i: u64 = 0u64
+            while i < r.alert_tasks.len() {
+                let v: i64 = r.alert_tasks[i]
+                if !removed && v == trigger_idx {
+                    removed = true
+                } else {
+                    kept.push(v)
+                }
+                i += 1u64
+            }
+            r.alert_tasks = kept
+        }
+    }
+}
+
+// void SensorMesh::sendAlert(const ClientInfo* c, Trigger* t): builds the TXT datagram
+// (timestamp, type/attempt byte, text), records the expected ACK hash for this attempt,
+// advances attempt and arms the ACK expiry; the datagram is sent direct when an out_path
+// is known, else scoped-flooded with the default scope.
+priv fn SensorMesh.send_alert<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, client: meshblood.core.ClientInfo, trigger_idx: i64) {
+    if trigger_idx < 0i64 || trigger_idx.to_u64() >= r.triggers.len() {
+        return
+    }
+    let t: Trigger = r.triggers[trigger_idx.to_u64()]
+    if t.attempt >= 4u8 {
+        return
+    }
+    let text_len: u64 = sensor_c_byte_len(t.text[0u64..184u64])
+    let data: Vec<u8> = []
+    let head: [u8; 5] = [0u8; 5]
+    sensor_write_u32_le(mut head, 0u64, t.timestamp)
+    head[4u64] = (meshblood.core.TXT_TYPE_PLAIN << 2u8) | (t.attempt & 3u8)
+    let h: u64 = 0u64
+    while h < 5u64 {
+        data.push(head[h])
+        h += 1u64
+    }
+    let k: u64 = 0u64
+    while k < text_len {
+        data.push(t.text[k])
+        k += 1u64
+    }
+
+    // calc expected ACK reply: sha256(timestamp || type/attempt || text, self pubkey)
+    let exp: [u8; 4] = [0u8; 4]
+    meshblood.core.sha256_two(mut exp[0u64..4u64], data.view_of(), r.self_id.pub_key)
+    t.expected_acks[t.attempt.to_u64()] = sensor_read_u32_le(exp, 0u64)
+    t.attempt = t.attempt.wrapping_add(1u8)
+    let now_ms: u32 = r.clock.get_millis().to_u32()
+    t.send_expiry = now_ms.wrapping_add(SENSOR_ALERT_ACK_EXPIRY_MILLIS)
+    r.triggers[trigger_idx.to_u64()] = t
+
+    let s: SensorSend = SensorSend.new()
+    s.kind = SensorSendKind.Datagram
+    s.typ = meshblood.core.PAYLOAD_TYPE_TXT_MSG
+    s.delay_millis = 0u32
+    s.dest = client.id
+    sensor_copy(mut s.secret, client.shared_secret)
+    sensor_send_data(mut s, data.view_of())
+    if client.out_path_len != meshblood.core.OUT_PATH_UNKNOWN {
+        s.route = SensorRoute.Direct
+        s.path_len = client.out_path_len
+        s.path = client.out_path
+    } else {
+        s.route = SensorRoute.ScopedFlood
+        s.scope = r.default_scope
+        s.path_hash_size = r.prefs.custom.fallback.values.path_hash_mode + 1u8
+    }
+    r.pending_sends.push(s)
+}
+
+// The alert block of SensorMesh::loop: the head of alert_tasks advances through the ACL
+// contacts that want this priority. Low-priority alerts start at attempt 3 (one try).
+pub fn SensorMesh.process_alerts<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>) {
+    if r.alert_tasks.len() == 0u64 {
+        return
+    }
+    let now_ms: u32 = r.clock.get_millis().to_u32()
+    let ti: i64 = r.alert_tasks[0u64]
+    if ti < 0i64 || ti.to_u64() >= r.triggers.len() {
+        return
+    }
+    let t: Trigger = r.triggers[ti.to_u64()]
+    if !sensor_millis_passed(now_ms, t.send_expiry) {
+        return
+    }
+    let num: i64 = meshblood.core.ClientACL.get_num_clients(r.acl)
+    if t.attempt >= 4u8 {
+        t.curr_contact_idx = t.curr_contact_idx + 1i64
+        if t.curr_contact_idx >= num {
+            // no more contacts to try: remove t from the queue (text is left set)
+            r.triggers[ti.to_u64()] = t
+            let kept: Vec<i64> = []
+            let i: u64 = 1u64
+            while i < r.alert_tasks.len() {
+                kept.push(r.alert_tasks[i])
+                i += 1u64
+            }
+            r.alert_tasks = kept
+        } else if t.curr_contact_idx < 0i64 {
+            t.curr_contact_idx = -1i64
+            r.triggers[ti.to_u64()] = t
+        } else {
+            r.triggers[ti.to_u64()] = t.clone()
+            let c: meshblood.core.ClientInfo = r.acl.clients[t.curr_contact_idx.to_u64()].clone()
+            let pri_mask: u8 = if t.pri == SENSOR_HIGH_PRI_ALERT {
+                SENSOR_PERM_RECV_ALERTS_HI
+            } else {
+                SENSOR_PERM_RECV_ALERTS_LO
+            }
+            if (c.permissions & pri_mask) != 0u8 {   // contact wants alert
+                let start_attempt: u8 = if t.pri == SENSOR_LOW_PRI_ALERT { 3u8 } else { 0u8 }
+                t.attempt = start_attempt
+                t.timestamp = SensorMesh.get_current_time_unique(mut r)
+                r.triggers[ti.to_u64()] = t
+                SensorMesh.send_alert(mut r, c, ti)
+            }
+            // else: next contact tested in the next loop pass
+        }
+    } else {
+        if t.curr_contact_idx >= 0i64 && t.curr_contact_idx < num {
+            let c: meshblood.core.ClientInfo = r.acl.clients[t.curr_contact_idx.to_u64()]
+            SensorMesh.send_alert(mut r, c, ti)
+        } else {
+            t.attempt = 4u8   // contact list changed: next pass removes t
+            r.triggers[ti.to_u64()] = t
+        }
+    }
+}
+
+// void SensorMesh::onAckRecv(Packet*, uint32_t ack_crc): an ACK matching one of the head
+// alert task's expected ACKs moves it to the next contact and stops the retransmit.
+pub fn SensorMesh.recv_ack<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, mut pkt: meshblood.core.Packet, ack_crc: u32) {
+    if r.alert_tasks.len() == 0u64 {
+        return
+    }
+    let ti: i64 = r.alert_tasks[0u64]
+    if ti < 0i64 || ti.to_u64() >= r.triggers.len() {
+        return
+    }
+    let t: Trigger = r.triggers[ti.to_u64()]
+    let i: u64 = 0u64
+    while i < t.attempt.to_u64() && i < 4u64 {
+        if ack_crc == t.expected_acks[i] {
+            t.attempt = 4u8
+            t.send_expiry = 0u32
+            r.triggers[ti.to_u64()] = t
+            pkt.mark_do_not_retransmit()
+            return
+        }
+        i += 1u64
+    }
+}
+
+// ── Peer data (SensorMesh.cpp 693-806) ───────────────────────────────────────
+
+// SensorMesh::onPeerDataRecv: a PEER REQ is served inline (handleRequest has no
+// dispatcher dependency unlike the repeater/room servers), an admin TXT is the CLI.
+pub fn SensorMesh.recv_peer_data<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, mut pkt: meshblood.core.Packet, typ: u8, sender_idx: i64,
+    secret: [u8], data: [u8]) {
+    if !pkt.is_route_flood() {
+        r.recv_pkt_region = meshblood.core.REGION_REF_NONE
+    }
+    if sender_idx < 0i64 || sender_idx >= 24i64 {
+        return
+    }
+    let i: i64 = r.matching_peer_indexes[sender_idx.to_u64()]
+    if i < 0i64 || i >= meshblood.core.ClientACL.get_num_clients(r.acl) {
+        return
+    }
+    let client: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, i)
+    let len: u64 = data.len()
+
+    if typ == meshblood.core.PAYLOAD_TYPE_REQ {
+        if len < 5u64 {
+            return
+        }
+        let timestamp: u32 = sensor_read_u32_le(data, 0u64)
+        if timestamp > client.last_timestamp {   // prevent replay attacks
+            let recv_region: i64 = r.recv_pkt_region
+            let req_type: u8 = data[4u64]
+            let reply: Vec<u8> = SensorMesh.handle_request(mut r, i, timestamp, req_type,
+                data[5u64..len], recv_region)
+            if reply.len() == 0u64 {
+                return   // invalid command
+            }
+            let c: meshblood.core.ClientInfo = r.acl.clients[i.to_u64()]
+            c.last_timestamp = timestamp
+            c.last_activity = r.rtc.get_current_time()
+            r.acl.clients[i.to_u64()] = c.clone()
+
+            let phs: u8 = pkt.path_hash_size()
+            if pkt.is_route_flood() {
+                let s: SensorSend = SensorSend.new()
+                s.kind = SensorSendKind.PathReturn
+                s.route = SensorRoute.FloodReply
+                s.typ = meshblood.core.PAYLOAD_TYPE_RESPONSE
+                s.delay_millis = SENSOR_SERVER_RESPONSE_DELAY
+                s.path_hash_size = phs
+                s.dest = c.id
+                sensor_copy(mut s.secret, secret)
+                sensor_send_data(mut s, reply.view_of())
+                s.path_len = pkt.path_len.to_u8()
+                sensor_copy(mut s.path, pkt.path)
+                s.recv_region = r.recv_pkt_region
+                r.pending_sends.push(s)
+            } else {
+                let s: SensorSend = SensorSend.new()
+                s.kind = SensorSendKind.Datagram
+                s.typ = meshblood.core.PAYLOAD_TYPE_RESPONSE
+                s.delay_millis = SENSOR_SERVER_RESPONSE_DELAY
+                s.dest = c.id
+                sensor_copy(mut s.secret, secret)
+                sensor_send_data(mut s, reply.view_of())
+                if c.out_path_len != meshblood.core.OUT_PATH_UNKNOWN {
+                    s.route = SensorRoute.Direct
+                    s.path_len = c.out_path_len
+                    s.path = c.out_path
+                } else {
+                    s.route = SensorRoute.FloodReply
+                    s.path_hash_size = phs
+                    s.recv_region = r.recv_pkt_region
+                }
+                r.pending_sends.push(s)
+            }
+        }
+        return
+    }
+
+    if typ == meshblood.core.PAYLOAD_TYPE_TXT_MSG && len > 5u64 && client.is_admin() {
+        let sender_timestamp: u32 = sensor_read_u32_le(data, 0u64)
+        let flags: u8 = data[4u64] >> 2u8
+        if !meshblood.core.is_valid_utf8_text_and_padding(data[5u64..len]) {
+            r.err_events = r.err_events | meshblood.core.ERR_EVENT_DIAG1
+            return
+        }
+        let text_len: u64 = sensor_c_byte_len(data[5u64..len])
+        if r.reply_echo.matches(data[0u64..5u64 + text_len]) {
+            return   // text is our own CLI reply
+        }
+        if !(sender_timestamp > client.last_timestamp) {
+            return   // prevent replay attacks
+        }
+        if flags == meshblood.core.TXT_TYPE_PLAIN {
+            // handleIncomingMsg default returns false (main.cpp's MyMesh does not override
+            // it): an unhandled ADMIN plain message is dropped with no ACK and no state
+            // change.
+            return
+        }
+        if flags == meshblood.core.TXT_TYPE_CLI_DATA || flags == meshblood.core.TXT_TYPE_CLI_COMMAND {
+            let c: meshblood.core.ClientInfo = r.acl.clients[i.to_u64()]
+            c.last_timestamp = sender_timestamp
+            c.last_activity = r.rtc.get_current_time()
+            r.acl.clients[i.to_u64()] = c.clone()
+
+            let command: str = sensor_cstr(data[5u64..len])
+            let reply: str = SensorMesh.handle_command_core(mut r, sender_timestamp, command,
+                SensorDispatchStats.new())
+            if reply.len() > 0u64 {
+                // 5-byte datagram header + up to 163 reply bytes (temp[169], reply at 5)
+                let t_ts: u32 = SensorMesh.get_current_time_unique(mut r)
+                let ts_out: u32 = if t_ts == sender_timestamp { t_ts.wrapping_add(1u32) } else { t_ts }
+                let temp: Vec<u8> = []
+                sensor_push_u32(mut temp, ts_out)
+                temp.push(meshblood.core.TXT_TYPE_CLI_DATA << 2u8)
+                let cap: u64 = std.num.min(reply.len(), 163u64)
+                let m2: u64 = 0u64
+                while m2 < cap {
+                    temp.push(reply.byte(m2))
+                    m2 += 1u64
+                }
+                r.reply_echo.note(temp.view_of())
+                let s: SensorSend = SensorSend.new()
+                s.kind = SensorSendKind.Datagram
+                s.typ = meshblood.core.PAYLOAD_TYPE_TXT_MSG
+                s.delay_millis = SENSOR_CLI_REPLY_DELAY_MILLIS
+                s.dest = c.id
+                sensor_copy(mut s.secret, secret)
+                sensor_send_data(mut s, temp.view_of())
+                if c.out_path_len == meshblood.core.OUT_PATH_UNKNOWN {
+                    s.route = SensorRoute.FloodReply
+                    s.path_hash_size = pkt.path_hash_size()
+                    s.recv_region = r.recv_pkt_region
+                } else {
+                    s.route = SensorRoute.Direct
+                    s.path_len = c.out_path_len
+                    s.path = c.out_path
+                }
+                r.pending_sends.push(s)
+            }
+        }
+        return
+    }
+}
+
+// ── Peer path, ACK and control data (SensorMesh.cpp 811-878) ─────────────────
+
+// bool SensorMesh::onPeerPathRecv: store the path to the contact for sendDirect(), update
+// last_activity, dirty the ACL for an admin out_path change; never a reciprocal path.
+pub fn SensorMesh.recv_peer_path<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, mut pkt: meshblood.core.Packet, sender_idx: i64,
+    secret: [u8], path: [u8], path_len: u8, extra_type: u8, extra: [u8]) -> bool {
+    let _ = secret
+    let _ = extra_type
+    let _ = extra
+    if !pkt.is_route_flood() {
+        r.recv_pkt_region = meshblood.core.REGION_REF_NONE
+    }
+    if sender_idx < 0i64 || sender_idx >= 24i64 {
+        return false
+    }
+    let i: i64 = r.matching_peer_indexes[sender_idx.to_u64()]
+    if i < 0i64 || i >= meshblood.core.ClientACL.get_num_clients(r.acl) {
+        return false
+    }
+    let c: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, i)
+    c.out_path_len = meshblood.core.Packet.copy_path(mut c.out_path, path, path_len)
+    c.last_activity = r.rtc.get_current_time()
+    r.acl.clients[i.to_u64()] = c.clone()
+    if c.is_admin() {
+        // only save contacts (of this out_path change) if this is an admin
+        let until: u32 = r.clock.get_millis().to_u32()
+            .wrapping_add(SENSOR_LAZY_CONTACTS_WRITE_DELAY.to_u32())
+        r.dirty_contacts_expiry = until
+    }
+    false
+}
+
+// void SensorMesh::onControlDataRecv(Packet*): DISCOVER_REQ (upper 4 bits 0x80) answers
+// with a zero-hop DISCOVER_RESP for the SENSOR type (low 4 bits 4) when the filter asks
+// for sensors and our discovery_mod_timestamp is at least `since`. There is no rate
+// limiter in SensorMesh (the cpp has a TODO).
+pub fn SensorMesh.recv_control_data<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, mut pkt: meshblood.core.Packet) {
+    r.recv_pkt_region = meshblood.core.REGION_REF_NONE
+    let plen: u64 = pkt.payload_len.to_u64()
+    if plen == 0u64 {
+        return
+    }
+    let typ: u8 = pkt.payload[0u64] & 0xF0u8
+    if typ == SENSOR_CTL_TYPE_NODE_DISCOVER_REQ && plen >= 6u64 {
+        let filter: u8 = pkt.payload[1u64]
+        let tag: u32 = sensor_read_u32_le(pkt.payload, 2u64)
+        let since: u32 = if plen >= 10u64 { sensor_read_u32_le(pkt.payload, 6u64) } else { 0u32 }
+        if (filter & (1u8 << (meshblood.core.ADV_TYPE_SENSOR & 7u8))) != 0u8
+            && r.prefs.discovery_mod_timestamp >= since {
+            let prefix_only: bool = (pkt.payload[0u64] & 1u8) != 0u8
+            let data: [u8; 38] = [0u8; 38]
+            data[0u64] = SENSOR_CTL_TYPE_NODE_DISCOVER_RESP | meshblood.core.ADV_TYPE_SENSOR
+            data[1u64] = pkt.snr.to_u8()   // inbound SNR (x 4)
+            sensor_write_u32_le(mut data, 2u64, tag)
+            sensor_copy(mut data[6u64..38u64], r.self_id.pub_key[0u64..32u64])
+            let n: u64 = if prefix_only { 14u64 } else { 38u64 }
+            let s: SensorSend = SensorSend.new()
+            s.kind = SensorSendKind.Control
+            s.route = SensorRoute.Direct
+            s.delay_millis = SensorMesh.control_retransmit_delay(mut r, n) * 4u32
+            let k: u64 = 0u64
+            while k < n {
+                s.data.push(data[k])
+                k += 1u64
+            }
+            r.pending_sends.push(s)
+        }
+    }
+}
+
+// getRetransmitDelay(Packet* with path_len 0 and payload_len `payload_len`) — the
+// random delay the DISCOVER_RESP packet would get (widened x4 at the call site).
+pub fn SensorMesh.control_retransmit_delay<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, payload_len: u64) -> u32 {
+    let tmp: meshblood.core.Packet = meshblood.core.Packet.new()
+    tmp.payload_len = payload_len.to_u16()
+    SensorMesh.get_retransmit_delay(mut r, tmp)
+}
+
+// ── handleRequest (SensorMesh.cpp 205-321) ───────────────────────────────────
+
+// uint8_t SensorMesh::handleRequest(ClientInfo* from, uint32_t sender_timestamp,
+// uint8_t req_type, uint8_t* payload, size_t payload_len). `req_type` is the request
+// type byte (data[4]) and `payload` the bytes after it (data[5..]), exactly upstream's
+// split; the reply starts with the sender_timestamp tag, or is empty for an
+// unknown/refused request.
+pub fn SensorMesh.handle_request<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, client_idx: i64, sender_timestamp: u32,
+    req_type: u8, payload: [u8], recv_region: i64) -> Vec<u8> {
+    let plen: u64 = payload.len()
+    let client: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, client_idx)
+    let perms: u8 = if client.is_admin() { 0xFFu8 } else { client.permissions }
+
+    if req_type == SENSOR_REQ_TYPE_GET_TELEMETRY_DATA {
+        let reserved: u8 = if plen > 0u64 { payload[0u64] } else { 0u8 }
+        let perm_mask: u8 = 0xFFu8 ^ reserved   // first reserved byte is an inverse mask
+        SensorMesh.telem_reset(mut r)
+        let batt: f32 = r.board.get_batt_milli_volts().to_f32() / 1000.0f32
+        SensorMesh.telem_add_voltage(mut r, SENSOR_TELEM_CHANNEL_SELF, batt)
+        // query other sensors -- target specific
+        let mask: u8 = if (perms & meshblood.core.PERM_ACL_ROLE_MASK) == meshblood.core.PERM_ACL_GUEST {
+            0u8   // just base telemetry allowed
+        } else if client.shared_login {
+            perm_mask & (0xFFu8 ^ SENSOR_TELEM_PERM_LOCATION)   // shared login: no location
+        } else {
+            perm_mask
+        }
+        SensorMesh.telem_query_sensors(mut r, mask)
+        let temp: f32 = r.board.get_mcu_temperature()
+        if temp == temp {   // !isnan(temperature)
+            SensorMesh.telem_add_temperature(mut r, SENSOR_TELEM_CHANNEL_SELF, temp)
+        }
+        let out: Vec<u8> = []
+        sensor_push_u32(mut out, sender_timestamp)
+        let tlen: u64 = r.telemetry_len.to_u64()
+        let k: u64 = 0u64
+        while k < tlen {
+            out.push(r.telemetry[k])
+            k += 1u64
+        }
+        return out
+    }
+
+    if req_type == SENSOR_REQ_TYPE_GET_AVG_MIN_MAX
+        && (perms & meshblood.core.PERM_ACL_ROLE_MASK) >= meshblood.core.PERM_ACL_READ_ONLY {
+        if plen < 10u64 {
+            return []   // start/end seconds and both reserved bytes are read upstream
+        }
+        let start_secs_ago: u32 = sensor_read_u32_le(payload, 0u64)
+        let end_secs_ago: u32 = sensor_read_u32_le(payload, 4u64)
+        let res1: u8 = payload[8u64]
+        let res2: u8 = payload[9u64]
+        let data: Vec<MinMaxAvg> = if res1 == 0u8 && res2 == 0u8 {
+            SensorMesh.query_series_data(mut r, start_secs_ago, end_secs_ago, 8u64)
+        } else {
+            []
+        }
+        let out: Vec<u8> = []
+        sensor_push_u32(mut out, sender_timestamp)
+        let now: u32 = r.rtc.get_current_time()
+        sensor_push_u32(mut out, now)
+        let i: u64 = 0u64
+        while i < data.len() {
+            let d: MinMaxAvg = data[i]
+            let lsz: u8 = lpp_data_size(d.lpp_type)
+            let mult: u32 = lpp_multiplier(d.lpp_type)
+            let sgn: bool = lpp_is_signed(d.lpp_type)
+            if out.len() + 2u64 + 3u64 * lsz.to_u64() > 180u64 {
+                break   // bound the 180-byte reply body (upstream reply_data is 184 total)
+            }
+            out.push(d.channel)
+            out.push(d.lpp_type)
+            let vb: [u8; 9] = [0u8; 9]
+            let n1: u8 = lpp_put_float(mut vb[0u64..lsz.to_u64()], d.min, lsz, mult, sgn)
+            let k1: u64 = 0u64
+            while k1 < n1.to_u64() {
+                out.push(vb[k1])
+                k1 += 1u64
+            }
+            let vb2: [u8; 9] = [0u8; 9]
+            let n2: u8 = lpp_put_float(mut vb2[0u64..lsz.to_u64()], d.max, lsz, mult, sgn)
+            let k2: u64 = 0u64
+            while k2 < n2.to_u64() {
+                out.push(vb2[k2])
+                k2 += 1u64
+            }
+            let vb3: [u8; 9] = [0u8; 9]
+            let n3: u8 = lpp_put_float(mut vb3[0u64..lsz.to_u64()], d.avg, lsz, mult, sgn)
+            let k3: u64 = 0u64
+            while k3 < n3.to_u64() {
+                out.push(vb3[k3])
+                k3 += 1u64
+            }
+            i += 1u64
+        }
+        return out
+    }
+
+    if req_type == SENSOR_REQ_TYPE_GET_ACCESS_LIST
+        && (perms & meshblood.core.PERM_ACL_ROLE_MASK) == meshblood.core.PERM_ACL_ADMIN
+        && plen >= 2u64 {
+        let res1: u8 = payload[0u64]
+        let res2: u8 = payload[1u64]
+        if res1 == 0u8 && res2 == 0u8 {
+            let out: Vec<u8> = []
+            sensor_push_u32(mut out, sender_timestamp)
+            let total: i64 = meshblood.core.ClientACL.get_num_clients(r.acl)
+            let i: i64 = 0i64
+            while i < total && out.len() + 7u64 <= 180u64 {
+                let c: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, i)
+                if c.permissions != 0u8 {   // skip deleted entries
+                    let k: u64 = 0u64
+                    while k < 6u64 {        // just 6-byte pub_key prefix
+                        out.push(c.id.pub_key[k])
+                        k += 1u64
+                    }
+                    out.push(c.permissions)
+                }
+                i += 1i64
+            }
+            return out
+        }
+        return []
+    }
+
+    if req_type == SENSOR_REQ_TYPE_SUBSCRIBE && plen >= 8u64
+        && (perms & meshblood.core.PERM_ACL_ROLE_MASK) >= meshblood.core.PERM_ACL_READ_ONLY {
+        let push_tag: u32 = sensor_read_u32_le(payload, 0u64)
+        let timeout_secs: u16 = sensor_read_u16_le(payload, 4u64)
+        let min_deltas_len: u8 = payload[7u64]
+        let rref: i64 = if recv_region != meshblood.core.REGION_REF_NONE
+            && !sensor_region_is_wildcard(r.region_map, recv_region) {
+            recv_region   // use request scope
+        } else {
+            meshblood.core.RegionMap.get_default_region(r.region_map)   // use default scope
+        }
+        // The 14-byte min_deltas slot zeroed, then the supplied bytes (a short payload
+        // leaves the tail zero instead of reading past it).
+        let deltas: [u8; 14] = [0u8; 14]
+        let avail: u64 = if plen > 8u64 { plen - 8u64 } else { 0u64 }
+        let copy_n: u64 = std.num.min(std.num.min(avail, min_deltas_len.to_u64()), 14u64)
+        let ci: u64 = 0u64
+        while ci < copy_n {
+            deltas[ci] = payload[8u64 + ci]
+            ci += 1u64
+        }
+        let out: Vec<u8> = []
+        sensor_push_u32(mut out, sender_timestamp)
+        // upstream memcpy's push_tag before the validity check, so it is stored even on the error path
+        let c0: meshblood.core.ClientInfo = r.acl.clients[client_idx.to_u64()]
+        c0.extra.sensor.push_tag = push_tag
+        r.acl.clients[client_idx.to_u64()] = c0
+        if rref != meshblood.core.REGION_REF_NONE && min_deltas_len >= 3u8 && min_deltas_len <= 14u8
+            && !(client.shared_login && sensor_has_gps_delta(deltas[0u64..min_deltas_len.to_u64()], min_deltas_len)) {
+            let scope: meshblood.core.RegionEntry = meshblood.core.RegionMap.entry_of(r.region_map, rref)
+            let now: u32 = r.rtc.get_current_time()
+            let c: meshblood.core.ClientInfo = r.acl.clients[client_idx.to_u64()]
+            c.extra.sensor.scope_region_id = scope.id
+            c.extra.sensor.expiry_timestamp = now.wrapping_add(timeout_secs.to_u32())
+            c.extra.sensor.min_deltas_len = min_deltas_len
+            let k: u64 = 0u64
+            while k < min_deltas_len.to_u64() && k < 14u64 {
+                c.extra.sensor.min_deltas[k] = deltas[k]
+                k += 1u64
+            }
+            r.acl.clients[client_idx.to_u64()] = c
+            // reply with actual expiry seconds (we could modify/impose restriction)
+            let head: [u8; 2] = [0u8; 2]
+            sensor_write_u16_le(mut head, 0u64, timeout_secs)
+            out.push(head[0u64])
+            out.push(head[1u64])
+            out.push(0u8)   // reserved
+            out.push(0u8)
+            // reply with name of scope that will be used
+            let name: str = scope.name_text()
+            let n: u64 = 0u64
+            while n < name.len() && out.len() < 180u64 {
+                out.push(name.byte(n))
+                n += 1u64
+            }
+            return out
+        }
+        // expiry secs (0 for error)
+        out.push(0u8)
+        out.push(0u8)
+        out.push(0u8)
+        out.push(0u8)
+        return out
+    }
+
+    if req_type == SENSOR_REQ_TYPE_UNSUBSCRIBE
+        && (perms & meshblood.core.PERM_ACL_ROLE_MASK) >= meshblood.core.PERM_ACL_READ_ONLY {
+        let c: meshblood.core.ClientInfo = r.acl.clients[client_idx.to_u64()]
+        c.extra.sensor.scope_region_id = 0u16
+        c.extra.sensor.push_tag = 0u32
+        c.extra.sensor.expiry_timestamp = 0u32
+        c.extra.sensor.min_deltas_len = 0u8
+        r.acl.clients[client_idx.to_u64()] = c
+        let out: Vec<u8> = []
+        sensor_push_u32(mut out, sender_timestamp)
+        let k: u64 = 0u64
+        while k < 8u64 {   // success
+            out.push(0u8)
+            k += 1u64
+        }
+        let blob: [u8; 2] = [0u8; 2]
+        r.rng_random(mut blob[0u64..2u64])
+        out.push(blob[0u64])
+        out.push(blob[1u64])
+        return out
+    }
+    []   // unknown command
+}
+
+// The MyMesh::querySeriesData the simple_sensor app implements (battery_data only, 1
+// entry): in Blood the role owns the registered series table and returns one MinMaxAvg
+// per series, capped at max_num (and at the 8-entry stack array of handleRequest).
+pub fn SensorMesh.query_series_data<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, start_secs_ago: u32, end_secs_ago: u32,
+    max_num: u64) -> Vec<MinMaxAvg> {
+    let out: Vec<MinMaxAvg> = []
+    let now: u32 = r.rtc.get_current_time()
+    let i: u64 = 0u64
+    while i < r.series.len() && out.len() < max_num && out.len() < 8u64 {
+        let s: TimeSeriesData = r.series[i].series
+        out.push(TimeSeriesData.calc_min_max_avg(s, now, start_secs_ago, end_secs_ago,
+            r.series[i].channel, r.series[i].lpp_type))
+        i += 1u64
+    }
+    out
+}
+
+// Register a monitored time series (models the MyMesh TimeSeriesData member + its
+// querySeriesData mapping to one LPP channel/type).
+pub fn SensorMesh.add_series<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, num_slots: u64, interval_secs: u32, channel: u8,
+    lpp_type: u8) -> i64 {
+    let sc: SeriesChannel = SeriesChannel {
+        series: TimeSeriesData.new(num_slots, interval_secs),
+        channel: channel,
+        lpp_type: lpp_type,
+    }
+    r.series.push(sc)
+    (r.series.len() - 1u64).to_i64()
+}
+
+// MyMesh::onSensorDataRead's battery_data.recordData(getRTCClock(), value) equivalent:
+// sample `value` into series `series_idx` at the current RTC time.
+pub fn SensorMesh.record_series<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, series_idx: i64, value: f32) {
+    if series_idx < 0i64 || series_idx.to_u64() >= r.series.len() {
+        return
+    }
+    let i: u64 = series_idx.to_u64()
+    let slots: u64 = r.series[i].series.data.len()
+    if slots == 0u64 {
+        return
+    }
+    let now: u32 = r.rtc.get_current_time()
+    let interval: u32 = r.series[i].series.interval_secs
+    if now >= r.series[i].series.last_timestamp.wrapping_add(interval) {
+        r.series[i].series.last_timestamp = now
+        let at: u64 = r.series[i].series.next
+        r.series[i].series.data[at] = value
+        r.series[i].series.next = (at + 1u64) % slots
+    }
+}
+
+// ── Sending helpers ──────────────────────────────────────────────────────────
+
+// uint32_t SensorMesh::sendAckTo(dest, ack_hash, path_hash_size): an unknown out_path
+// acks with a scoped flood of the default scope; otherwise direct, with the (always 0 for
+// SensorMesh) extra multi-ACK transmissions first.
+pub fn SensorMesh.send_ack_to<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, dest: meshblood.core.ClientInfo, ack_hash: [u8; 4],
+    path_hash_size: u8) {
+    if dest.out_path_len == meshblood.core.OUT_PATH_UNKNOWN {
+        let s: SensorSend = SensorSend.new()
+        s.kind = SensorSendKind.Ack
+        s.route = SensorRoute.ScopedFlood
+        s.typ = meshblood.core.PAYLOAD_TYPE_ACK
+        s.delay_millis = SENSOR_TXT_ACK_DELAY
+        s.path_hash_size = path_hash_size
+        s.scope = r.default_scope
+        sensor_send_data(mut s, ack_hash)
+        r.pending_sends.push(s)
+    } else {
+        let d: u32 = SENSOR_TXT_ACK_DELAY
+        let extra: u8 = SensorMesh.extra_ack_transmit_count(r)
+        if extra > 0u8 {
+            let m1: SensorSend = SensorSend.new()
+            m1.kind = SensorSendKind.MultiAck
+            m1.route = SensorRoute.Direct
+            m1.delay_millis = d
+            m1.path_len = dest.out_path_len
+            m1.path = dest.out_path
+            sensor_send_data(mut m1, ack_hash)
+            r.pending_sends.push(m1)
+            d = d + 300u32
+        }
+        let s: SensorSend = SensorSend.new()
+        s.kind = SensorSendKind.Ack
+        s.route = SensorRoute.Direct
+        s.typ = meshblood.core.PAYLOAD_TYPE_ACK
+        s.delay_millis = d
+        s.path_len = dest.out_path_len
+        s.path = dest.out_path
+        sensor_send_data(mut s, ack_hash)
+        r.pending_sends.push(s)
+    }
+}
+
+// void sendFloodScoped(const TransportKey& scope, Packet*, delay, path_hash_size)
+pub fn sensor_send_flood_scoped<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher,
+    scope: meshblood.core.TransportKey, move pkt: meshblood.core.Packet, delay_millis: u32, path_hash_size: u8) {
+    if scope.is_null() {
+        meshblood.core.Mesh.send_flood(mut m, mut r, mut d, move pkt, delay_millis, path_hash_size)
+    } else {
+        let codes: [u16; 2] = [0u16, 0u16]
+        codes[0u64] = scope.calc_transport_code(pkt)
+        codes[1u64] = 0u16   // REVISIT upstream: 'home' Region for sender/return region
+        meshblood.core.Mesh.send_flood_codes(mut m, mut r, mut d, move pkt, codes, delay_millis, path_hash_size)
+    }
+}
+
+// void sendFloodReply(Packet*, delay, path_hash_size): same scope as the request when the
+// request's region resolved, else the default scope, else unscoped.
+pub fn sensor_send_flood_reply<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher,
+    move pkt: meshblood.core.Packet, recv_region: i64, delay_millis: u32, path_hash_size: u8) {
+    let keys: [meshblood.core.TransportKey; 1] = [meshblood.core.TransportKey.new(); 1]
+    let is_wildcard: bool = recv_region != meshblood.core.REGION_REF_NONE
+        && sensor_region_is_wildcard(r.region_map, recv_region)
+    let req_scope_known: bool = false
+    if recv_region != meshblood.core.REGION_REF_NONE && !is_wildcard {
+        let entry: meshblood.core.RegionEntry = meshblood.core.RegionMap.entry_of(r.region_map, recv_region)
+        let num: i64 = meshblood.core.RegionMap.get_transport_keys_for(mut r.region_map, entry, mut keys)
+        if num > 0i64 {
+            req_scope_known = true
+        }
+    }
+    let default_known: bool = !r.default_scope.is_null()
+    let scope = meshblood.routing.choose_reply_scope(req_scope_known, is_wildcard, default_known)
+    match scope {
+        .Request => sensor_send_flood_scoped(mut r, mut m, mut d, keys[0u64], move pkt, delay_millis, path_hash_size),
+        .Default => {
+            let dk: meshblood.core.TransportKey = r.default_scope
+            sensor_send_flood_scoped(mut r, mut m, mut d, dk, move pkt, delay_millis, path_hash_size)
+        },
+        .None => meshblood.core.Mesh.send_flood(mut m, mut r, mut d, move pkt, delay_millis, path_hash_size)
+    }
+}
+
+// ── CLI callbacks adapter (upstream SensorMesh : public CommonCLICallbacks) ──
+
+@derive(Copy)
+pub struct SensorAdvertRequest {
+    pub delay_millis: i32,
+    pub flood: bool,
+}
+
+@derive(Copy)
+pub struct SensorTempRadio {
+    pub freq: f32,
+    pub bw: f32,
+    pub sf: u8,
+    pub cr: u8,
+    pub timeout_mins: i32,
+}
+
+// One CLI invocation: the synchronous answers the callbacks must give plus the intents
+// the role applies afterwards.
+pub struct SensorCli {
+    pub self_id: meshblood.core.LocalIdentity,
+    pub neighbours_reply: str,
+    pub stats_core: str,
+    pub stats_radio: str,
+    pub stats_packets: str,
+    pub save_requested: bool,
+    pub advert: Option<SensorAdvertRequest>,
+    pub advert_interval: Option<u8>,
+    pub flood_advert_interval: Option<u8>,
+    pub tx_power: Option<i8>,
+    pub identity: meshblood.core.LocalIdentity,
+    pub save_identity_req: bool,
+    pub temp_radio: Option<SensorTempRadio>,
+    pub start_regions_load: bool,
+    pub save_regions: bool,
+    pub save_regions_ok: bool,
+    pub default_changed: bool,
+    pub default_region: Option<meshblood.core.RegionEntry>,
+}
+
+pub fn SensorCli.new() -> SensorCli {
+    SensorCli {
+        self_id: meshblood.core.LocalIdentity.new(),
+        neighbours_reply: "not supported",
+        stats_core: "",
+        stats_radio: "",
+        stats_packets: "",
+        save_requested: false,
+        advert: Option.None,
+        advert_interval: Option.None,
+        flood_advert_interval: Option.None,
+        tx_power: Option.None,
+        identity: meshblood.core.LocalIdentity.new(),
+        save_identity_req: false,
+        temp_radio: Option.None,
+        start_regions_load: false,
+        save_regions: false,
+        save_regions_ok: false,
+        default_changed: false,
+        default_region: Option.None,
+    }
+}
+
+impl meshblood.core.CommonCliCallbacks for SensorCli {
+    fn save_prefs(mut c: Self, mut prefs: meshblood.core.CliNodePrefs) {
+        let _ = prefs
+        c.save_requested = true
+    }
+    fn get_firmware_ver(mut c: Self) -> str {
+        let _ = c
+        SENSOR_FIRMWARE_VERSION
+    }
+    fn get_build_date(mut c: Self) -> str {
+        let _ = c
+        SENSOR_FIRMWARE_BUILD_DATE
+    }
+    fn get_role(mut c: Self) -> str {
+        let _ = c
+        "sensor"
+    }
+    // Upstream formatFileSystem formats the platform filesystem. The `erase` reply is
+    // known synchronously, so SensorMesh.handle_command_core formats first and this
+    // adapter (which owns no storage) returns false.
+    fn format_file_system(mut c: Self) -> bool {
+        let _ = c
+        false
+    }
+    fn send_self_advertisement(mut c: Self, delay_millis: i32, flood: bool) {
+        let a: SensorAdvertRequest = SensorAdvertRequest { delay_millis: delay_millis, flood: flood }
+        c.advert = Option.Some(a)
+    }
+    fn update_advert_timer(mut c: Self, interval: u8) {
+        c.advert_interval = Option.Some(interval)
+    }
+    fn update_flood_advert_timer(mut c: Self, interval: u8) {
+        c.flood_advert_interval = Option.Some(interval)
+    }
+    // SensorMesh::setLoggingOn / eraseLogFile / dumpLogFile are empty bodies upstream.
+    fn set_logging_on(mut c: Self, enable: bool) {
+        let _ = c
+        let _ = enable
+    }
+    fn erase_log_file(mut c: Self) {
+        let _ = c
+    }
+    fn dump_log_file(mut c: Self) {
+        let _ = c
+    }
+    fn set_tx_power(mut c: Self, power_dbm: i8) {
+        c.tx_power = Option.Some(power_dbm)
+    }
+    fn format_neighbors_reply(mut c: Self) -> str {
+        c.neighbours_reply.clone()
+    }
+    fn remove_neighbor(mut c: Self, pubkey: [u8]) {
+        // CommonCLICallbacks default (SensorMesh does not override it).
+        let _ = c
+        let _ = pubkey
+    }
+    fn format_stats_reply(mut c: Self) -> str {
+        c.stats_core.clone()
+    }
+    fn format_radio_stats_reply(mut c: Self) -> str {
+        c.stats_radio.clone()
+    }
+    fn format_packet_stats_reply(mut c: Self) -> str {
+        c.stats_packets.clone()
+    }
+    fn get_self_id(mut c: Self) -> meshblood.core.LocalIdentity {
+        let out: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+        out.pub_key = c.self_id.pub_key
+        out.prv_key = c.self_id.prv_key
+        out
+    }
+    fn save_identity(mut c: Self, new_id: meshblood.core.LocalIdentity) {
+        c.identity = new_id.clone()
+        c.save_identity_req = true
+    }
+    // SensorMesh::clearStats() is an empty body upstream: no dispatcher/table reset.
+    fn clear_stats(mut c: Self) {
+        let _ = c
+    }
+    fn apply_temp_radio_params(mut c: Self, freq: f32, bw: f32, sf: u8, cr: u8, timeout_mins: i32) {
+        let t: SensorTempRadio = SensorTempRadio {
+            freq: freq, bw: bw, sf: sf, cr: cr, timeout_mins: timeout_mins,
+        }
+        c.temp_radio = Option.Some(t)
+    }
+    fn start_regions_load(mut c: Self) {
+        c.start_regions_load = true
+    }
+    fn save_regions(mut c: Self, regions: meshblood.core.RegionMap) -> bool {
+        let _ = regions
+        c.save_regions = true
+        c.save_regions_ok
+    }
+    fn on_default_region_changed(mut c: Self, entry: Option<meshblood.core.RegionEntry>) {
+        c.default_changed = true
+        c.default_region = entry
+    }
+    fn set_bridge_state(mut c: Self, enable: bool) {
+        let _ = c
+        let _ = enable
+    }
+    fn restart_bridge(mut c: Self, bridge: meshblood.core.CliBridgePrefs) {
+        let _ = c
+        let _ = bridge
+    }
+    // SensorMesh does not override setRxBoostedGain: the CommonCLI callback default is false.
+    fn set_rx_boosted_gain(mut c: Self, enable: bool) -> bool {
+        let _ = c
+        let _ = enable
+        false
+    }
+    fn config_side_detectors(mut c: Self, side_det_sfs: [u8], num: u8, bw: f32) -> bool {
+        let _ = c
+        let _ = side_det_sfs
+        let _ = num
+        let _ = bw
+        false
+    }
+}
+
+// ── Stats reply strings (StatsFormatHelper, SensorMesh.cpp 1069-1080) ────────
+
+pub fn SensorMesh.format_stats_reply<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, err_flags: u16) -> str {
+    meshblood.core.StatsFormatHelper.format_core_stats(r.board, mut r.clock, err_flags, r.mgr)
+}
+
+pub fn SensorMesh.format_radio_stats_reply<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    r: SensorMesh<F, B, S, K, G, C, M, A, D>, stats: SensorDispatchStats) -> str {
+    let snap: SensorRadioSnapshot = SensorRadioSnapshot.new(r.noise_floor, r.last_snr, r.last_rssi)
+    meshblood.core.StatsFormatHelper.format_radio_stats(snap, r.radio_driver, stats.total_air_ms.to_u32(),
+        stats.rx_air_ms.to_u32())
+}
+
+pub fn SensorMesh.format_packet_stats_reply<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    r: SensorMesh<F, B, S, K, G, C, M, A, D>, stats: SensorDispatchStats) -> str {
+    meshblood.core.StatsFormatHelper.format_packet_stats(r.radio_driver, stats.n_sent_flood,
+        stats.n_sent_direct, stats.n_recv_flood, stats.n_recv_direct)
+}
+
+// Result of the storage call the role performs before CommonCli runs.
+@derive(Copy)
+pub struct SensorCliFlags {
+    pub regions_save_ok: bool,
+}
+
+// Build the per-invocation callbacks snapshot.
+pub fn sensor_make_cli<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, stats: SensorDispatchStats, flags: SensorCliFlags) -> SensorCli {
+    let cli: SensorCli = SensorCli.new()
+    cli.self_id = r.self_id.clone()
+    cli.neighbours_reply = "not supported"
+    cli.stats_core = SensorMesh.format_stats_reply(mut r, stats.err_flags)
+    cli.stats_radio = SensorMesh.format_radio_stats_reply(r, stats)
+    cli.stats_packets = SensorMesh.format_packet_stats_reply(r, stats)
+    cli.save_regions_ok = flags.regions_save_ok
+    cli
+}
+
+// Apply the intents a SensorCli recorded: everything that needs only role state.
+pub fn SensorMesh.apply_cli<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, cb: SensorCli) {
+    if cb.save_requested {
+        let _ = meshblood.core.CommonCli.save_prefs(mut r.prefs, mut r.fs)
+    }
+    if cb.advert is .Some(ad) {
+        SensorMesh.send_self_advertisement(mut r, ad.delay_millis, ad.flood)
+    }
+    if cb.advert_interval is .Some(i) {
+        let _ = i
+        SensorMesh.update_advert_timer(mut r)
+    }
+    if cb.flood_advert_interval is .Some(i) {
+        let _ = i
+        SensorMesh.update_flood_advert_timer(mut r)
+    }
+    if cb.tx_power is .Some(p) {
+        r.radio_driver.set_tx_power(p)
+    }
+    if cb.save_identity_req {
+        let _ = SensorMesh.save_identity(mut r, cb.identity)
+    }
+    if cb.temp_radio is .Some(t) {
+        SensorMesh.apply_temp_radio_params(mut r, t.freq, t.bw, t.sf, t.cr, t.timeout_mins)
+    }
+    if cb.start_regions_load {
+        SensorMesh.start_regions_load(mut r)
+    }
+    if cb.save_regions && !cb.save_regions_ok {
+        r.pending_ops.push(SENSOR_OP_SAVE_REGIONS)
+    }
+    if cb.default_changed {
+        match cb.default_region {
+            .Some(entry) => {
+                let keys: [meshblood.core.TransportKey; 1] = [meshblood.core.TransportKey.new(); 1]
+                let num: i64 = meshblood.core.RegionMap.get_transport_keys_for(mut r.region_map, entry, mut keys)
+                if num > 0i64 {
+                    r.default_scope = keys[0u64]
+                }
+            },
+            .None => {
+                r.default_scope = meshblood.core.TransportKey.new()
+            }
+        }
+    }
+}
+
+// void SensorMesh::applyTempRadioParams(freq, bw, sf, cr, timeout_mins)
+pub fn SensorMesh.apply_temp_radio_params<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, freq: f32, bw: f32, sf: u8, cr: u8, timeout_mins: i32) {
+    let now: u32 = r.clock.get_millis().to_u32()
+    r.set_radio_at = now.wrapping_add(2000u32)
+    r.pending_freq = freq
+    r.pending_bw = bw
+    r.pending_sf = sf
+    r.pending_cr = cr
+    r.revert_radio_at = now.wrapping_add((2000i32 + timeout_mins * 60i32 * 1000i32).to_u32())
+}
+
+// ── CLI (`handleCommand` plus the CommonCli adapter) ─────────────────────────
+
+// The `%x` sscanf value of the `io` command. A leading sign and 0x prefix are accepted
+// like C's %x; no hex digit means a failed conversion.
+priv fn sensor_parse_hex(s: str, from: u64) -> Option<u32> {
+    let i: u64 = from
+    while i < s.len() && (s.byte(i) == 32u8 || s.byte(i) == 9u8) {
+        i += 1u64
+    }
+    let neg: bool = false
+    if i < s.len() && (s.byte(i) == 45u8 || s.byte(i) == 43u8) {
+        neg = s.byte(i) == 45u8
+        i += 1u64
+    }
+    if i + 1u64 < s.len() && s.byte(i) == 48u8 && (s.byte(i + 1u64) == 120u8 || s.byte(i + 1u64) == 88u8) {
+        i += 2u64
+    }
+    let any: bool = false
+    let v: u32 = 0u32
+    while i < s.len() {
+        let d: i64 = sensor_hex_digit(s.byte(i))
+        if d < 0i64 {
+            break
+        }
+        v = v.wrapping_mul(16u32).wrapping_add(d.to_u32())
+        any = true
+        i += 1u64
+    }
+    if !any {
+        return Option.None
+    }
+    if neg { Option.Some(0u32.wrapping_sub(v)) } else { Option.Some(v) }
+}
+
+priv fn sensor_hex_digit(c: u8) -> i64 {
+    if c >= 48u8 && c <= 57u8 {
+        (c - 48u8).to_i64()
+    } else if c >= 65u8 && c <= 70u8 {
+        (c - 55u8).to_i64()
+    } else if c >= 97u8 && c <= 102u8 {
+        (c - 87u8).to_i64()
+    } else {
+        -1i64
+    }
+}
+
+// "%x" of a u32: lowercase hex without leading zeros.
+priv fn sensor_u32_hex(v: u32) -> str {
+    if v == 0u32 {
+        return "0"
+    }
+    let digits: str = "0123456789abcdef"
+    let buf: [u8; 8] = [0u8; 8]
+    let n: u64 = 0u64
+    let x: u32 = v
+    while x > 0u32 {
+        buf[n] = digits.byte((x & 15u32).to_u64())
+        x = x >> 4u32
+        n += 1u64
+    }
+    let out: str = ""
+    let i: u64 = n
+    while i > 0u64 {
+        i -= 1u64
+        out.push_byte(buf[i] & 127u8)
+    }
+    out
+}
+
+priv fn sensor_hex2(v: u8) -> str {
+    let digits: [u8; 16] = [48u8, 49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8, 56u8, 57u8, 65u8, 66u8, 67u8, 68u8, 69u8, 70u8]
+    let out: str = ""
+    let hi: u64 = (v >> 4u8).to_u64()
+    let lo: u64 = (v & 15u8).to_u64()
+    std.text.push(mut out, std.text.from_utf8_slice(digits[hi..hi + 1u64]) ?? "")
+    std.text.push(mut out, std.text.from_utf8_slice(digits[lo..lo + 1u64]) ?? "")
+    out
+}
+
+// char* SensorMesh::handleCommand(uint32_t sender_timestamp, char* command, char* reply)
+// (SensorMesh.cpp 500-610): region-load lines, the optional 3-byte companion prefix,
+// handleCustomCommand, setperm, serial-only get acl, io, then CommonCli.
+pub fn SensorMesh.handle_command_core<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, sender_timestamp: u32, command: str, stats: SensorDispatchStats) -> str {
+    if r.region_load_active {
+        if meshblood.core.str_helper_is_blank(command) {   // empty line ends 'load'
+            sensor_copy_region_map(mut r)
+            r.region_load_active = false
+            let n: i64 = meshblood.core.RegionMap.get_count(r.region_map)
+            return "OK - loaded $n regions"
+        }
+        sensor_regions_load_line(mut r, command)
+        return ""
+    }
+
+    let start: u64 = 0u64
+    while start < command.len() && command.byte(start) == 32u8 {
+        start += 1u64
+    }
+    let cmd: str = command[start..command.len()].clone()
+
+    let reply_prefix: str = ""
+    let rest: str = cmd.clone()
+    if cmd.len() > 4u64 && cmd.byte(2u64) == 124u8 {   // '|' optional companion prefix
+        reply_prefix = cmd[0u64..3u64].clone()
+        rest = cmd[3u64..cmd.len()].clone()
+    }
+
+    // handleCustomCommand first: the app's custom commands (an equality-matched table;
+    // main.cpp's MyMesh answers "magic").
+    if r.custom_commands.len() > 0u64 {
+        let ci: u64 = 0u64
+        while ci < r.custom_commands.len() {
+            let cc: SensorCustomCommand = r.custom_commands[ci]
+            if cc.name == rest {
+                return "${reply_prefix}${cc.reply}"
+            }
+            ci += 1u64
+        }
+    }
+
+    if rest.starts_with("setperm ") {   // format: setperm {pubkey-hex} {permissions-int8}
+        let hex: str = rest[8u64..rest.len()].clone()
+        let found: u64 = hex.find(" ") ?? 0xFFFFFFFFFFFFFFFFu64
+        if found == 0xFFFFFFFFFFFFFFFFu64 {
+            return "${reply_prefix}Err - bad params"
+        }
+        let at: u64 = found
+        {
+            let hexpart: str = hex[0u64..at]
+            let perms_s: str = hex[at + 1u64..hex.len()]
+            let hex_len: u64 = std.num.min(hexpart.len(), 64u64)
+            let pubkey: [u8; 32] = [0u8; 32]
+            if !meshblood.core.from_hex(mut pubkey[0u64..hex_len / 2u64], hexpart) {
+                return "${reply_prefix}Err - bad pubkey"
+            }
+            let perms: u8 = sensor_atoi(perms_s).to_u8()
+            let me: meshblood.core.LocalIdentity = r.self_id
+            if meshblood.core.ClientACL.apply_permissions(mut r.acl, me, pubkey[0u64..hex_len / 2u64], perms) {
+                let until: u32 = r.clock.get_millis().to_u32()
+                    .wrapping_add(SENSOR_LAZY_CONTACTS_WRITE_DELAY.to_u32())
+                r.dirty_contacts_expiry = until   // trigger acl.save()
+                return "${reply_prefix}OK"
+            }
+            return "${reply_prefix}Err - invalid params"
+        }
+    }
+
+    if sender_timestamp == 0u32 && rest == "get acl" {
+        std.text.push(mut r.serial_log, "ACL:\n")
+        let total: i64 = meshblood.core.ClientACL.get_num_clients(r.acl)
+        let i: i64 = 0i64
+        while i < total {
+            let c: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, i)
+            if c.permissions != 0u8 {   // skip deleted entries
+                std.text.push(mut r.serial_log, "${sensor_hex2(c.permissions)} ")
+                std.text.push(mut r.serial_log, meshblood.core.to_hex(c.id.pub_key))
+                std.text.push(mut r.serial_log, "\n")
+            }
+            i += 1i64
+        }
+        return ""
+    }
+
+    // `io`: read the board GPIO, `io {value}` or `io r|s|t {mask}` writes it.
+    if rest == "io" || rest.starts_with("io ") {
+        if rest.len() > 2u64 && rest.byte(2u64) == 32u8 {   // a write
+            let g: u32 = r.board.get_gpio()
+            let kind: u8 = if rest.len() > 3u64 { rest.byte(3u64) } else { 0u8 }
+            let val: u32 = 0u32
+            let ok: bool = false
+            if kind == 114u8 {        // 'r': reset bits
+                match sensor_parse_hex(rest, 4u64) {
+                    .Some(v) => { val = g & (0xFFFFFFFFu32 ^ v); ok = true },
+                    .None => {}
+                }
+            } else if kind == 115u8 { // 's': set bits
+                match sensor_parse_hex(rest, 4u64) {
+                    .Some(v) => { val = v | g; ok = true },
+                    .None => {}
+                }
+            } else if kind == 116u8 { // 't': toggle bits
+                match sensor_parse_hex(rest, 4u64) {
+                    .Some(v) => { val = v ^ g; ok = true },
+                    .None => {}
+                }
+            } else {                  // set value
+                match sensor_parse_hex(rest, 3u64) {
+                    .Some(v) => { val = v; ok = true },
+                    .None => {}
+                }
+            }
+            if !ok {
+                return "${reply_prefix}Err - bad params"
+            }
+            r.board.set_gpio(val)
+        }
+        return "${reply_prefix}${sensor_u32_hex(r.board.get_gpio())}"
+    }
+
+    // The `erase` reply depends on the storage result, which this adapter cannot reach;
+    // the role performs the format before CommonCli runs.
+    if sender_timestamp == 0u32 && rest == "erase" {
+        let ok: bool = r.fs.format_filesystem()
+        if ok {
+            return "${reply_prefix}File system erase: OK"
+        }
+        return "${reply_prefix}File system erase: Err"
+    }
+
+    // `region save` results feed the reply text; the map does not change during the
+    // command, so the role saves it first and the callback echoes that result.
+    let regions_save_ok: bool = true
+    if rest.starts_with("region save") {
+        regions_save_ok = meshblood.core.RegionMap.save(r.region_map, mut r.fs)
+    }
+
+    let cli = r.cli
+    let flags: SensorCliFlags = SensorCliFlags { regions_save_ok: regions_save_ok }
+    let cb: SensorCli = sensor_make_cli(mut r, stats, flags)
+    let reply: str = meshblood.core.CommonCli.handle_command(cli, mut cb, mut r.prefs, mut r.board,
+        mut r.sensors, mut r.region_map, mut r.rtc, sender_timestamp, rest)
+    SensorMesh.apply_cli(mut r, cb)
+    "${reply_prefix}$reply"
+}
+
+// Full CLI entry with Mesh/Dispatcher: the serial driver's path. Answers, then flushes
+// the intents so a caller sees the same pass' effects.
+pub fn SensorMesh.handle_command<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher,
+    sender_timestamp: u32, command: str) -> str {
+    let stats: SensorDispatchStats = sensor_dispatch_stats(d, r.err_events)
+    let reply: str = SensorMesh.handle_command_core(mut r, sender_timestamp, command, stats)
+    SensorMesh.flush(mut r, mut m, mut d)
+    reply
+}
+
+// ── Flush (pending ops → pending sends) ──────────────────────────────────────
+
+// Build and send the queued intents. A refused build (pool exhausted, type invalid)
+// consumes the intent, as upstream's NULL checks silently skip the send.
+pub fn SensorMesh.flush<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher) {
+    if r.pending_ops.len() > 0u64 {
+        let ops: Vec<u8> = std.mem.take(mut r.pending_ops)
+        let i: u64 = 0u64
+        while i < ops.len() {
+            if ops[i] == SENSOR_OP_SAVE_REGIONS {
+                let _ = meshblood.core.RegionMap.save(r.region_map, mut r.fs)
+            }
+            i += 1u64
+        }
+    }
+
+    if r.pending_sends.len() == 0u64 {
+        return
+    }
+    let sends: Vec<SensorSend> = std.mem.take(mut r.pending_sends)
+    let i: u64 = 0u64
+    while i < sends.len() {
+        let s: SensorSend = sends[i]
+        if s.kind == SensorSendKind.Advert {
+            let pkt: Option<meshblood.core.Packet> = SensorMesh.create_self_advert(mut r, mut m, mut d)
+            match pkt {
+                .Some(p) => {
+                    if s.flood {
+                        let phm: u8 = r.prefs.custom.fallback.values.path_hash_mode
+                        let scope: meshblood.core.TransportKey = r.default_scope
+                        sensor_send_flood_scoped(mut r, mut m, mut d, scope, move p, s.delay_millis, phm + 1u8)
+                    } else {
+                        meshblood.core.Mesh.send_zero_hop(mut m, mut r, mut d, move p, s.delay_millis)
+                    }
+                },
+                .None => {}
+            }
+        } else if s.kind == SensorSendKind.Control {
+            let pkt: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_control_data(m, mut r, mut d, s.data.view_of())
+            match pkt {
+                .Some(p) => {
+                    meshblood.core.Mesh.send_zero_hop(mut m, mut r, mut d, move p, s.delay_millis)
+                },
+                .None => {}
+            }
+        } else if s.kind == SensorSendKind.PathReturn {
+            let pkt: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_path_return(m, mut r, mut d, s.dest,
+                s.secret, s.path, s.path_len, s.typ, s.data.view_of())
+            match pkt {
+                .Some(p) => {
+                    sensor_send_flood_reply(mut r, mut m, mut d, move p, s.recv_region, s.delay_millis,
+                        s.path_hash_size)
+                },
+                .None => {}
+            }
+        } else if s.kind == SensorSendKind.Datagram {
+            let pkt: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_datagram(m, mut r, mut d, s.typ,
+                s.dest, s.secret, s.data.view_of())
+            match pkt {
+                .Some(p) => {
+                    if s.route == SensorRoute.Direct {
+                        meshblood.core.Mesh.send_direct(mut m, mut r, mut d, move p, s.path, s.path_len,
+                            s.delay_millis)
+                    } else if s.route == SensorRoute.ScopedFlood {
+                        sensor_send_flood_scoped(mut r, mut m, mut d, s.scope, move p, s.delay_millis,
+                            s.path_hash_size)
+                    } else {
+                        sensor_send_flood_reply(mut r, mut m, mut d, move p, s.recv_region, s.delay_millis,
+                            s.path_hash_size)
+                    }
+                },
+                .None => {}
+            }
+        } else if s.kind == SensorSendKind.Ack {
+            let pkt: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_ack(m, mut r, mut d, s.data.view_of())
+            match pkt {
+                .Some(p) => {
+                    if s.route == SensorRoute.Direct {
+                        meshblood.core.Mesh.send_direct(mut m, mut r, mut d, move p, s.path, s.path_len,
+                            s.delay_millis)
+                    } else if s.route == SensorRoute.ScopedFlood {
+                        sensor_send_flood_scoped(mut r, mut m, mut d, s.scope, move p, s.delay_millis,
+                            s.path_hash_size)
+                    } else {
+                        sensor_send_flood_reply(mut r, mut m, mut d, move p, s.recv_region, s.delay_millis,
+                            s.path_hash_size)
+                    }
+                },
+                .None => {}
+            }
+        } else if s.kind == SensorSendKind.MultiAck {
+            let pkt: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_multi_ack(m, mut r, mut d,
+                s.data.view_of(), 1u8)
+            match pkt {
+                .Some(p) => {
+                    meshblood.core.Mesh.send_direct(mut m, mut r, mut d, move p, s.path, s.path_len,
+                        s.delay_millis)
+                },
+                .None => {}
+            }
+        }
+        i += 1u64
+    }
+}
+
+// ── loop (SensorMesh.cpp 1097-1217) ──────────────────────────────────────────
+
+// The role half of the loop: advert timers, temporary radio params, the periodic sensor
+// poll with subscriber delta pushes, the alert queue and the lazy ACL save. Run after
+// MeshNode.r#loop; upstream Mesh.loop() is the driver's MeshNode.r#loop.
+//
+// The returned bool is the onSensorDataRead call point: true when this pass ran the
+// SENSOR_READ_INTERVAL_SECS poll (r.last_read_time = curr). main.cpp's MyMesh::
+// onSensorDataRead lives in the M5 app; when the driver sees true it runs its own
+// callback (get_voltage, record_series, alert_if) and then calls process_alerts again
+// before flush, so an alert armed there can still send in the same pass.
+pub fn SensorMesh.r#loop<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher) -> bool {
+    let now_ms: u32 = r.clock.get_millis().to_u32()
+
+    if r.next_flood_advert != 0u32 && sensor_millis_passed(now_ms, r.next_flood_advert) {
+        let pkt: Option<meshblood.core.Packet> = SensorMesh.create_self_advert(mut r, mut m, mut d)
+        match pkt {
+            .Some(p) => {
+                let phm: u8 = r.prefs.custom.fallback.values.path_hash_mode
+                let scope: meshblood.core.TransportKey = r.default_scope
+                sensor_send_flood_scoped(mut r, mut m, mut d, scope, move p, 0u32, phm + 1u8)
+            },
+            .None => {}
+        }
+        SensorMesh.update_flood_advert_timer(mut r)
+        SensorMesh.update_advert_timer(mut r)   // so they don't overlap
+    } else if r.next_local_advert != 0u32 && sensor_millis_passed(now_ms, r.next_local_advert) {
+        let pkt: Option<meshblood.core.Packet> = SensorMesh.create_self_advert(mut r, mut m, mut d)
+        match pkt {
+            .Some(p) => {
+                meshblood.core.Mesh.send_zero_hop(mut m, mut r, mut d, move p, 0u32)
+            },
+            .None => {}
+        }
+        SensorMesh.update_advert_timer(mut r)
+    }
+
+    if r.set_radio_at != 0u32 && sensor_millis_passed(now_ms, r.set_radio_at) {
+        r.set_radio_at = 0u32   // clear timer
+        let f: f32 = r.pending_freq
+        let bw: f32 = r.pending_bw
+        let sf: u8 = r.pending_sf
+        let cr: u8 = r.pending_cr
+        r.radio_driver.set_params(f, bw, sf, cr)
+    }
+    if r.revert_radio_at != 0u32 && sensor_millis_passed(now_ms, r.revert_radio_at) {
+        r.revert_radio_at = 0u32   // clear timer
+        let radio: meshblood.core.RadioPrefs = r.prefs.custom.fallback.values
+        r.radio_driver.set_params(radio.freq, radio.bw, radio.sf, radio.cr)
+    }
+
+    let did_read: bool = false
+    let curr: u32 = r.rtc.get_current_time()
+    if curr >= r.last_read_time.wrapping_add(SENSOR_SENSOR_READ_INTERVAL_SECS) {
+        SensorMesh.telem_reset(mut r)
+        let batt: f32 = r.board.get_batt_milli_volts().to_f32() / 1000.0f32
+        SensorMesh.telem_add_voltage(mut r, SENSOR_TELEM_CHANNEL_SELF, batt)
+        // query other sensors -- target specific (allow all telemetry permissions)
+        SensorMesh.telem_query_sensors(mut r, 0xFFu8)
+        // This MCU temperature will be overridden by external sensors (if any)
+        let temp: f32 = r.board.get_mcu_temperature()
+        if temp == temp {   // !isnan(temperature)
+            SensorMesh.telem_add_temperature(mut r, SENSOR_TELEM_CHANNEL_SELF, temp)
+        }
+
+        // compare with previous telemetry, push to subscribers whose deltas exceed minimums
+        let total: i64 = meshblood.core.ClientACL.get_num_clients(r.acl)
+        let i: i64 = 0i64
+        while i < total {
+            let c: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(r.acl, i)
+            if c.permissions != 0u8 && c.extra.sensor.scope_region_id != 0u16
+                && c.extra.sensor.min_deltas_len != 0u8
+                && !(curr > c.extra.sensor.expiry_timestamp) {
+                let rref: i64 = meshblood.core.RegionMap.find_by_id(r.region_map, c.extra.sensor.scope_region_id)
+                if rref != meshblood.core.REGION_REF_NONE {
+                    let changed: bool = SensorMesh.telem_has_changed(r, mut c)
+                    r.acl.clients[i.to_u64()] = c.clone()
+                    if changed {
+                        let entry: meshblood.core.RegionEntry = meshblood.core.RegionMap.entry_of(r.region_map, rref)
+                        let keys: [meshblood.core.TransportKey; 1] = [meshblood.core.TransportKey.new(); 1]
+                        let num: i64 = meshblood.core.RegionMap.get_transport_keys_for(mut r.region_map, entry, mut keys)
+                        if num > 0i64 {
+                            let s: SensorSend = SensorSend.new()
+                            s.kind = SensorSendKind.Datagram
+                            s.typ = meshblood.core.PAYLOAD_TYPE_RESPONSE
+                            s.delay_millis = 0u32
+                            s.dest = c.id
+                            sensor_copy(mut s.secret, c.shared_secret)
+                            let tagb: [u8; 4] = [0u8; 4]
+                            sensor_write_u32_le(mut tagb, 0u64, c.extra.sensor.push_tag)
+                            let kt: u64 = 0u64
+                            while kt < 4u64 {
+                                s.data.push(tagb[kt])
+                                kt += 1u64
+                            }
+                            let ts: u32 = SensorMesh.get_current_time_unique(mut r)
+                            let tsb: [u8; 4] = [0u8; 4]
+                            sensor_write_u32_le(mut tsb, 0u64, ts)
+                            let kx: u64 = 0u64
+                            while kx < 4u64 {
+                                s.data.push(tsb[kx])
+                                kx += 1u64
+                            }
+                            let size: u8 = r.telemetry_len
+                            if c.shared_login {
+                                // shared read-only password, no location
+                                let tmp: [u8; 180] = [0u8; 180]
+                                let n: u8 = sensor_copy_telem_without_gps(mut tmp, r.telemetry[0u64..size.to_u64()], size)
+                                let k: u64 = 0u64
+                                while k < n.to_u64() {
+                                    s.data.push(tmp[k])
+                                    k += 1u64
+                                }
+                            } else {
+                                let k: u64 = 0u64
+                                while k < size.to_u64() {
+                                    s.data.push(r.telemetry[k])
+                                    k += 1u64
+                                }
+                            }
+                            if c.out_path_len != meshblood.core.OUT_PATH_UNKNOWN {
+                                s.route = SensorRoute.Direct
+                                s.path_len = c.out_path_len
+                                s.path = c.out_path
+                            } else {
+                                s.route = SensorRoute.ScopedFlood
+                                s.scope = keys[0u64]
+                                s.path_hash_size = r.prefs.custom.fallback.values.path_hash_mode + 1u8
+                            }
+                            r.pending_sends.push(s)
+                        }
+                    }
+                }
+            }
+            i += 1i64
+        }
+
+        did_read = true
+    }
+
+    // onSensorDataRead() runs in the driver immediately after a pass that returned true;
+    // the alert queue is serviced here and again by the driver after that callback.
+    SensorMesh.process_alerts(mut r)
+
+    if r.dirty_contacts_expiry != 0u32 && sensor_millis_passed(now_ms, r.dirty_contacts_expiry) {
+        meshblood.core.ClientACL.save(r.acl, mut r.fs)
+        r.dirty_contacts_expiry = 0u32
+    }
+
+    if did_read {
+        r.last_read_time = curr
+    }
+    did_read
+}
+
+// ── Packet log / misc ────────────────────────────────────────────────────────
+
+// Snapshot the radio values the CLI stats reply needs (noise floor). The driver calls
+// this next to MeshNode.r#loop.
+pub fn SensorMesh.sync_radio<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats, R: meshblood.core.Radio>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, radio: R) {
+    r.noise_floor = radio.get_noise_floor()
+    r.last_rssi = radio.get_last_rssi()
+    r.last_snr = radio.get_last_snr()
+}
+
+// void SensorMesh::setTxPower(int8_t power_dbm)
+pub fn SensorMesh.set_tx_power<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, power_dbm: i8) {
+    r.radio_driver.set_tx_power(power_dbm)
+}
+
+// Register an app-level custom CLI command (handleCustomCommand).
+pub fn SensorMesh.add_custom_command<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats>(
+    mut r: SensorMesh<F, B, S, K, G, C, M, A, D>, name: str, reply: str) {
+    let cc: SensorCustomCommand = SensorCustomCommand { name: name.clone(), reply: reply.clone() }
+    r.custom_commands.push(cc)
+}
+
+// ── MeshHooks / HostServices ─────────────────────────────────────────────────
+//
+// Each trait impl forwards to the inherent SensorMesh functions above. The hooks that
+// upstream leaves empty (on_trace_recv, on_advert_recv, on_path_recv, on_raw_data_recv,
+// search_channels_by_hash, on_group_data_recv) keep the Mesh defaults: the sensor does
+// not use BaseChatMesh.
+
+impl<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats> meshblood.core.MeshHooks for SensorMesh<F, B, S, K, G, C, M, A, D> {
+    fn allow_packet_forward(h: Self, pkt: meshblood.core.Packet) -> bool {
+        SensorMesh.allow_packet_forward(h, pkt)
+    }
+
+    fn get_retransmit_delay(mut h: Self, pkt: meshblood.core.Packet) -> u32 {
+        SensorMesh.get_retransmit_delay(mut h, pkt)
+    }
+
+    fn get_direct_retransmit_delay(mut h: Self, pkt: meshblood.core.Packet) -> u32 {
+        SensorMesh.get_direct_retransmit_delay(mut h, pkt)
+    }
+
+    fn get_extra_ack_transmit_count(h: Self) -> u8 {
+        SensorMesh.extra_ack_transmit_count(h)
+    }
+
+    // Upstream Mesh::filterRecvFloodPacket default is false; SensorMesh does not override
+    // it, so this only mirrors onRecvPacket's recv_pkt_region bookkeeping for floods.
+    fn filter_recv_flood_packet(mut h: Self, pkt: meshblood.core.Packet) -> bool {
+        h.recv_pkt_region = sensor_recv_region(mut h, pkt)
+        false
+    }
+
+    fn search_peers_by_hash(mut h: Self, hash: [u8]) -> i64 {
+        SensorMesh.search_peers(mut h, hash)
+    }
+
+    fn get_peer_shared_secret(mut h: Self, mut dest_secret: [u8], peer_idx: i64) {
+        SensorMesh.peer_secret(mut h, mut dest_secret, peer_idx)
+    }
+
+    fn on_peer_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8]) {
+        SensorMesh.recv_peer_data(mut h, mut pkt, typ, sender_idx, secret, data)
+    }
+
+    fn on_trace_recv(mut h: Self, mut pkt: meshblood.core.Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8) {
+        let _ = h
+        let _ = pkt
+        let _ = tag
+        let _ = auth_code
+        let _ = flags
+        let _ = path_snrs
+        let _ = path_hashes
+        let _ = path_len
+    }
+
+    fn on_peer_path_recv(mut h: Self, mut pkt: meshblood.core.Packet, sender_idx: i64, secret: [u8], path: [u8], path_len: u8, extra_type: u8, extra: [u8]) -> bool {
+        SensorMesh.recv_peer_path(mut h, mut pkt, sender_idx, secret, path, path_len, extra_type, extra)
+    }
+
+    fn on_advert_recv(mut h: Self, mut pkt: meshblood.core.Packet, id: meshblood.core.Identity, timestamp: u32, app_data: [u8]) {
+        let _ = h
+        let _ = pkt
+        let _ = id
+        let _ = timestamp
+        let _ = app_data
+    }
+
+    fn on_anon_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, secret: [u8], sender: meshblood.core.Identity, data: [u8]) {
+        SensorMesh.recv_anon_data(mut h, mut pkt, secret, sender, data)
+    }
+
+    fn on_path_recv(mut h: Self, mut pkt: meshblood.core.Packet, sender: meshblood.core.Identity, path: [u8], path_len: u8, extra_type: u8, extra: [u8]) {
+        let _ = h
+        let _ = pkt
+        let _ = sender
+        let _ = path
+        let _ = path_len
+        let _ = extra_type
+        let _ = extra
+    }
+
+    fn on_control_data_recv(mut h: Self, mut pkt: meshblood.core.Packet) {
+        SensorMesh.recv_control_data(mut h, mut pkt)
+    }
+
+    fn on_raw_data_recv(mut h: Self, mut pkt: meshblood.core.Packet) {
+        let _ = h
+        let _ = pkt
+    }
+
+    fn search_channels_by_hash(mut h: Self, hash: [u8], mut channels: [meshblood.core.GroupChannel], max_matches: i64) -> i64 {
+        let _ = h
+        let _ = hash
+        let _ = channels
+        let _ = max_matches
+        0i64
+    }
+
+    fn on_group_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, typ: u8, channel: meshblood.core.GroupChannel, data: [u8]) {
+        let _ = h
+        let _ = pkt
+        let _ = typ
+        let _ = channel
+        let _ = data
+    }
+
+    fn on_ack_recv(mut h: Self, mut pkt: meshblood.core.Packet, ack_crc: u32) {
+        SensorMesh.recv_ack(mut h, mut pkt, ack_crc)
+    }
+}
+
+impl<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats> meshblood.core.HostServices for SensorMesh<F, B, S, K, G, C, M, A, D> {
+    fn now_ms(mut s: Self) -> u64 {
+        s.clock.get_millis()
+    }
+
+    fn rng_next_int(mut s: Self, min: u32, max: u32) -> u32 {
+        meshblood.core.rng_next_int(mut s.rng, min, max)
+    }
+
+    fn rng_random(mut s: Self, mut dest: [u8]) {
+        s.rng.random(mut dest)
+    }
+
+    fn pkt_alloc(mut s: Self) -> Option<meshblood.core.Packet> {
+        s.mgr.alloc_new()
+    }
+
+    fn pkt_free(mut s: Self, move pkt: meshblood.core.Packet) {
+        s.mgr.free(move pkt)
+    }
+
+    fn pkt_queue_outbound(mut s: Self, move pkt: meshblood.core.Packet, priority: u8, scheduled_for: u64) {
+        s.mgr.queue_outbound(move pkt, priority, scheduled_for)
+    }
+
+    fn pkt_next_outbound(mut s: Self, now: u64) -> Option<meshblood.core.Packet> {
+        s.mgr.get_next_outbound(now)
+    }
+
+    fn pkt_outbound_count(mut s: Self, now: u64) -> i64 {
+        s.mgr.get_outbound_count(now)
+    }
+
+    fn pkt_queue_inbound(mut s: Self, move pkt: meshblood.core.Packet, scheduled_for: u64) {
+        s.mgr.queue_inbound(move pkt, scheduled_for)
+    }
+
+    fn pkt_next_inbound(mut s: Self, now: u64) -> Option<meshblood.core.Packet> {
+        s.mgr.get_next_inbound(now)
+    }
+}

@@ -937,3 +937,14 @@ are corrected. Upstream GoogleTest counts are 5 toHex / 8 SimpleMeshTables / 14 
 4 UTF8Helpers (Blood suites keep extra cases).
 
 Evidence: `docs/evidence/m2-review1-fixes.log` (200/200 tests at the end of this slice).
+
+**Review 2 non-blocking notes (recorded at `a585379`).** `StaticPoolPacketManager.outbound_at`
+and `PacketQueue.packet_at` return only an in-range boolean (upstream returns a `Packet*`
+pointer); no pinned upstream production caller uses them and the packet storage is public.
+`filter_recv_flood_packet` keeps a read borrow although upstream takes `Packet*`: the pinned
+companion override (`examples/companion_radio/MyMesh.cpp`) does not mutate it, so the
+blanket-`mut pkt` rule of slice 9 has this single exception. `Dispatcher.new(now)` stores `now`
+untruncated in `next_tx_time`; every comparison truncates, so routing is unaffected.
+`ACTION_MANUAL_HOLD` retention/release remains untested (no pinned upstream role returns it).
+The mesh_node integration tests use `MockManager`; a combined `StaticPoolPacketManager` +
+`MeshNode` test is wanted before role integration.

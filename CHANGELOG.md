@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.27 — 2027-01-01 (M2 sign-off)
+
+- Astra M2 review 2: **PASS** at `a585379` (host-only core-semantics sign-off; B1-B4 resolved).
+- Fresh uncached controller run recorded (200 executed / 200 passed) in `docs/evidence/m2-review1-fixes.log`.
+- Non-blocking review notes documented in `docs/core-translation.md` and `docs/ASTRA-SIGNOFFS.md`.
+
 ## 0.0.26 — 2027-01-01 (M2 review 1 fixes)
 
 - `src/core/static_pool_packet_manager.blood`: production `PacketQueue` + `StaticPoolPacketManager`

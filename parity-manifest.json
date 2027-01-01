@@ -2547,8 +2547,8 @@
       "kind": "source",
       "lines": 228,
       "status": "host verified",
-      "requirement": "Mesh.h: Mesh class interface \u2014 GroupChannel, virtual hooks, protected state (self_id, tables, rng, rtc), builders and senders.",
-      "behaviour": "Complete: class \u2192 generic struct Mesh<T> + MeshHooks trait; GroupChannel in mesh_hooks.blood; hooks and defaults as documented in the trait.",
+      "requirement": "Mesh.h: Mesh class interface — GroupChannel, virtual hooks, protected state (self_id, tables, rng, rtc), builders and senders.",
+      "behaviour": "Complete: class → generic struct Mesh<T> + MeshHooks trait; GroupChannel in mesh_hooks.blood; hooks and defaults as documented in the trait.",
       "destination": "src/core/mesh.blood; src/core/mesh_hooks.blood",
       "symbols": [
         "meshblood.core.Mesh",
@@ -4477,7 +4477,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": "ce6ec771262dab8d748d902be6d71104786adfb2",
-      "notes": "Host-verified at ce6ec77: 14 static_pool tests; whole suite 200/200. Added for Astra M2 review 1 finding B1.",
+      "notes": "Host-verified at ce6ec77: 14 static_pool tests; whole suite 200/200. Added for Astra M2 review 1 finding B1. Review 2 note: the non-owning peeks (outbound_at/packet_at) return an in-range bool, not an upstream Packet* pointer.",
       "upstream_blob": "8a8eefe8cf4ea8c0d3914230fd9416d65685e16c"
     },
     {

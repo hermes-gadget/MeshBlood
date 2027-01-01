@@ -18,11 +18,16 @@ of the MeshCore project. The pinned upstream tree
 (`0ec908371c9e3e6c9244edff323990cfcf794a88`) is the behavioural reference and the source of the
 protocol, the feature set and the tests that define parity.
 
-**Status: M1 signed off; M2 core translation in progress.** The Blood-ESP32 toolchain is
-host- and board-verified (see [docs/toolchain-feasibility.md](docs/toolchain-feasibility.md)), and
-the first core slice is translated and host-tested in Blood: `Packet` (2 ledger entries host
-verified), `MeshCore.h` constants, the `Utils` hex/text helpers and `SimpleMeshTables` — 47 Blood
-tests plus 20 golden vectors generated from the unmodified upstream `Packet.cpp`. See
+**Status: M0, M1 and M2 signed off (host-only).** The Blood-ESP32 toolchain is host- and
+board-verified (see [docs/toolchain-feasibility.md](docs/toolchain-feasibility.md)). The core is
+translated to Blood and host-tested against the pinned upstream: `Packet`, `MeshCore.h`
+constants, `Utils` (hex/text, AES-128 ECB, SHA-256, encryptThenMAC/MACThenDecrypt, RNG::nextInt),
+`UTF8Helpers`, `RoutingPolicy`, `SimpleMeshTables` (incl. save/restore over `Stream`), `Stream`,
+`Dispatcher`, `Mesh`, `Identity`/`LocalIdentity` (expanded-key Ed25519), plus the production
+`StaticPoolPacketManager` and the `MeshNode` adapter that wires Mesh into the Dispatcher loop.
+200 Blood tests, 20 packet + 29 identity + 22 crypto golden vectors and five C++ oracle harnesses
+linking unmodified upstream sources. Astra M2 review 2 passed at `a585379` (host-only core
+semantics; not firmware or RF certification). See
 [docs/core-translation.md](docs/core-translation.md) for the contracts, [docs/PARITY.md](docs/PARITY.md)
 for the ledger and [UPSTREAM.md](UPSTREAM.md) for the exact revisions.
 

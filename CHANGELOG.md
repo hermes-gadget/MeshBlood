@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.8 — 2027-01-01 (M1 review corrections)
+
+- docs/platform-support.md: per-family architecture, ABI and toolchain assessment for the 97
+  upstream variants (45 ESP32 / 42 nRF52 / 6 STM32 / 4 RP2040) with Blood-ESP32 gaps.
+- UPSTREAM.md: Espressif LLVM and ESP-IDF versions recorded, Blood-ESP32 state reconciled,
+  read-only update check documented.
+- tools/check_upstreams.py: read-only comparison of the pins with public heads (MeshCore main,
+  Blood dev, Blood-ESP32 main); reports a newer head without moving a pin.
+- docs/toolchain-feasibility.md: boot row states reset boot and constant-folded loops.
+
 ## 0.0.7 — 2027-01-01 (Blood-ESP32 pin; M1 toolchain evidence)
 
 - Pinned Blood-ESP32 `04de073dcc474ee8741ee1d41c3b77ba1d11dde0`: `esp32s3` target emits IR, builds

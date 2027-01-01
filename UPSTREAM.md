@@ -61,15 +61,16 @@ trees, and `examples/` holds the six roles: `companion_radio`, `simple_repeater`
   was run with this binary; a local study copy of the v0.0.25 tree on a private Forge branch (not an
   upstream commit) was read alongside it. Neither is an upstream baseline for pinning.
 
-The exact Blood revision MeshBlood builds with will be a pinned **Blood-ESP32** release or commit;
-it is not selected yet. Until then no MeshBlood build claims a supported toolchain.
+MeshBlood pins **Blood-ESP32** commit `04de073dcc474ee8741ee1d41c3b77ba1d11dde0` (a development
+pin, not a release); later Blood-ESP32 commits up to `1341627524f477c56111f68073862d636739f452`
+are documentation only and do not change the compiler.
 
 ## Toolchain (to pin in M1)
 
 | Component | Version / revision | Status |
 | --- | --- | --- |
-| ESP-IDF | — | not pinned |
-| Espressif LLVM/Clang | — | not pinned |
+| ESP-IDF | v6.1.1 (clang toolchain) | used by Blood-ESP32 for the first boot demos |
+| Espressif LLVM/Clang | esp-21.1.3_20260408 (ESP-IDF v6.1.1 tool) | used by Blood-ESP32 as `BLOOD_CC` |
 | Blood-ESP32 | `04de073dcc474ee8741ee1d41c3b77ba1d11dde0` (development pin, not a release) |
 | Blood (upstream baseline) | `f7d9eb3e638c7ec3cf9be08106c6a36b1f4e230d` (`dev`) | pinned |
 | Probe compiler (build host) | `blood 0.0.25` | used for the M1 probe only |
@@ -96,13 +97,26 @@ MeshBlood is a fresh standalone repository, not a fork. This fork is not modifie
 ## Known limitations at baseline
 
 - No Blood source exists in this repository yet (M0).
-- Upstream Blood has no ESP32-S3 target; Blood-ESP32 adds `esp32s3` (pinned above) and has booted
-  three tiny Blood programs on the Heltec V4 (docs/toolchain-feasibility.md).
-- No physical verification has been done; the designated lab board is the Heltec WiFi LoRa 32 V4
-  attached to the Raspberry Pi (see [docs/legacy-rf-test-policy.md](docs/legacy-rf-test-policy.md)).
+- Upstream Blood has no ESP32-S3 target; Blood-ESP32 adds `esp32s3` (pinned above). Three tiny
+  Blood programs have printed their scalar results from the Heltec V4 after a chip reset
+  (docs/toolchain-feasibility.md); that is reset-boot evidence only — no cold power-on boot, no
+  loop/heap/timer exercise and no radio code yet.
+- The designated lab board is the Heltec WiFi LoRa 32 V4 attached to the Raspberry Pi (see
+  [docs/legacy-rf-test-policy.md](docs/legacy-rf-test-policy.md)).
 
 ## Sync state
 
 - Last sync check: 2027-01-01 — initial baseline recorded; upstream `main` equals the pin.
 - Sync procedure is specified in the execution brief §11 and will be documented in
   `docs/maintenance.md` in M8.
+
+## Update check
+
+`python3 tools/check_upstreams.py` is a read-only check: it compares the pins above with the
+public heads of MeshCore `main`, Blood `dev` and Blood-ESP32 `main` through the GitHub API and
+exits non-zero when a newer head is observed. It never fetches into the tree or moves a pin.
+
+Latest run (2027-01-01): MeshCore `main` is the pin; Blood `dev` has a newer head
+`3399ca87435428073cce844229d14c20bdd4ac9c` (observed only — the pin stays at `f7d9eb3e`); Blood-ESP32
+`main` is `1341627524f477c56111f68073862d636739f452`, which is documentation-only work after the
+pinned `04de073`.

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T19:56:33Z",
+  "generated_at": "2027-01-01T20:10:50Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T19:56:33Z"
+    "latest_observed_checked_at": "2027-01-01T20:10:50Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -133,8 +133,8 @@
     "entries": 988,
     "lines": 128411,
     "by_status": {
-      "inventoried": 969,
-      "host verified": 19
+      "inventoried": 967,
+      "host verified": 21
     },
     "by_subsystem": {
       "arch:esp32": {
@@ -3544,16 +3544,34 @@
       "status": "inventoried",
       "requirement": null,
       "behaviour": null,
-      "destination": null,
+      "destination": "src/core/base_chat_mesh.blood (partial)",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.base_chat_mesh: a forged text packet under the zero secret is rejected when the anon slots are empty",
+        "meshblood.tests.base_chat_mesh: a populated transient anon slot still matches even when lastmod is zero",
+        "meshblood.tests.base_chat_mesh: a zero pub key produces the all-zero shared secret for a seed-derived identity",
+        "meshblood.tests.base_chat_mesh: add_contact uses a transient slot for ADV_TYPE_NONE and clears shared_secret_valid",
+        "meshblood.tests.base_chat_mesh: allocate_contact_slot fills anon slots first and then sequential permanent slots",
+        "meshblood.tests.base_chat_mesh: allocate_contact_slot overwrites the oldest non-favourite only when full",
+        "meshblood.tests.base_chat_mesh: bootstrap_rtc_time returns 0 when no contact has lastmod and latest plus one otherwise",
+        "meshblood.tests.base_chat_mesh: contact flag helpers report the documented bits",
+        "meshblood.tests.base_chat_mesh: get_peer_shared_secret uses matching_peer_indexes and ignores out-of-range peers",
+        "meshblood.tests.base_chat_mesh: populate_contact_from_advert copies identity, name, type, lat/lon and timestamps",
+        "meshblood.tests.base_chat_mesh: recent_contact_indexes orders by last_advert_timestamp with ascending-index ties",
+        "meshblood.tests.base_chat_mesh: remove_contact shifts the following entries down and shrinks num_contacts",
+        "meshblood.tests.base_chat_mesh: search_contacts_by_prefix skips empty slots and contacts with empty names",
+        "meshblood.tests.base_chat_mesh: search_peers_by_hash skips empty anon slots and finds a real zero-prefix peer",
+        "meshblood.tests.base_chat_mesh: the contacts iterator starts after the anon slots and get_contact_by_idx reads slots"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice11-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "eb55831f4adb38dd4ac1ab556da767e1dd163d63",
+      "notes": "Partial at eb55831: contact slots, ContactInfo/ChannelDetails, Messaging/receive placeholders land in slice 12. Missing from BaseChatMesh.cpp: createSelfAdvert, sendAckTo, onAdvertRecv, onPeerDataRecv, onPeerPathRecv, onContactPathRecv, onAckRecv, handleReturnPathRetry, searchChannelsByHash, onGroupDataRecv, composeMsgPacket, sendMessage, sendCommandData, sendGroupMessage, sendGroupData, shareContactZeroHop, exportContact, importContact, sendLogin, sendAnonReq, sendRequest, connections (start/stop/has/mark/checkAck/check), channels (addChannel/getChannel/setChannel/findChannelIdx), loop, sendFloodScoped, onSendTimeout and all role virtuals. Placeholders: get_retransmit_delay 0; on_peer_data_recv/on_advert_recv/on_ack_recv/on_group_data_recv/on_peer_path_recv counters only; search_channels_by_hash 0; trace/anon/path/control/raw hooks empty.",
       "upstream_blob": "0e0b9bebc8464184f5777553ad210d56639027e4"
     },
     {
@@ -3567,16 +3585,34 @@
       "status": "inventoried",
       "requirement": null,
       "behaviour": null,
-      "destination": null,
+      "destination": "src/core/base_chat_mesh.blood (partial)",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.base_chat_mesh: a forged text packet under the zero secret is rejected when the anon slots are empty",
+        "meshblood.tests.base_chat_mesh: a populated transient anon slot still matches even when lastmod is zero",
+        "meshblood.tests.base_chat_mesh: a zero pub key produces the all-zero shared secret for a seed-derived identity",
+        "meshblood.tests.base_chat_mesh: add_contact uses a transient slot for ADV_TYPE_NONE and clears shared_secret_valid",
+        "meshblood.tests.base_chat_mesh: allocate_contact_slot fills anon slots first and then sequential permanent slots",
+        "meshblood.tests.base_chat_mesh: allocate_contact_slot overwrites the oldest non-favourite only when full",
+        "meshblood.tests.base_chat_mesh: bootstrap_rtc_time returns 0 when no contact has lastmod and latest plus one otherwise",
+        "meshblood.tests.base_chat_mesh: contact flag helpers report the documented bits",
+        "meshblood.tests.base_chat_mesh: get_peer_shared_secret uses matching_peer_indexes and ignores out-of-range peers",
+        "meshblood.tests.base_chat_mesh: populate_contact_from_advert copies identity, name, type, lat/lon and timestamps",
+        "meshblood.tests.base_chat_mesh: recent_contact_indexes orders by last_advert_timestamp with ascending-index ties",
+        "meshblood.tests.base_chat_mesh: remove_contact shifts the following entries down and shrinks num_contacts",
+        "meshblood.tests.base_chat_mesh: search_contacts_by_prefix skips empty slots and contacts with empty names",
+        "meshblood.tests.base_chat_mesh: search_peers_by_hash skips empty anon slots and finds a real zero-prefix peer",
+        "meshblood.tests.base_chat_mesh: the contacts iterator starts after the anon slots and get_contact_by_idx reads slots"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice11-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "eb55831f4adb38dd4ac1ab556da767e1dd163d63",
+      "notes": "Partial at eb55831: contact slots, ContactInfo/ChannelDetails, Messaging/receive placeholders land in slice 12. Missing from BaseChatMesh.cpp: createSelfAdvert, sendAckTo, onAdvertRecv, onPeerDataRecv, onPeerPathRecv, onContactPathRecv, onAckRecv, handleReturnPathRetry, searchChannelsByHash, onGroupDataRecv, composeMsgPacket, sendMessage, sendCommandData, sendGroupMessage, sendGroupData, shareContactZeroHop, exportContact, importContact, sendLogin, sendAnonReq, sendRequest, connections (start/stop/has/mark/checkAck/check), channels (addChannel/getChannel/setChannel/findChannelIdx), loop, sendFloodScoped, onSendTimeout and all role virtuals. Placeholders: get_retransmit_delay 0; on_peer_data_recv/on_advert_recv/on_ack_recv/on_group_data_recv/on_peer_path_recv counters only; search_channels_by_hash 0; trace/anon/path/control/raw hooks empty.",
       "upstream_blob": "b6aa79a8e5108083ae233dbd7ef96ce552d69d43"
     },
     {
@@ -3610,19 +3646,39 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 9,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
+      "behaviour": "Complete: ChannelDetails { channel: GroupChannel, name: [u8;32] }.",
+      "destination": "src/core/base_chat_mesh.blood",
+      "symbols": [
+        "meshblood.core.ChannelDetails"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.base_chat_mesh: a forged text packet under the zero secret is rejected when the anon slots are empty",
+        "meshblood.tests.base_chat_mesh: a populated transient anon slot still matches even when lastmod is zero",
+        "meshblood.tests.base_chat_mesh: a zero pub key produces the all-zero shared secret for a seed-derived identity",
+        "meshblood.tests.base_chat_mesh: add_contact uses a transient slot for ADV_TYPE_NONE and clears shared_secret_valid",
+        "meshblood.tests.base_chat_mesh: allocate_contact_slot fills anon slots first and then sequential permanent slots",
+        "meshblood.tests.base_chat_mesh: allocate_contact_slot overwrites the oldest non-favourite only when full",
+        "meshblood.tests.base_chat_mesh: bootstrap_rtc_time returns 0 when no contact has lastmod and latest plus one otherwise",
+        "meshblood.tests.base_chat_mesh: contact flag helpers report the documented bits",
+        "meshblood.tests.base_chat_mesh: get_peer_shared_secret uses matching_peer_indexes and ignores out-of-range peers",
+        "meshblood.tests.base_chat_mesh: populate_contact_from_advert copies identity, name, type, lat/lon and timestamps",
+        "meshblood.tests.base_chat_mesh: recent_contact_indexes orders by last_advert_timestamp with ascending-index ties",
+        "meshblood.tests.base_chat_mesh: remove_contact shifts the following entries down and shrinks num_contacts",
+        "meshblood.tests.base_chat_mesh: search_contacts_by_prefix skips empty slots and contacts with empty names",
+        "meshblood.tests.base_chat_mesh: search_peers_by_hash skips empty anon slots and finds a real zero-prefix peer",
+        "meshblood.tests.base_chat_mesh: the contacts iterator starts after the anon slots and get_contact_by_idx reads slots"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice11-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "eb55831f4adb38dd4ac1ab556da767e1dd163d63",
+      "notes": "Host-verified at eb55831.",
       "upstream_blob": "b9d38d4fc700667cf378168b87dd6c4cc13ab0d1"
     },
     {
@@ -3886,19 +3942,39 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 43,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
+      "behaviour": "Complete: ContactInfo struct (id, name[32], type, flags, out_path_len, shared_secret_valid, out_path[64], last_advert_timestamp, lastmod, gps_lat, gps_lon, sync_since, shared_secret) with isEmptySlot, isFav, isTelemBase/Loc/EnvAllowed, isRemoteCLIAllowed, getSharedSecret (lazy ECDH, cached), StrHelper::strncpy name copy.",
+      "destination": "src/core/base_chat_mesh.blood",
+      "symbols": [
+        "meshblood.core.ContactInfo"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.base_chat_mesh: a forged text packet under the zero secret is rejected when the anon slots are empty",
+        "meshblood.tests.base_chat_mesh: a populated transient anon slot still matches even when lastmod is zero",
+        "meshblood.tests.base_chat_mesh: a zero pub key produces the all-zero shared secret for a seed-derived identity",
+        "meshblood.tests.base_chat_mesh: add_contact uses a transient slot for ADV_TYPE_NONE and clears shared_secret_valid",
+        "meshblood.tests.base_chat_mesh: allocate_contact_slot fills anon slots first and then sequential permanent slots",
+        "meshblood.tests.base_chat_mesh: allocate_contact_slot overwrites the oldest non-favourite only when full",
+        "meshblood.tests.base_chat_mesh: bootstrap_rtc_time returns 0 when no contact has lastmod and latest plus one otherwise",
+        "meshblood.tests.base_chat_mesh: contact flag helpers report the documented bits",
+        "meshblood.tests.base_chat_mesh: get_peer_shared_secret uses matching_peer_indexes and ignores out-of-range peers",
+        "meshblood.tests.base_chat_mesh: populate_contact_from_advert copies identity, name, type, lat/lon and timestamps",
+        "meshblood.tests.base_chat_mesh: recent_contact_indexes orders by last_advert_timestamp with ascending-index ties",
+        "meshblood.tests.base_chat_mesh: remove_contact shifts the following entries down and shrinks num_contacts",
+        "meshblood.tests.base_chat_mesh: search_contacts_by_prefix skips empty slots and contacts with empty names",
+        "meshblood.tests.base_chat_mesh: search_peers_by_hash skips empty anon slots and finds a real zero-prefix peer",
+        "meshblood.tests.base_chat_mesh: the contacts iterator starts after the anon slots and get_contact_by_idx reads slots"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice11-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "eb55831f4adb38dd4ac1ab556da767e1dd163d63",
+      "notes": "Host-verified at eb55831; 15 base_chat_mesh tests.",
       "upstream_blob": "a401117e5a4becd64cd4b0e81a4088f87d5d4965"
     },
     {

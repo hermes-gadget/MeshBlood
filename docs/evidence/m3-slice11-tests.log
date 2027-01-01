@@ -1,0 +1,14 @@
+# M3 slice 11 test record (controller run): BaseChatMesh contacts foundation + port of upstream test_empty_contact_slots
+# date: 2027-01-01T20:10:47Z
+# compiler: /tmp/blood-cb, BLOOD_NO_VERDICT_CACHE=1
+# ---
+# tests/unit/base_chat_mesh_tests.blood (15):
+ok listed=0 picked=15 executed=15 passed=15 failed=0 skipped=0 refused=0
+# whole unit+golden suite:
+ok listed=0 picked=233 executed=233 passed=233 failed=0 skipped=0 refused=0
+# ---
+# check: ok on src/core/base_chat_mesh.blood
+# lint: 0 findings after adding @derive(Copy) to ContactsIterator
+# controller fixes: BaseChatMesh.new takes `move self_id`; the contract-named `BaseChatMesh.<fn>` prefix was added to the 16 free functions so dot-call syntax resolves; test expectation for transient allocation corrected to index 3 (upstream picks the smallest lastmod over the whole anon range: slots 3..7 still had lastmod 0)
+# slice-12 placeholders (documented in the module header): get_retransmit_delay returns 0; on_peer_data_recv/on_advert_recv/on_ack_recv/on_group_data_recv/on_peer_path_recv only bump counters; trace/anon/path/control/raw hooks empty; search_channels_by_hash 0
+# upstream test_empty_contact_slots cases covered: zero-key secret all zero for a seed-derived identity; forged zero-secret TXT_MSG to self_id rejected through MeshNode.r#loop (peer_data_calls == 0, search_peers_by_hash([0]) == 0); search skips empty anon slots and finds a real 0x00-prefix peer; populated transient slot with lastmod 0 still matches

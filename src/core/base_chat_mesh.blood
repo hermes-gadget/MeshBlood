@@ -1,0 +1,650 @@
+// MeshBlood translation of upstream MeshCore src/helpers/ContactInfo.h,
+// src/helpers/ChannelDetails.h and the contact-slot foundation of
+// src/helpers/BaseChatMesh.h + src/helpers/BaseChatMesh.cpp
+// (bootstrapRTCfromContacts, allocateContactSlot, populateContactFromAdvert,
+// searchPeersByHash, getPeerSharedSecret, resetPathTo, scanRecentContacts,
+// searchContactsByPrefix, lookupContactByPubKey, addContact, removeContact,
+// getContactByIdx, startContactsIterator / ContactsIterator::hasNext).
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/core-translation.md, "Slice 11 — M3 contacts foundation".
+//
+// Upstream BaseChatMesh is an abstract mesh::Mesh subclass. In Blood the mesh state
+// lives in Mesh<T> / MeshNodeCore, so BaseChatMesh is only the role state and keeps
+// its own self_id (hosts set BaseChatMesh.self_id and Mesh.self_id to the same
+// LocalIdentity). MeshHooks is implemented for BaseChatMesh at the end of the file.
+//
+// Slice-12 placeholders (documented per method in the impl below):
+//   * on_peer_data_recv, on_advert_recv, on_ack_recv, on_group_data_recv and
+//     on_peer_path_recv only bump their observability counters (on_peer_path_recv
+//     returns false); no message/advert/ACK/group/path handling yet.
+//   * get_retransmit_delay returns 0 (upstream's default needs an RNG and radio
+//     airtime, which the Blood role does not own).
+//   * on_trace_recv, on_anon_data_recv, on_path_recv, on_control_data_recv and
+//     on_raw_data_recv are empty; search_channels_by_hash returns 0.
+//
+// Not compiled or run by the author; the controller compiles and tests.
+namespace meshblood.core;
+
+// ── upstream constants (BaseChatMesh.h / ContactInfo.h) ──────────────────────
+
+pub const OUT_PATH_UNKNOWN: u8 = 0xFF
+pub const MAX_CONTACTS: u64 = 32
+pub const MAX_ANON_CONTACTS: u64 = 8
+pub const MAX_SEARCH_RESULTS: u64 = 24
+pub const MAX_CONNECTIONS: u64 = 16
+pub const MAX_TEXT_LEN: u64 = 160
+pub const MSG_SEND_FAILED: i32 = 0
+pub const MSG_SEND_SENT_FLOOD: i32 = 1
+pub const MSG_SEND_SENT_DIRECT: i32 = 2
+pub const REQ_TYPE_GET_STATUS: u8 = 1
+pub const REQ_TYPE_KEEP_ALIVE: u8 = 2
+pub const RESP_SERVER_LOGIN_OK: u8 = 0
+
+// ── ContactInfo (upstream struct ContactInfo) ────────────────────────────────
+
+pub struct ContactInfo {
+    pub id: Identity,
+    pub name: [u8; 32],
+    pub typ: u8,
+    pub flags: u8,
+    pub out_path_len: u8,
+    pub shared_secret_valid: bool,
+    pub out_path: [u8; 64],
+    pub last_advert_timestamp: u32,
+    pub lastmod: u32,
+    pub gps_lat: i32,
+    pub gps_lon: i32,
+    pub sync_since: u32,
+    pub shared_secret: [u8; 32]
+}
+
+// ContactInfo(): all fields zero (upstream leaves an automatic ContactInfo
+// uninitialised; the contract fixes zero, with out_path_len 0 so callers set
+// OUT_PATH_UNKNOWN where upstream does).
+pub fn ContactInfo.new() -> ContactInfo {
+    ContactInfo {
+        id: Identity.new(),
+        name: [0u8; 32],
+        typ: 0u8,
+        flags: 0u8,
+        out_path_len: 0u8,
+        shared_secret_valid: false,
+        out_path: [0u8; 64],
+        last_advert_timestamp: 0u32,
+        lastmod: 0u32,
+        gps_lat: 0i32,
+        gps_lon: 0i32,
+        sync_since: 0u32,
+        shared_secret: [0u8; 32]
+    }
+}
+
+// bool ContactInfo::isEmptySlot() const: true when all 32 public-key bytes are zero.
+pub fn ContactInfo.is_empty_slot(c: ContactInfo) -> bool {
+    let i: u64 = 0u64
+    while i < 32u64 {
+        if c.id.pub_key[i] != 0u8 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+// bool ContactInfo::isFav() const { return flags & 0x01; }
+pub fn ContactInfo.is_fav(c: ContactInfo) -> bool {
+    (c.flags & 0x01u8) != 0u8
+}
+
+// bool ContactInfo::isTelemBaseAllowed() const { return flags & 0x02; }
+pub fn ContactInfo.is_telem_base_allowed(c: ContactInfo) -> bool {
+    (c.flags & 0x02u8) != 0u8
+}
+
+// bool ContactInfo::isTelemLocAllowed() const { return flags & 0x04; }
+pub fn ContactInfo.is_telem_loc_allowed(c: ContactInfo) -> bool {
+    (c.flags & 0x04u8) != 0u8
+}
+
+// bool ContactInfo::isTelemEnvAllowed() const { return flags & 0x08; }
+pub fn ContactInfo.is_telem_env_allowed(c: ContactInfo) -> bool {
+    (c.flags & 0x08u8) != 0u8
+}
+
+// bool ContactInfo::isRemoteCLIAllowed() const { return flags & 0x10; }
+pub fn ContactInfo.is_remote_cli_allowed(c: ContactInfo) -> bool {
+    (c.flags & 0x10u8) != 0u8
+}
+
+// const uint8_t* ContactInfo::getSharedSecret(const LocalIdentity& self_id) const:
+// compute and cache the ECDH secret on first use. The cached flag/secret are the
+// reason the receiver is `mut c` (upstream marks both fields mutable). A zero
+// public key yields the all-zero secret for any private key (upstream behaviour).
+pub fn ContactInfo.get_shared_secret(mut c: ContactInfo, self_id: LocalIdentity) -> [u8; 32] {
+    if !c.shared_secret_valid {
+        let s: [u8; 32] = self_id.calc_shared_secret(c.id.pub_key)
+        c.shared_secret = s
+        c.shared_secret_valid = true
+    }
+    c.shared_secret
+}
+
+// StrHelper::strncpy(c.name, s, sizeof(c.name)) as used by
+// populateContactFromAdvert: copy at most 31 bytes and NUL-terminate; the rest of
+// the 32-byte field stays zero.
+pub fn ContactInfo.set_name(mut c: ContactInfo, s: str) {
+    let i: u64 = 0u64
+    while i < 32u64 {
+        c.name[i] = 0u8
+        i += 1u64
+    }
+    let n: u64 = if s.len() > 31u64 { 31u64 } else { s.len() }
+    i = 0u64
+    while i < n {
+        c.name[i] = s.byte(i)
+        i += 1u64
+    }
+}
+
+// Compare the NUL-terminated C-string bytes of c.name with `s`.
+pub fn ContactInfo.name_is(c: ContactInfo, s: str) -> bool {
+    let n: u64 = 0u64
+    while n < 32u64 && c.name[n] != 0u8 {
+        n += 1u64
+    }
+    if n != s.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if c.name[i] != s.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+// ── ChannelDetails (upstream struct ChannelDetails) ──────────────────────────
+
+pub struct ChannelDetails {
+    pub channel: GroupChannel,
+    pub name: [u8; 32]
+}
+
+// ── ContactsIterator (BaseChatMesh.h class ContactsIterator) ─────────────────
+
+@derive(Copy)
+pub struct ContactsIterator {
+    pub next_idx: i64
+}
+
+// ── BaseChatMesh role state ──────────────────────────────────────────────────
+
+pub struct BaseChatMesh {
+    pub self_id: LocalIdentity,
+    pub contacts: Vec<ContactInfo>,
+    pub num_contacts: i64,
+    pub matching_peer_indexes: [i64; 24],
+    pub txt_send_timeout: u64,
+    pub overwrite_when_full: bool,
+    pub last_overwrite: Option<[u8; 32]>,
+    pub peer_data_calls: u64,
+    pub advert_calls: u64,
+    pub ack_calls: u64,
+    pub group_data_calls: u64,
+    pub peer_path_calls: u64
+}
+
+// BaseChatMesh ctor: resetContacts() seeds MAX_ANON_CONTACTS (8) zeroed slots and
+// num_contacts = 8; the Vec holds all MAX_ANON_CONTACTS + MAX_CONTACTS (40) slots.
+pub fn BaseChatMesh.new(move self_id: LocalIdentity) -> BaseChatMesh {
+    let contacts: Vec<ContactInfo> = []
+    let i: u64 = 0u64
+    while i < MAX_ANON_CONTACTS + MAX_CONTACTS {
+        contacts.push(ContactInfo.new())
+        i += 1u64
+    }
+    // Upstream leaves matching_peer_indexes uninitialised; -1 marks "no match", so a
+    // get_peer_shared_secret for a peer index without a prior search leaves the
+    // destination untouched.
+    let mpi: [i64; 24] = [0i64; 24]
+    let j: u64 = 0u64
+    while j < 24u64 {
+        mpi[j] = -1i64
+        j += 1u64
+    }
+    BaseChatMesh {
+        self_id: self_id,
+        contacts: contacts,
+        num_contacts: MAX_ANON_CONTACTS.to_i64(),
+        matching_peer_indexes: mpi,
+        txt_send_timeout: 0u64,
+        overwrite_when_full: false,
+        last_overwrite: Option.None,
+        peer_data_calls: 0u64,
+        advert_calls: 0u64,
+        ack_calls: 0u64,
+        group_data_calls: 0u64,
+        peer_path_calls: 0u64
+    }
+}
+
+// void BaseChatMesh::resetContacts(): 40 fresh ContactInfo values, num_contacts = 8.
+pub fn BaseChatMesh.reset_contacts(mut m: BaseChatMesh) {
+    m.contacts.truncate(0u64)
+    let i: u64 = 0u64
+    while i < MAX_ANON_CONTACTS + MAX_CONTACTS {
+        m.contacts.push(ContactInfo.new())
+        i += 1u64
+    }
+    m.num_contacts = MAX_ANON_CONTACTS.to_i64()
+}
+
+// int BaseChatMesh::getTotalContactSlots() const
+pub fn BaseChatMesh.get_total_contact_slots(m: BaseChatMesh) -> i64 {
+    m.num_contacts
+}
+
+// int BaseChatMesh::getNumContacts() const { return num_contacts - MAX_ANON_CONTACTS; }
+pub fn BaseChatMesh.get_num_contacts(m: BaseChatMesh) -> i64 {
+    m.num_contacts - MAX_ANON_CONTACTS.to_i64()
+}
+
+// ContactInfo* BaseChatMesh::allocateContactSlot(bool transient_only)
+// Returns the slot index, or -1 for upstream's NULL. Exact upstream tie rules:
+// transient slots scan 0..7 for type == ADV_TYPE_NONE with the smallest lastmod
+// (strict <, so the first slot wins a tie) and never call onContactOverwrite;
+// permanent slots take the next free slot when num_contacts < 40, else (when
+// overwrite_when_full) the oldest non-favourite permanent slot. The victim's pub
+// key is recorded in last_overwrite (cleared on every call first).
+pub fn BaseChatMesh.allocate_contact_slot(mut m: BaseChatMesh, transient_only: bool) -> i64 {
+    m.last_overwrite = Option.None
+    let oldest_idx: i64 = -1i64
+    let oldest_lastmod: u32 = 0xFFFFFFFFu32
+    if transient_only {
+        // only allocate from the first MAX_ANON_CONTACTS slots
+        let i: u64 = 0u64
+        while i < MAX_ANON_CONTACTS {
+            let ci: ContactInfo = m.contacts[i]
+            if ci.typ == ADV_TYPE_NONE && ci.lastmod < oldest_lastmod {
+                oldest_lastmod = ci.lastmod
+                oldest_idx = i.to_i64()
+            }
+            i += 1u64
+        }
+        if oldest_idx >= 0i64 {
+            // NOTE: do NOT record an overwrite
+            return oldest_idx
+        }
+    } else {
+        if m.num_contacts < (MAX_ANON_CONTACTS + MAX_CONTACTS).to_i64() {
+            let idx: i64 = m.num_contacts
+            m.num_contacts = m.num_contacts + 1i64
+            return idx
+        } else if m.overwrite_when_full {
+            // Find the oldest non-favourite contact by lastmod timestamp.
+            let i: u64 = MAX_ANON_CONTACTS
+            while i < m.num_contacts.to_u64() {
+                let ci: ContactInfo = m.contacts[i]
+                let is_favourite: bool = (ci.flags & 0x01u8) != 0u8
+                if !is_favourite && ci.lastmod < oldest_lastmod {
+                    oldest_lastmod = ci.lastmod
+                    oldest_idx = i.to_i64()
+                }
+                i += 1u64
+            }
+            if oldest_idx >= 0i64 {
+                let victim: ContactInfo = m.contacts[oldest_idx.to_u64()]
+                m.last_overwrite = Option.Some(victim.id.pub_key)
+                return oldest_idx
+            }
+        }
+    }
+    -1i64
+}
+
+// void BaseChatMesh::populateContactFromAdvert(ContactInfo& ci, const Identity& id,
+//     const AdvertDataParser& parser, uint32_t timestamp)
+// The slot is zeroed first (memset(&ci, 0, sizeof(ci))), then the advert fields
+// are copied. `now_rtc` is upstream's getRTCClock()->getCurrentTime().
+pub fn BaseChatMesh.populate_contact_from_advert(mut m: BaseChatMesh, idx: u64, id: Identity,
+    parser: AdvertDataParser, timestamp: u32, now_rtc: u32) {
+    let ci: ContactInfo = ContactInfo.new()
+    ci.id = id
+    ci.out_path_len = OUT_PATH_UNKNOWN
+    let nlen: u64 = AdvertDataParser.name_len(parser)
+    let take: u64 = if nlen > 31u64 { 31u64 } else { nlen }
+    let k: u64 = 0u64
+    while k < take {
+        ci.name[k] = AdvertDataParser.name_byte(parser, k)
+        k += 1u64
+    }
+    ci.typ = AdvertDataParser.get_type(parser)
+    if AdvertDataParser.has_lat_lon(parser) {
+        ci.gps_lat = AdvertDataParser.get_int_lat(parser)
+        ci.gps_lon = AdvertDataParser.get_int_lon(parser)
+    }
+    ci.last_advert_timestamp = timestamp
+    ci.lastmod = now_rtc
+    m.contacts[idx] = ci
+}
+
+// int BaseChatMesh::searchPeersByHash(const uint8_t* hash)
+// Skips empty/unconfigured anon slots (an all-zero pub_key would otherwise match
+// src_hash 0x00 as a null-key peer sink), stores matching contact indexes in
+// matching_peer_indexes and caps the result at MAX_SEARCH_RESULTS.
+pub fn BaseChatMesh.search_peers_by_hash(mut m: BaseChatMesh, hash: [u8]) -> i64 {
+    let n: i64 = 0i64
+    let i: u64 = 0u64
+    while i < m.num_contacts.to_u64() && n.to_u64() < MAX_SEARCH_RESULTS {
+        let ci: ContactInfo = m.contacts[i]
+        if !ci.is_empty_slot() && ci.id.is_hash_match(hash) {
+            m.matching_peer_indexes[n.to_u64()] = i.to_i64()
+            n += 1i64
+        }
+        i += 1u64
+    }
+    n
+}
+
+// void BaseChatMesh::getPeerSharedSecret(uint8_t* dest_secret, int peer_idx)
+// `peer_idx` indexes matching_peer_indexes. Out-of-range indexes leave dest_secret
+// untouched. The contact's cached shared_secret_valid flag/secret are persisted.
+pub fn BaseChatMesh.get_peer_shared_secret(mut m: BaseChatMesh, mut dest_secret: [u8], peer_idx: i64) {
+    if peer_idx < 0i64 || peer_idx >= MAX_SEARCH_RESULTS.to_i64() {
+        return
+    }
+    let i: i64 = m.matching_peer_indexes[peer_idx.to_u64()]
+    if i < 0i64 || i >= m.num_contacts {
+        return
+    }
+    let idx: u64 = i.to_u64()
+    let c: ContactInfo = m.contacts[idx]
+    let s: [u8; 32] = c.get_shared_secret(m.self_id)
+    m.contacts[idx] = c
+    let n: u64 = if dest_secret.len() < 32u64 { dest_secret.len() } else { 32u64 }
+    let k: u64 = 0u64
+    while k < n {
+        dest_secret[k] = s[k]
+        k += 1u64
+    }
+}
+
+// void BaseChatMesh::resetPathTo(ContactInfo& recipient)
+pub fn BaseChatMesh.reset_path_to(mut m: BaseChatMesh, idx: u64) {
+    let c: ContactInfo = m.contacts[idx]
+    c.out_path_len = OUT_PATH_UNKNOWN
+    m.contacts[idx] = c
+}
+
+// BaseChatMesh::scanRecentContacts(last_n = 0) order: every contact index sorted
+// by descending last_advert_timestamp. Upstream's qsort is unstable for ties; ties
+// break by ascending index here (the insertion below only shifts strictly older
+// entries, so equal timestamps keep their ascending-index order).
+pub fn BaseChatMesh.recent_contact_indexes(m: BaseChatMesh) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n: u64 = m.num_contacts.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        out.push(i)
+        i += 1u64
+    }
+    i = 1u64
+    while i < n {
+        let key: u64 = out[i]
+        let key_ts: u32 = m.contacts[key].last_advert_timestamp
+        let j: u64 = i
+        let done: bool = false
+        while j > 0u64 && !done {
+            let prev: u64 = out[j - 1u64]
+            if m.contacts[prev].last_advert_timestamp >= key_ts {
+                done = true
+            } else {
+                out[j] = prev
+                j -= 1u64
+            }
+        }
+        out[j] = key
+        i += 1u64
+    }
+    out
+}
+
+// ContactInfo* BaseChatMesh::searchContactsByPrefix(const char* name_prefix)
+// Skips empty slots and contacts with an empty name; compares `name_prefix.len()`
+// bytes of the NUL-padded name field against the prefix (upstream memcmp).
+pub fn BaseChatMesh.search_contacts_by_prefix(m: BaseChatMesh, name_prefix: str) -> i64 {
+    let plen: u64 = name_prefix.len()
+    let i: u64 = 0u64
+    while i < m.num_contacts.to_u64() {
+        let ci: ContactInfo = m.contacts[i]
+        if !ci.is_empty_slot() && ci.name[0u64] != 0u8 {
+            let same: bool = true
+            let k: u64 = 0u64
+            while k < plen {
+                // upstream reads past the 32-byte name if the prefix is longer; the
+                // buffer is modelled as NUL-padded here
+                let nb: u8 = if k < 32u64 { ci.name[k] } else { 0u8 }
+                if nb != name_prefix.byte(k) {
+                    same = false
+                    break
+                }
+                k += 1u64
+            }
+            if same {
+                return i.to_i64()
+            }
+        }
+        i += 1u64
+    }
+    -1i64
+}
+
+// ContactInfo* BaseChatMesh::lookupContactByPubKey(const uint8_t* pub_key, int prefix_len)
+// Skips empty slots; compares the first prefix_len bytes of the public key.
+pub fn BaseChatMesh.lookup_contact_by_pub_key(m: BaseChatMesh, pub_key: [u8], prefix_len: i64) -> i64 {
+    if prefix_len < 0i64 {
+        return -1i64
+    }
+    let plen: u64 = prefix_len.to_u64()
+    let i: u64 = 0u64
+    while i < m.num_contacts.to_u64() {
+        let ci: ContactInfo = m.contacts[i]
+        if !ci.is_empty_slot() {
+            let same: bool = true
+            let k: u64 = 0u64
+            // bounds guard: compare at most the 32 key bytes and the supplied slice
+            while k < plen && k < 32u64 && k < pub_key.len() {
+                if ci.id.pub_key[k] != pub_key[k] {
+                    same = false
+                    break
+                }
+                k += 1u64
+            }
+            if same {
+                return i.to_i64()
+            }
+        }
+        i += 1u64
+    }
+    -1i64
+}
+
+// bool BaseChatMesh::addContact(const ContactInfo& contact)
+// A transient contact (type ADV_TYPE_NONE) is allocated from the anon slots; the
+// copy always clears shared_secret_valid so the secret is recomputed.
+pub fn BaseChatMesh.add_contact(mut m: BaseChatMesh, contact: ContactInfo) -> bool {
+    let idx: i64 = allocate_contact_slot(mut m, contact.typ == ADV_TYPE_NONE)
+    if idx < 0i64 {
+        return false
+    }
+    let c: ContactInfo = contact
+    c.shared_secret_valid = false
+    m.contacts[idx.to_u64()] = c
+    true
+}
+
+// bool BaseChatMesh::removeContact(ContactInfo& contact)
+// Finds the first non-empty slot whose identity matches, then shifts the following
+// entries down and decrements num_contacts (the vacated tail slot is left as-is,
+// as upstream). Note: also matches the transient anon slots, as upstream does.
+pub fn BaseChatMesh.remove_contact(mut m: BaseChatMesh, contact: ContactInfo) -> bool {
+    let idx: i64 = 0i64
+    let found: bool = false
+    while idx < m.num_contacts && !found {
+        let ci: ContactInfo = m.contacts[idx.to_u64()]
+        if !ci.is_empty_slot() && ci.id.matches(contact.id) {
+            found = true
+        } else {
+            idx += 1i64
+        }
+    }
+    if !found {
+        return false
+    }
+    m.num_contacts = m.num_contacts - 1i64
+    let k: i64 = idx
+    while k < m.num_contacts {
+        let moved: ContactInfo = m.contacts[(k + 1i64).to_u64()]
+        m.contacts[k.to_u64()] = moved
+        k += 1i64
+    }
+    true
+}
+
+// bool BaseChatMesh::getContactByIdx(uint32_t idx, ContactInfo& contact)
+pub fn BaseChatMesh.get_contact_by_idx(m: BaseChatMesh, idx: u32, mut contact: ContactInfo) -> bool {
+    if idx.to_u64() >= m.num_contacts.to_u64() {
+        return false
+    }
+    let c: ContactInfo = m.contacts[idx.to_u64()]
+    contact = c
+    true
+}
+
+// void BaseChatMesh::bootstrapRTCfromContacts(): latest lastmod over num_contacts.
+// Returns 0 when no contact has a non-zero lastmod (upstream then leaves the RTC
+// alone), else latest + 1 for the role to set. Upstream's `latest + 1` wraps on
+// uint32_t, kept with wrapping_add.
+pub fn BaseChatMesh.bootstrap_rtc_time(m: BaseChatMesh) -> u32 {
+    let latest: u32 = 0u32
+    let i: u64 = 0u64
+    while i < m.num_contacts.to_u64() {
+        let ci: ContactInfo = m.contacts[i]
+        if ci.lastmod > latest {
+            latest = ci.lastmod
+        }
+        i += 1u64
+    }
+    if latest != 0u32 {
+        return latest.wrapping_add(1u32)
+    }
+    0u32
+}
+
+// ContactsIterator BaseChatMesh::startContactsIterator(): starts after the anon slots.
+pub fn BaseChatMesh.start_contacts_iterator(m: BaseChatMesh) -> ContactsIterator {
+    ContactsIterator { next_idx: MAX_ANON_CONTACTS.to_i64() }
+}
+
+// bool ContactsIterator::hasNext(const BaseChatMesh* mesh, ContactInfo& dest):
+// advance while next_idx < getTotalContactSlots().
+pub fn has_next(mut it: ContactsIterator, m: BaseChatMesh, mut dest: ContactInfo) -> bool {
+    if it.next_idx >= m.num_contacts {
+        return false
+    }
+    let c: ContactInfo = m.contacts[it.next_idx.to_u64()]
+    dest = c
+    it.next_idx += 1i64
+    true
+}
+
+// ── MeshHooks implementation ─────────────────────────────────────────────────
+
+impl MeshHooks for BaseChatMesh {
+    // Upstream Mesh::allowPacketForward default: false.
+    fn allow_packet_forward(h: Self, pkt: Packet) -> bool {
+        false
+    }
+
+    // Placeholder until slice 12: 0 (upstream's default needs the RNG and radio
+    // airtime, which the Blood role does not own).
+    fn get_retransmit_delay(mut h: Self, pkt: Packet) -> u32 {
+        0u32
+    }
+
+    // Upstream Mesh::getDirectRetransmitDelay default: 0.
+    fn get_direct_retransmit_delay(mut h: Self, pkt: Packet) -> u32 {
+        0u32
+    }
+
+    // Upstream Mesh::getExtraAckTransmitCount default: 0.
+    fn get_extra_ack_transmit_count(h: Self) -> u8 {
+        0u8
+    }
+
+    // Upstream Mesh::filterRecvFloodPacket default: false.
+    fn filter_recv_flood_packet(mut h: Self, pkt: Packet) -> bool {
+        false
+    }
+
+    fn search_peers_by_hash(mut h: Self, hash: [u8]) -> i64 {
+        meshblood.core.BaseChatMesh.search_peers_by_hash(mut h, hash)
+    }
+
+    fn get_peer_shared_secret(mut h: Self, mut dest_secret: [u8], peer_idx: i64) {
+        meshblood.core.BaseChatMesh.get_peer_shared_secret(mut h, mut dest_secret, peer_idx)
+    }
+
+    // Placeholder until slice 12: count the call only.
+    fn on_peer_data_recv(mut h: Self, mut pkt: Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8]) {
+        h.peer_data_calls += 1u64
+    }
+
+    // Upstream Mesh::onTraceRecv default: empty.
+    fn on_trace_recv(mut h: Self, mut pkt: Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8) {
+    }
+
+    // Placeholder until slice 12: count the call and return false.
+    fn on_peer_path_recv(mut h: Self, mut pkt: Packet, sender_idx: i64, secret: [u8], path: [u8], path_len: u8, extra_type: u8, extra: [u8]) -> bool {
+        h.peer_path_calls += 1u64
+        false
+    }
+
+    // Placeholder until slice 12: count the call only.
+    fn on_advert_recv(mut h: Self, mut pkt: Packet, id: Identity, timestamp: u32, app_data: [u8]) {
+        h.advert_calls += 1u64
+    }
+
+    // Upstream Mesh::onAnonDataRecv default: empty.
+    fn on_anon_data_recv(mut h: Self, mut pkt: Packet, secret: [u8], sender: Identity, data: [u8]) {
+    }
+
+    // Upstream Mesh::onPathRecv default: empty (declared upstream, never called).
+    fn on_path_recv(mut h: Self, mut pkt: Packet, sender: Identity, path: [u8], path_len: u8, extra_type: u8, extra: [u8]) {
+    }
+
+    // Upstream Mesh::onControlDataRecv default: empty.
+    fn on_control_data_recv(mut h: Self, mut pkt: Packet) {
+    }
+
+    // Upstream Mesh::onRawDataRecv default: empty.
+    fn on_raw_data_recv(mut h: Self, mut pkt: Packet) {
+    }
+
+    // Placeholder until slice 12: no group channels are modelled yet.
+    fn search_channels_by_hash(mut h: Self, hash: [u8], mut channels: [GroupChannel], max_matches: i64) -> i64 {
+        0i64
+    }
+
+    // Placeholder until slice 12: count the call only.
+    fn on_group_data_recv(mut h: Self, mut pkt: Packet, typ: u8, channel: GroupChannel, data: [u8]) {
+        h.group_data_calls += 1u64
+    }
+
+    // Placeholder until slice 12: count the call only.
+    fn on_ack_recv(mut h: Self, mut pkt: Packet, ack_crc: u32) {
+        h.ack_calls += 1u64
+    }
+}

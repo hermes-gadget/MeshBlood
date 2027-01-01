@@ -61,7 +61,7 @@ trees, and `examples/` holds the six roles: `companion_radio`, `simple_repeater`
   was run with this binary; a local study copy of the v0.0.25 tree on a private Forge branch (not an
   upstream commit) was read alongside it. Neither is an upstream baseline for pinning.
 
-MeshBlood pins **Blood-ESP32** commit `6650640a74149bd39e89a511cad912df6fe1032d` (Phase D/E
+MeshBlood pins **Blood-ESP32** commit `a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b` (Phase D/E
 compiler `ecd949451`, Phase F `frame-pointer=none`, heap/trap evidence, a record-validated
 cold-boot log and review-2 fixes; a development pin, not a release).
 
@@ -71,7 +71,7 @@ cold-boot log and review-2 fixes; a development pin, not a release).
 | --- | --- | --- |
 | ESP-IDF | v6.1.1 (clang toolchain) | used by Blood-ESP32 for the first boot demos |
 | Espressif LLVM/Clang | esp-21.1.3_20260408 (ESP-IDF v6.1.1 tool) | used by Blood-ESP32 as `BLOOD_CC` |
-| Blood-ESP32 | `6650640a74149bd39e89a511cad912df6fe1032d` (development pin, not a release) |
+| Blood-ESP32 | `a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b` (development pin, not a release) |
 | Blood (upstream baseline) | `f7d9eb3e638c7ec3cf9be08106c6a36b1f4e230d` (`dev`) | pinned |
 | Probe compiler (build host) | `blood 0.0.25` | used for the M1 probe only |
 

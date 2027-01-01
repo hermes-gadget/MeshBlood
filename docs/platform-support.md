@@ -38,3 +38,23 @@ work before the affected subsystems are translated (execution brief §4).
 - `RF interoperability`: an independently authorised peer exchange on a verified lawful legacy
   profile (never the current UK main/narrow profile — see
   [legacy-rf-test-policy.md](legacy-rf-test-policy.md)).
+
+## Per-family architecture, ABI and toolchain assessment
+
+Measured from the pinned upstream tree (`platformio.ini` `platform =` chain per variant; 97
+variant directories, 45 ESP32, 42 nRF52, 6 STM32, 4 RP2040):
+
+| Upstream family (platform) | Variants | Architecture / ABI | Upstream toolchain | Blood-ESP32 status | Gap to a first build |
+| --- | --- | --- | --- | --- | --- |
+| ESP32-S3 (Xtensa LX7) — `espressif32@6.11.0`, incl. `heltec_v4`, `heltec_v4_r8`, `heltec_v3`, `xiao_s3` | 18 | 32-bit Xtensa LX7, ILP32, windowed ABI | Arduino-ESP32 2.x (GCC 8.4) | `esp32s3` target exists (Phase A/C); scalar staticlib links and starts | export-wrapper thread-local frames, heap, timers, peripherals; C ABI borrowed from SysV64 |
+| ESP32 (Xtensa LX6) — `espressif32@6.11.0` | 19 | 32-bit Xtensa LX6, ILP32 | Arduino-ESP32 2.x | none | new LX6 target row + runtime |
+| ESP32-C3 (RISC-V RV32IMC) — `espressif32@6.11.0` | 5 | 32-bit RISC-V ILP32 | Arduino-ESP32 2.x | none | new RISC-V target row + ABI + runtime |
+| ESP32-C6 (RISC-V) — pioarduino `platform-espressif32` 53.03.13 | 3 | 32-bit RISC-V ILP32 | Arduino-ESP32 3.x | none | new RISC-V target row |
+| nRF52 (Cortex-M4F) — `nordicnrf52` (Adafruit nRF52 fork) | 42 | 32-bit ARMv7E-M Thumb-2, AAPCS | arm-none-eabi GCC | none | ARMv7E-M target row (upstream Blood has aarch64, no 32-bit ARM), AAPCS classifier |
+| STM32WL (Cortex-M4 + M0+ radio) — `ststm32@19.7.1` | 6 | 32-bit ARMv7E-M Thumb-2, AAPCS | arm-none-eabi GCC | none | ARMv7E-M target row; dual-core radio coprocessor boundary |
+| RP2040 (Cortex-M0+) — `platform-raspberrypi` (earlephilhower) | 4 | 32-bit ARMv6-M Thumb, AAPCS | arm-none-eabi GCC | none | ARMv6-M target row |
+
+Notes: the ESP32 families come from two Arduino-ESP32 major versions (2.x for LX6/LX7/C3,
+3.x for C6 only), so their SDK boundaries differ. The Xtensa profile currently borrows the SysV64
+C ABI classifier (pointer width checked); ARM/RISC-V rows will need their own classifiers rather
+than a borrowed one.

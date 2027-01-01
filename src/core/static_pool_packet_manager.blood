@@ -1,0 +1,308 @@
+// MeshBlood translation of upstream MeshCore src/helpers/StaticPoolPacketManager.h + .cpp.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+//
+// Substitutions and notes:
+//  * PacketQueue's three parallel C arrays (mesh::Packet*[], uint8_t[], uint32_t[]) become three
+//    Vec columns (packets, pri, sched) plus the fixed capacity `size`; the C++ int _num is
+//    packets.len(). add() appends at the end (false when the queue already holds `size` entries),
+//    and get()/remove_by_idx() shift every later entry down one slot before shrinking, which is
+//    upstream's manual left-shift loop and keeps the "earliest index wins a priority tie" rule.
+//  * Schedules are u32 millisecond timestamps, as upstream's uint32_t. Ordering uses 2's
+//    complement wrap: (uint32_t)(sched - now) read as int32_t; > 0 means still in the future.
+//    count_before(0xFFFFFFFF) is the upstream "count every entry" sentinel.
+//  * Upstream hands out mesh::Packet* (a pointer into the pool). Blood has single ownership, so
+//    get()/remove_by_idx()/alloc_new() return an owned Option<Packet> and a null check has no
+//    Blood equivalent (Packet is never null). The role-facing peek getOutboundByIdx(), which
+//    upstream answers with a non-owning pointer, is exposed as outbound_at(i) -> bool (is i a
+//    valid index); PacketQueue.itemAt() is exposed the same way as packet_at(i) -> bool.
+//  * Upstream logs when a queue is full ("free: unused queue full, possible double-free
+//    detected", "queueOutbound/queueInbound: ... queue full, dropping packet"). Blood drops the
+//    packet instead: free() loses it when `unused` is full, and queue_outbound()/queue_inbound()
+//    hand it back to `unused` (upstream calls free(packet)) and lose it there if `unused` is full.
+//  * StaticPoolPacketManager.new() loads `unused` with pool_size fresh Packet.new() entries
+//    (priority 0, scheduled_for 0), matching upstream's `new mesh::Packet()` loop, so
+//    get_free_count() starts at pool_size.
+//
+// Surface: the seven PacketManager trait methods (alloc_new, free, queue_outbound,
+// get_next_outbound, get_outbound_count, queue_inbound, get_next_inbound) are the dispatcher's
+// PacketManager surface. get_outbound_total, get_free_count, outbound_at and
+// remove_outbound_by_idx are upstream's role-facing methods (Mesh slice), kept as inherent
+// methods named after upstream. The bodies live in priv fn pool_* helpers so the inherent method
+// and its PacketManager impl are the same code.
+namespace meshblood.core;
+
+// ── PacketQueue (upstream StaticPoolPacketManager.h PacketQueue) ─────────────
+
+pub struct PacketQueue {
+    pub packets: Vec<Packet>,
+    pub pri: Vec<u8>,
+    pub sched: Vec<u32>,
+    pub size: u64,
+}
+
+// PacketQueue::PacketQueue(int max_entries): allocate the three tables, _num = 0.
+pub fn PacketQueue.new(max_entries: u64) -> PacketQueue {
+    PacketQueue {
+        packets: [],
+        pri: [],
+        sched: [],
+        size: max_entries,
+    }
+}
+
+// bool PacketQueue::add(mesh::Packet* packet, uint8_t priority, uint32_t scheduled_for)
+// False when the queue is full (upstream leaves the tables untouched; the moved packet is
+// dropped here, as upstream's caller drops its packet on false).
+pub fn PacketQueue.add(mut q: PacketQueue, move pkt: Packet, priority: u8, scheduled_for: u32) -> bool {
+    if q.packets.len() >= q.size {
+        return false
+    }
+    q.packets.push(move pkt)
+    q.pri.push(priority)
+    q.sched.push(scheduled_for)
+    true
+}
+
+// int PacketQueue::count() const
+pub fn PacketQueue.count(q: PacketQueue) -> i64 {
+    q.packets.len().to_i64()
+}
+
+// int PacketQueue::countBefore(uint32_t now) const
+// now == 0xFFFFFFFF is the sentinel that counts every entry regardless of schedule.
+pub fn PacketQueue.count_before(q: PacketQueue, now: u32) -> i64 {
+    if now == 0xFFFFFFFFu32 {
+        return q.packets.len().to_i64()
+    }
+    let n: i64 = 0i64
+    let j: u64 = 0u64
+    while j < q.packets.len() {
+        let s: u32 = q.sched[j]
+        if s.wrapping_sub(now).to_i32() <= 0i32 {
+            n += 1i64
+        }
+        j += 1u64
+    }
+    n
+}
+
+// mesh::Packet* PacketQueue::get(uint32_t now)
+// Skips entries scheduled in the future, takes the smallest priority value (strict <, so the
+// earliest index keeps a tie), shifts the entries after it left and returns it.
+// min_pri starts at 255 (upstream 0xFF), so an entry queued with priority 255 is never chosen —
+// the upstream quirk is kept.
+pub fn PacketQueue.get(mut q: PacketQueue, now: u32) -> Option<Packet> {
+    let min_pri: u8 = 255u8   // upstream 0xFF
+    let best_idx: i64 = 0i64 - 1i64
+    let j: u64 = 0u64
+    while j < q.packets.len() {
+        let s: u32 = q.sched[j]
+        if s.wrapping_sub(now).to_i32() <= 0i32 {
+            let p: u8 = q.pri[j]
+            if p < min_pri {
+                min_pri = p
+                best_idx = j.to_i64()
+            }
+        }
+        j += 1u64
+    }
+    if best_idx < 0i64 {
+        return Option.None   // empty, or all items are still in the future
+    }
+    q.remove_by_idx(best_idx)
+}
+
+// mesh::Packet* PacketQueue::removeByIdx(int i)
+// Returns the removed entry (None when the index is out of range) and shifts later entries left.
+pub fn PacketQueue.remove_by_idx(mut q: PacketQueue, i: i64) -> Option<Packet> {
+    let n: u64 = q.packets.len()
+    if i < 0i64 {
+        return Option.None
+    }
+    let idx: u64 = i.to_u64()
+    if idx >= n {
+        return Option.None
+    }
+    let item: Packet = q.packets[idx]
+    let k: u64 = idx
+    while k + 1u64 < n {
+        let moved: Packet = q.packets[k + 1u64]
+        let moved_pri: u8 = q.pri[k + 1u64]
+        let moved_sched: u32 = q.sched[k + 1u64]
+        q.packets[k] = moved
+        q.pri[k] = moved_pri
+        q.sched[k] = moved_sched
+        k += 1u64
+    }
+    q.packets.truncate(n - 1u64)
+    q.pri.truncate(n - 1u64)
+    q.sched.truncate(n - 1u64)
+    Option.Some(item)
+}
+
+// mesh::Packet* PacketQueue::itemAt(int i) const
+// Upstream returns the pointer (or NULL); in Blood this is only the in-range test.
+pub fn PacketQueue.packet_at(q: PacketQueue, i: i64) -> bool {
+    if i < 0i64 {
+        return false
+    }
+    i.to_u64() < q.packets.len()
+}
+
+// ── StaticPoolPacketManager (upstream StaticPoolPacketManager.h/.cpp) ───────
+
+pub struct StaticPoolPacketManager {
+    pub unused: PacketQueue,
+    pub send_queue: PacketQueue,
+    pub rx_queue: PacketQueue,
+    pub pool_size: u64,
+}
+
+// StaticPoolPacketManager::StaticPoolPacketManager(int pool_size): three queues of pool_size
+// entries each, then `unused` is loaded with pool_size fresh packets (priority 0, sched 0).
+pub fn StaticPoolPacketManager.new(pool_size: u64) -> StaticPoolPacketManager {
+    let m: StaticPoolPacketManager = StaticPoolPacketManager {
+        unused: PacketQueue.new(pool_size),
+        send_queue: PacketQueue.new(pool_size),
+        rx_queue: PacketQueue.new(pool_size),
+        pool_size: pool_size,
+    }
+    // load up our unused Packet pool
+    let i: u64 = 0u64
+    while i < pool_size {
+        let _ = m.unused.add(Packet.new(), 0u8, 0u32)
+        i += 1u64
+    }
+    m
+}
+
+// ── Shared bodies (used by both the inherent methods and the trait impl) ─────
+
+// mesh::Packet* StaticPoolPacketManager::allocNew(): first entry of `unused`, NULL when empty.
+priv fn pool_alloc_new(mut m: StaticPoolPacketManager) -> Option<Packet> {
+    m.unused.remove_by_idx(0i64)
+}
+
+// void StaticPoolPacketManager::free(mesh::Packet* packet)
+// Upstream logs "unused queue full, possible double-free detected"; here the packet is dropped.
+priv fn pool_free(mut m: StaticPoolPacketManager, move packet: Packet) {
+    let _ = m.unused.add(move packet, 0u8, 0u32)
+}
+
+// void StaticPoolPacketManager::queueOutbound(mesh::Packet*, uint8_t, uint32_t)
+// When send_queue is full upstream logs and calls free(packet): the packet returns to `unused`.
+priv fn pool_queue_outbound(mut m: StaticPoolPacketManager, move packet: Packet, priority: u8, scheduled_for: u64) {
+    if m.send_queue.count() >= m.send_queue.size.to_i64() {
+        pool_free(mut m, move packet)
+        return
+    }
+    let _ = m.send_queue.add(move packet, priority, scheduled_for.to_u32())
+}
+
+// mesh::Packet* StaticPoolPacketManager::getNextOutbound(uint32_t now)
+priv fn pool_get_next_outbound(mut m: StaticPoolPacketManager, now: u64) -> Option<Packet> {
+    m.send_queue.get(now.to_u32())
+}
+
+// int StaticPoolPacketManager::getOutboundCount(uint32_t now) const
+priv fn pool_get_outbound_count(m: StaticPoolPacketManager, now: u64) -> i64 {
+    m.send_queue.count_before(now.to_u32())
+}
+
+// void StaticPoolPacketManager::queueInbound(mesh::Packet*, uint32_t)
+// Inbound entries carry priority 0, as upstream; when rx_queue is full upstream frees the packet.
+priv fn pool_queue_inbound(mut m: StaticPoolPacketManager, move packet: Packet, scheduled_for: u64) {
+    if m.rx_queue.count() >= m.rx_queue.size.to_i64() {
+        pool_free(mut m, move packet)
+        return
+    }
+    let _ = m.rx_queue.add(move packet, 0u8, scheduled_for.to_u32())
+}
+
+// mesh::Packet* StaticPoolPacketManager::getNextInbound(uint32_t now)
+priv fn pool_get_next_inbound(mut m: StaticPoolPacketManager, now: u64) -> Option<Packet> {
+    m.rx_queue.get(now.to_u32())
+}
+
+// ── Inherent surface (upstream's methods, snake_case) ───────────────────────
+
+pub fn StaticPoolPacketManager.alloc_new(mut m: StaticPoolPacketManager) -> Option<Packet> {
+    pool_alloc_new(mut m)
+}
+
+pub fn StaticPoolPacketManager.free(mut m: StaticPoolPacketManager, move packet: Packet) {
+    pool_free(mut m, move packet)
+}
+
+pub fn StaticPoolPacketManager.queue_outbound(mut m: StaticPoolPacketManager, move packet: Packet, priority: u8, scheduled_for: u64) {
+    pool_queue_outbound(mut m, move packet, priority, scheduled_for)
+}
+
+pub fn StaticPoolPacketManager.get_next_outbound(mut m: StaticPoolPacketManager, now: u64) -> Option<Packet> {
+    pool_get_next_outbound(mut m, now)
+}
+
+pub fn StaticPoolPacketManager.get_outbound_count(m: StaticPoolPacketManager, now: u64) -> i64 {
+    pool_get_outbound_count(m, now)
+}
+
+// int StaticPoolPacketManager::getOutboundTotal() const (role-facing, not in PacketManager)
+pub fn StaticPoolPacketManager.get_outbound_total(m: StaticPoolPacketManager) -> i64 {
+    m.send_queue.count()
+}
+
+// int StaticPoolPacketManager::getFreeCount() const
+pub fn StaticPoolPacketManager.get_free_count(m: StaticPoolPacketManager) -> i64 {
+    m.unused.count()
+}
+
+// mesh::Packet* StaticPoolPacketManager::getOutboundByIdx(int i) (role-facing)
+// Upstream returns the pointer or NULL; in Blood this is only the in-range test.
+pub fn StaticPoolPacketManager.outbound_at(m: StaticPoolPacketManager, i: i64) -> bool {
+    m.send_queue.packet_at(i)
+}
+
+// mesh::Packet* StaticPoolPacketManager::removeOutboundByIdx(int i) (role-facing)
+pub fn StaticPoolPacketManager.remove_outbound_by_idx(mut m: StaticPoolPacketManager, i: i64) -> Option<Packet> {
+    m.send_queue.remove_by_idx(i)
+}
+
+pub fn StaticPoolPacketManager.queue_inbound(mut m: StaticPoolPacketManager, move packet: Packet, scheduled_for: u64) {
+    pool_queue_inbound(mut m, move packet, scheduled_for)
+}
+
+pub fn StaticPoolPacketManager.get_next_inbound(mut m: StaticPoolPacketManager, now: u64) -> Option<Packet> {
+    pool_get_next_inbound(mut m, now)
+}
+
+// ── mesh::PacketManager (the dispatcher's seven-method surface) ──────────────
+
+impl meshblood.core.PacketManager for StaticPoolPacketManager {
+    fn alloc_new(mut m: Self) -> Option<Packet> {
+        pool_alloc_new(mut m)
+    }
+
+    fn free(mut m: Self, move packet: Packet) {
+        pool_free(mut m, move packet)
+    }
+
+    fn queue_outbound(mut m: Self, move packet: Packet, priority: u8, scheduled_for: u64) {
+        pool_queue_outbound(mut m, move packet, priority, scheduled_for)
+    }
+
+    fn get_next_outbound(mut m: Self, now: u64) -> Option<Packet> {
+        pool_get_next_outbound(mut m, now)
+    }
+
+    fn get_outbound_count(m: Self, now: u64) -> i64 {
+        pool_get_outbound_count(m, now)
+    }
+
+    fn queue_inbound(mut m: Self, move packet: Packet, scheduled_for: u64) {
+        pool_queue_inbound(mut m, move packet, scheduled_for)
+    }
+
+    fn get_next_inbound(mut m: Self, now: u64) -> Option<Packet> {
+        pool_get_next_inbound(mut m, now)
+    }
+}

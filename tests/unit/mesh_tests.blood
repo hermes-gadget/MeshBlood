@@ -3,8 +3,9 @@
 //
 // Mocks: MockClock and MockManager are reused from tests/unit/dispatcher_tests.blood
 // (same namespace); MockRng and MockRtc stand in for the Rng / RtcClock seams;
-// MeshTestHost implements both MeshHooks and DispatcherHost and records the hook
-// calls. The tables are meshblood.routing.SimpleMeshTables.
+// MeshTestHost implements MeshHooks, DispatcherHost and HostServices (it owns the
+// clock, RNG and packet manager the Mesh functions now reach through the host) and
+// records the hook calls. The tables are meshblood.routing.SimpleMeshTables.
 //
 // Authored against the contract and upstream Mesh.cpp; NOT compiled or run by the
 // author (the controller compiles and records the result).
@@ -86,8 +87,13 @@ impl meshblood.core.RtcClock for MockRtc {
 // ── MeshTestHost ─────────────────────────────────────────────────────────────
 
 pub struct MeshTestHost {
+    // platform services (HostServices): the clock, RNG and packet manager behind the host
+    pub clock: MockClock,
+    pub mgr: MockManager,
+    pub rng: MockRng,
     // knobs
     pub allow_forward: bool,
+    pub ack_marks: bool,
     pub retransmit_delay: u32,
     pub direct_delay: u32,
     pub extra_acks: u8,
@@ -155,7 +161,11 @@ pub struct MeshTestHost {
 
 pub fn MeshTestHost.new() -> MeshTestHost {
     MeshTestHost {
+        clock: MockClock.new(0u64),
+        mgr: MockManager.new(),
+        rng: MockRng.new(1u32),
         allow_forward: false,
+        ack_marks: false,
         retransmit_delay: 0u32,
         direct_delay: 0u32,
         extra_acks: 0u8,
@@ -249,7 +259,7 @@ impl meshblood.core.MeshHooks for MeshTestHost {
         mt_copy_buf(mut dest_secret, h.peer_secret)
     }
 
-    fn on_peer_data_recv(mut h: Self, pkt: meshblood.core.Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8]) {
+    fn on_peer_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8]) {
         h.peer_data_calls += 1u64
         h.peer_data_type = typ
         h.peer_data_idx = sender_idx
@@ -258,7 +268,7 @@ impl meshblood.core.MeshHooks for MeshTestHost {
         mt_copy_buf(mut h.peer_data_secret, secret)
     }
 
-    fn on_trace_recv(mut h: Self, pkt: meshblood.core.Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8) {
+    fn on_trace_recv(mut h: Self, mut pkt: meshblood.core.Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8) {
         h.trace_calls += 1u64
         h.trace_tag = tag
         h.trace_auth = auth_code
@@ -272,13 +282,13 @@ impl meshblood.core.MeshHooks for MeshTestHost {
         }
     }
 
-    fn on_peer_path_recv(mut h: Self, pkt: meshblood.core.Packet, sender_idx: i64, secret: [u8], path: [u8], path_len: u8, extra_type: u8, extra: [u8]) -> bool {
+    fn on_peer_path_recv(mut h: Self, mut pkt: meshblood.core.Packet, sender_idx: i64, secret: [u8], path: [u8], path_len: u8, extra_type: u8, extra: [u8]) -> bool {
         h.peer_path_calls += 1u64
         h.peer_path_len = path_len
         h.peer_path_accept
     }
 
-    fn on_advert_recv(mut h: Self, pkt: meshblood.core.Packet, id: meshblood.core.Identity, timestamp: u32, app_data: [u8]) {
+    fn on_advert_recv(mut h: Self, mut pkt: meshblood.core.Packet, id: meshblood.core.Identity, timestamp: u32, app_data: [u8]) {
         h.advert_calls += 1u64
         mt_copy_buf(mut h.advert_id, id.pub_key)
         h.advert_timestamp = timestamp
@@ -286,22 +296,22 @@ impl meshblood.core.MeshHooks for MeshTestHost {
         mt_copy_buf(mut h.advert_data, app_data)
     }
 
-    fn on_anon_data_recv(mut h: Self, pkt: meshblood.core.Packet, secret: [u8], sender: meshblood.core.Identity, data: [u8]) {
+    fn on_anon_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, secret: [u8], sender: meshblood.core.Identity, data: [u8]) {
         h.anon_calls += 1u64
         mt_copy_buf(mut h.anon_sender, sender.pub_key)
         h.anon_data_len = data.len()
         mt_copy_buf(mut h.anon_data, data)
     }
 
-    fn on_path_recv(mut h: Self, pkt: meshblood.core.Packet, sender: meshblood.core.Identity, path: [u8], path_len: u8, extra_type: u8, extra: [u8]) {
+    fn on_path_recv(mut h: Self, mut pkt: meshblood.core.Packet, sender: meshblood.core.Identity, path: [u8], path_len: u8, extra_type: u8, extra: [u8]) {
         h.path_calls += 1u64
     }
 
-    fn on_control_data_recv(mut h: Self, pkt: meshblood.core.Packet) {
+    fn on_control_data_recv(mut h: Self, mut pkt: meshblood.core.Packet) {
         h.control_calls += 1u64
     }
 
-    fn on_raw_data_recv(mut h: Self, pkt: meshblood.core.Packet) {
+    fn on_raw_data_recv(mut h: Self, mut pkt: meshblood.core.Packet) {
         h.raw_calls += 1u64
     }
 
@@ -320,7 +330,7 @@ impl meshblood.core.MeshHooks for MeshTestHost {
         n
     }
 
-    fn on_group_data_recv(mut h: Self, pkt: meshblood.core.Packet, typ: u8, channel: meshblood.core.GroupChannel, data: [u8]) {
+    fn on_group_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, typ: u8, channel: meshblood.core.GroupChannel, data: [u8]) {
         h.group_calls += 1u64
         h.group_type = typ
         h.group_hash = channel.hash[0u64]
@@ -328,9 +338,12 @@ impl meshblood.core.MeshHooks for MeshTestHost {
         mt_copy_buf(mut h.group_data, data)
     }
 
-    fn on_ack_recv(mut h: Self, pkt: meshblood.core.Packet, ack_crc: u32) {
+    fn on_ack_recv(mut h: Self, mut pkt: meshblood.core.Packet, ack_crc: u32) {
         h.ack_calls += 1u64
         h.ack_crc = ack_crc
+        if h.ack_marks {
+            pkt.mark_do_not_retransmit()
+        }
     }
 }
 
@@ -364,7 +377,7 @@ impl meshblood.core.DispatcherHost for MeshTestHost {
         meshblood.core.default_calc_rx_delay(score, air_time)
     }
 
-    fn get_cad_fail_retry_delay(h: Self) -> u32 {
+    fn get_cad_fail_retry_delay(mut h: Self) -> u32 {
         meshblood.core.default_cad_fail_retry_delay()
     }
 
@@ -389,15 +402,59 @@ impl meshblood.core.DispatcherHost for MeshTestHost {
     }
 }
 
+// The clock, RNG and packet manager behind the host (same delegation as MockHost in
+// dispatcher_tests.blood, but with the real MockRng instead of a fixed answer).
+impl meshblood.core.HostServices for MeshTestHost {
+    fn now_ms(mut s: Self) -> u64 {
+        s.clock.now
+    }
+
+    fn rng_next_int(mut s: Self, min: u32, max: u32) -> u32 {
+        meshblood.core.rng_next_int(mut s.rng, min, max)
+    }
+
+    fn rng_random(mut s: Self, mut dest: [u8]) {
+        s.rng.random(mut dest)
+    }
+
+    fn pkt_alloc(mut s: Self) -> Option<meshblood.core.Packet> {
+        s.mgr.alloc_new()
+    }
+
+    fn pkt_free(mut s: Self, move pkt: meshblood.core.Packet) {
+        s.mgr.free(move pkt)
+    }
+
+    fn pkt_queue_outbound(mut s: Self, move pkt: meshblood.core.Packet, priority: u8, scheduled_for: u64) {
+        s.mgr.queue_outbound(move pkt, priority, scheduled_for)
+    }
+
+    fn pkt_next_outbound(mut s: Self, now: u64) -> Option<meshblood.core.Packet> {
+        s.mgr.get_next_outbound(now)
+    }
+
+    fn pkt_outbound_count(mut s: Self, now: u64) -> i64 {
+        s.mgr.get_outbound_count(now)
+    }
+
+    fn pkt_queue_inbound(mut s: Self, move pkt: meshblood.core.Packet, scheduled_for: u64) {
+        s.mgr.queue_inbound(move pkt, scheduled_for)
+    }
+
+    fn pkt_next_inbound(mut s: Self, now: u64) -> Option<meshblood.core.Packet> {
+        s.mgr.get_next_inbound(now)
+    }
+}
+
 // ── packet builders ──────────────────────────────────────────────────────────
 
 // A flood advert built by a remote identity's own create_advert.
 priv fn mt_advert_packet(sender: meshblood.core.LocalIdentity, timestamp: u32, app: [u8]) -> meshblood.core.Packet {
     let bm: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(meshblood.routing.SimpleMeshTables.new())
     let bd: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let bmgr: MockManager = MockManager.new()
+    let bh: MeshTestHost = MeshTestHost.new()
     let rtc: MockRtc = MockRtc.new(timestamp)
-    let pkt: meshblood.core.Packet = mt_take_packet(meshblood.core.Mesh.create_advert(bm, mut bd, mut bmgr, mut rtc, sender, app))
+    let pkt: meshblood.core.Packet = mt_take_packet(meshblood.core.Mesh.create_advert(bm, mut bh, mut bd, mut rtc, sender, app))
     pkt.header = meshblood.core.ROUTE_TYPE_FLOOD | (meshblood.core.PAYLOAD_TYPE_ADVERT << meshblood.core.PH_TYPE_SHIFT)
     pkt.path_len = 0u16
     pkt
@@ -408,13 +465,13 @@ priv fn mt_advert_packet(sender: meshblood.core.LocalIdentity, timestamp: u32, a
 test "mesh: create_advert builds and signs the advert payload" {
     let tables: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
     let m: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(tables)
+    let h: MeshTestHost = MeshTestHost.new()
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let mgr: MockManager = MockManager.new()
     let rtc: MockRtc = MockRtc.new(0x11223344u32)
     let id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(mt_seed_of(1u8))
     let app: [u8; 3] = [0xAAu8, 0xBBu8, 0xCCu8]
 
-    let got: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_advert(m, mut d, mut mgr, mut rtc, id, app)
+    let got: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_advert(m, mut h, mut d, mut rtc, id, app)
     match got {
         .Some(pkt) => {
             assert pkt.header == (meshblood.core.PAYLOAD_TYPE_ADVERT << meshblood.core.PH_TYPE_SHIFT)
@@ -456,13 +513,13 @@ test "mesh: create_advert builds and signs the advert payload" {
 test "mesh: create_advert rejects app data longer than MAX_ADVERT_DATA_SIZE" {
     let tables: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
     let m: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(tables)
+    let h: MeshTestHost = MeshTestHost.new()
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let mgr: MockManager = MockManager.new()
     let rtc: MockRtc = MockRtc.new(1u32)
     let id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(mt_seed_of(1u8))
     let big: [u8; 33] = [0u8; 33]
 
-    let got: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_advert(m, mut d, mut mgr, mut rtc, id, big)
+    let got: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_advert(m, mut h, mut d, mut rtc, id, big)
     match got {
         .Some(p) => {
             let _ = p
@@ -471,7 +528,7 @@ test "mesh: create_advert rejects app data longer than MAX_ADVERT_DATA_SIZE" {
         .None => {}
     }
     // no packet was drawn from the pool for the rejected advert
-    assert mgr.alloc_count == 0u64
+    assert h.mgr.alloc_count == 0u64
 }
 
 // ── send_flood / send_flood_codes ────────────────────────────────────────────
@@ -479,9 +536,9 @@ test "mesh: create_advert rejects app data longer than MAX_ADVERT_DATA_SIZE" {
 test "mesh: send_flood marks flood routing, records the packet and queues by type" {
     let tables: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
     let m: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(tables)
+    let h: MeshTestHost = MeshTestHost.new()
+    h.clock.now = 1000u64
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let c: MockClock = MockClock.new(1000u64)
-    let mgr: MockManager = MockManager.new()
 
     let txt: meshblood.core.Packet = meshblood.core.Packet.new()
     txt.header = meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT
@@ -489,73 +546,73 @@ test "mesh: send_flood marks flood routing, records the packet and queues by typ
     txt.payload[0] = 1u8
     txt.payload[1] = 2u8
     txt.payload[2] = 3u8
-    meshblood.core.Mesh.send_flood(mut m, mut d, mut c, mut mgr, move txt, 250u32, 2u8)
+    meshblood.core.Mesh.send_flood(mut m, mut h, mut d, move txt, 250u32, 2u8)
 
-    assert mgr.out_packets.len() == 1u64
-    assert mgr.out_packets[0].header == (meshblood.core.ROUTE_TYPE_FLOOD | (meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT))
+    assert h.mgr.out_packets.len() == 1u64
+    assert h.mgr.out_packets[0].header == (meshblood.core.ROUTE_TYPE_FLOOD | (meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT))
     // set_path_hash_size_and_count(2, 0) -> (2-1) << 6 | 0
-    assert mgr.out_packets[0].path_len == 64u16
-    assert meshblood.core.Packet.path_hash_size(mgr.out_packets[0]) == 2u8
-    assert meshblood.core.Packet.path_hash_count(mgr.out_packets[0]) == 0u8
-    assert mgr.out_priority[0] == 1u8
-    assert mgr.out_sched[0] == 1250u64
+    assert h.mgr.out_packets[0].path_len == 64u16
+    assert meshblood.core.Packet.path_hash_size(h.mgr.out_packets[0]) == 2u8
+    assert meshblood.core.Packet.path_hash_count(h.mgr.out_packets[0]) == 0u8
+    assert h.mgr.out_priority[0] == 1u8
+    assert h.mgr.out_sched[0] == 1250u64
     // the packet was marked seen before queueing
-    assert meshblood.routing.SimpleMeshTables.was_seen(mut m.tables, mgr.out_packets[0])
+    assert meshblood.routing.SimpleMeshTables.was_seen(mut m.tables, h.mgr.out_packets[0])
 
     // an advert goes out at priority 3
     let advert: meshblood.core.Packet = meshblood.core.Packet.new()
     advert.header = meshblood.core.PAYLOAD_TYPE_ADVERT << meshblood.core.PH_TYPE_SHIFT
     advert.payload_len = 1u16
-    meshblood.core.Mesh.send_flood(mut m, mut d, mut c, mut mgr, move advert, 0u32, 1u8)
-    assert mgr.out_priority[1] == 3u8
-    assert mgr.out_packets[1].path_len == 0u16      // hash size 1, count 0
-    assert mgr.out_sched[1] == 1000u64
+    meshblood.core.Mesh.send_flood(mut m, mut h, mut d, move advert, 0u32, 1u8)
+    assert h.mgr.out_priority[1] == 3u8
+    assert h.mgr.out_packets[1].path_len == 0u16      // hash size 1, count 0
+    assert h.mgr.out_sched[1] == 1000u64
 
     // a PATH packet goes out at priority 2
     let path_pkt: meshblood.core.Packet = meshblood.core.Packet.new()
     path_pkt.header = meshblood.core.PAYLOAD_TYPE_PATH << meshblood.core.PH_TYPE_SHIFT
     path_pkt.payload_len = 1u16
-    meshblood.core.Mesh.send_flood(mut m, mut d, mut c, mut mgr, move path_pkt, 0u32, 1u8)
-    assert mgr.out_priority[2] == 2u8
+    meshblood.core.Mesh.send_flood(mut m, mut h, mut d, move path_pkt, 0u32, 1u8)
+    assert h.mgr.out_priority[2] == 2u8
 
     // transport-code variant
     let coded: meshblood.core.Packet = meshblood.core.Packet.new()
     coded.header = meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT
     coded.payload_len = 1u16
     let codes: [u16; 2] = [0x1234u16, 0xABCDu16]
-    meshblood.core.Mesh.send_flood_codes(mut m, mut d, mut c, mut mgr, move coded, codes, 5u32, 2u8)
-    assert mgr.out_packets[3].header == (meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD | (meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT))
-    assert mgr.out_packets[3].transport_codes[0] == 0x1234u16
-    assert mgr.out_packets[3].transport_codes[1] == 0xABCDu16
-    assert mgr.out_packets[3].path_len == 64u16
-    assert mgr.out_priority[3] == 1u8
-    assert mgr.out_sched[3] == 1005u64
+    meshblood.core.Mesh.send_flood_codes(mut m, mut h, mut d, move coded, codes, 5u32, 2u8)
+    assert h.mgr.out_packets[3].header == (meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD | (meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT))
+    assert h.mgr.out_packets[3].transport_codes[0] == 0x1234u16
+    assert h.mgr.out_packets[3].transport_codes[1] == 0xABCDu16
+    assert h.mgr.out_packets[3].path_len == 64u16
+    assert h.mgr.out_priority[3] == 1u8
+    assert h.mgr.out_sched[3] == 1005u64
 }
 
 test "mesh: send_flood drops TRACE packets and invalid path_hash_size without queueing" {
     let tables: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
     let m: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(tables)
+    let h: MeshTestHost = MeshTestHost.new()
+    h.clock.now = 1000u64
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let c: MockClock = MockClock.new(1000u64)
-    let mgr: MockManager = MockManager.new()
 
     let trace: meshblood.core.Packet = meshblood.core.Packet.new()
     trace.header = meshblood.core.PAYLOAD_TYPE_TRACE << meshblood.core.PH_TYPE_SHIFT
     trace.payload_len = 9u16
-    meshblood.core.Mesh.send_flood(mut m, mut d, mut c, mut mgr, move trace, 0u32, 1u8)
+    meshblood.core.Mesh.send_flood(mut m, mut h, mut d, move trace, 0u32, 1u8)
 
     let txt: meshblood.core.Packet = meshblood.core.Packet.new()
     txt.header = meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT
     txt.payload_len = 1u16
-    meshblood.core.Mesh.send_flood(mut m, mut d, mut c, mut mgr, move txt, 0u32, 4u8)
+    meshblood.core.Mesh.send_flood(mut m, mut h, mut d, move txt, 0u32, 4u8)
     let txt2: meshblood.core.Packet = meshblood.core.Packet.new()
     txt2.header = meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT
     txt2.payload_len = 1u16
-    meshblood.core.Mesh.send_flood(mut m, mut d, mut c, mut mgr, move txt2, 0u32, 0u8)
+    meshblood.core.Mesh.send_flood(mut m, mut h, mut d, move txt2, 0u32, 0u8)
 
-    assert mgr.out_packets.len() == 0u64
-    assert mgr.free_count == 0u64
-    assert mgr.alloc_count == 0u64
+    assert h.mgr.out_packets.len() == 0u64
+    assert h.mgr.free_count == 0u64
+    assert h.mgr.alloc_count == 0u64
 }
 
 // ── send_direct ──────────────────────────────────────────────────────────────
@@ -563,9 +620,9 @@ test "mesh: send_flood drops TRACE packets and invalid path_hash_size without qu
 test "mesh: send_direct copies the path and queues at priority 0" {
     let tables: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
     let m: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(tables)
+    let h: MeshTestHost = MeshTestHost.new()
+    h.clock.now = 1000u64
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let c: MockClock = MockClock.new(1000u64)
-    let mgr: MockManager = MockManager.new()
 
     let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
     pkt.header = meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT
@@ -573,25 +630,25 @@ test "mesh: send_direct copies the path and queues at priority 0" {
     pkt.payload[0] = 9u8
     pkt.payload[1] = 8u8
     let path: [u8; 2] = [0x12u8, 0x34u8]
-    meshblood.core.Mesh.send_direct(mut m, mut d, mut c, mut mgr, move pkt, path, 2u8, 40u32)
+    meshblood.core.Mesh.send_direct(mut m, mut h, mut d, move pkt, path, 2u8, 40u32)
 
-    assert mgr.out_packets.len() == 1u64
-    assert mgr.out_packets[0].header == (meshblood.core.ROUTE_TYPE_DIRECT | (meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT))
-    assert mgr.out_packets[0].path_len == 2u16
-    assert mgr.out_packets[0].path[0] == 0x12u8
-    assert mgr.out_packets[0].path[1] == 0x34u8
-    assert mgr.out_packets[0].payload_len == 2u16
-    assert mgr.out_priority[0] == 0u8
-    assert mgr.out_sched[0] == 1040u64
-    assert meshblood.routing.SimpleMeshTables.was_seen(mut m.tables, mgr.out_packets[0])
+    assert h.mgr.out_packets.len() == 1u64
+    assert h.mgr.out_packets[0].header == (meshblood.core.ROUTE_TYPE_DIRECT | (meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT))
+    assert h.mgr.out_packets[0].path_len == 2u16
+    assert h.mgr.out_packets[0].path[0] == 0x12u8
+    assert h.mgr.out_packets[0].path[1] == 0x34u8
+    assert h.mgr.out_packets[0].payload_len == 2u16
+    assert h.mgr.out_priority[0] == 0u8
+    assert h.mgr.out_sched[0] == 1040u64
+    assert meshblood.routing.SimpleMeshTables.was_seen(mut m.tables, h.mgr.out_packets[0])
 }
 
 test "mesh: send_direct TRACE appends the path to the payload at priority 5" {
     let tables: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
     let m: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(tables)
+    let h: MeshTestHost = MeshTestHost.new()
+    h.clock.now = 1000u64
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let c: MockClock = MockClock.new(1000u64)
-    let mgr: MockManager = MockManager.new()
 
     let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
     pkt.header = meshblood.core.PAYLOAD_TYPE_TRACE << meshblood.core.PH_TYPE_SHIFT
@@ -599,16 +656,16 @@ test "mesh: send_direct TRACE appends the path to the payload at priority 5" {
     pkt.payload[8] = 0u8
     pkt.path_len = 64u16   // must be cleared for TRACE
     let path: [u8; 3] = [0x0Au8, 0x0Bu8, 0x0Cu8]
-    meshblood.core.Mesh.send_direct(mut m, mut d, mut c, mut mgr, move pkt, path, 3u8, 0u32)
+    meshblood.core.Mesh.send_direct(mut m, mut h, mut d, move pkt, path, 3u8, 0u32)
 
-    assert mgr.out_packets.len() == 1u64
-    assert mgr.out_packets[0].header == (meshblood.core.ROUTE_TYPE_DIRECT | (meshblood.core.PAYLOAD_TYPE_TRACE << meshblood.core.PH_TYPE_SHIFT))
-    assert mgr.out_packets[0].path_len == 0u16
-    assert mgr.out_packets[0].payload_len == 12u16
-    assert mgr.out_packets[0].payload[9] == 0x0Au8
-    assert mgr.out_packets[0].payload[10] == 0x0Bu8
-    assert mgr.out_packets[0].payload[11] == 0x0Cu8
-    assert mgr.out_priority[0] == 5u8
+    assert h.mgr.out_packets.len() == 1u64
+    assert h.mgr.out_packets[0].header == (meshblood.core.ROUTE_TYPE_DIRECT | (meshblood.core.PAYLOAD_TYPE_TRACE << meshblood.core.PH_TYPE_SHIFT))
+    assert h.mgr.out_packets[0].path_len == 0u16
+    assert h.mgr.out_packets[0].payload_len == 12u16
+    assert h.mgr.out_packets[0].payload[9] == 0x0Au8
+    assert h.mgr.out_packets[0].payload[10] == 0x0Bu8
+    assert h.mgr.out_packets[0].payload[11] == 0x0Cu8
+    assert h.mgr.out_priority[0] == 5u8
 }
 
 // ── send_zero_hop / send_zero_hop_codes ──────────────────────────────────────
@@ -616,33 +673,33 @@ test "mesh: send_direct TRACE appends the path to the payload at priority 5" {
 test "mesh: send_zero_hop clears the path and queues at priority 0" {
     let tables: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
     let m: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(tables)
+    let h: MeshTestHost = MeshTestHost.new()
+    h.clock.now = 2000u64
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let c: MockClock = MockClock.new(2000u64)
-    let mgr: MockManager = MockManager.new()
 
     let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
     pkt.header = meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT
     pkt.payload_len = 1u16
     pkt.path_len = 64u16
-    meshblood.core.Mesh.send_zero_hop(mut m, mut d, mut c, mut mgr, move pkt, 10u32)
+    meshblood.core.Mesh.send_zero_hop(mut m, mut h, mut d, move pkt, 10u32)
 
-    assert mgr.out_packets.len() == 1u64
-    assert mgr.out_packets[0].header == (meshblood.core.ROUTE_TYPE_DIRECT | (meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT))
-    assert mgr.out_packets[0].path_len == 0u16
-    assert mgr.out_priority[0] == 0u8
-    assert mgr.out_sched[0] == 2010u64
-    assert meshblood.routing.SimpleMeshTables.was_seen(mut m.tables, mgr.out_packets[0])
+    assert h.mgr.out_packets.len() == 1u64
+    assert h.mgr.out_packets[0].header == (meshblood.core.ROUTE_TYPE_DIRECT | (meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT))
+    assert h.mgr.out_packets[0].path_len == 0u16
+    assert h.mgr.out_priority[0] == 0u8
+    assert h.mgr.out_sched[0] == 2010u64
+    assert meshblood.routing.SimpleMeshTables.was_seen(mut m.tables, h.mgr.out_packets[0])
 
     let pkt2: meshblood.core.Packet = meshblood.core.Packet.new()
     pkt2.header = meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT
     pkt2.payload_len = 1u16
     let codes: [u16; 2] = [0x00FFu16, 0xFF00u16]
-    meshblood.core.Mesh.send_zero_hop_codes(mut m, mut d, mut c, mut mgr, move pkt2, codes, 0u32)
-    assert mgr.out_packets[1].header == (meshblood.core.ROUTE_TYPE_TRANSPORT_DIRECT | (meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT))
-    assert mgr.out_packets[1].transport_codes[0] == 0x00FFu16
-    assert mgr.out_packets[1].transport_codes[1] == 0xFF00u16
-    assert mgr.out_packets[1].path_len == 0u16
-    assert mgr.out_priority[1] == 0u8
+    meshblood.core.Mesh.send_zero_hop_codes(mut m, mut h, mut d, move pkt2, codes, 0u32)
+    assert h.mgr.out_packets[1].header == (meshblood.core.ROUTE_TYPE_TRANSPORT_DIRECT | (meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT))
+    assert h.mgr.out_packets[1].transport_codes[0] == 0x00FFu16
+    assert h.mgr.out_packets[1].transport_codes[1] == 0xFF00u16
+    assert h.mgr.out_packets[1].path_len == 0u16
+    assert h.mgr.out_priority[1] == 0u8
 }
 
 // ── on_recv_packet: advert ───────────────────────────────────────────────────
@@ -657,11 +714,8 @@ test "mesh: on_recv_packet advert calls on_advert_recv and releases when forward
 
     let h: MeshTestHost = MeshTestHost.new()
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let c: MockClock = MockClock.new(1000u64)
-    let g: MockRng = MockRng.new(1u32)
-    let mgr: MockManager = MockManager.new()
 
-    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut c, mut g, mut mgr, mut pkt)
+    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut pkt)
 
     assert action == meshblood.core.ACTION_RELEASE
     assert h.advert_calls == 1u64
@@ -674,7 +728,7 @@ test "mesh: on_recv_packet advert calls on_advert_recv and releases when forward
     // the advert was marked seen, and nothing was forwarded
     assert meshblood.routing.SimpleMeshTables.was_seen(mut m.tables, pkt)
     assert h.retransmit_calls == 0u64
-    assert mgr.out_packets.len() == 0u64
+    assert h.mgr.out_packets.len() == 0u64
 }
 
 test "mesh: on_recv_packet advert forwards with a delay and appends the self hash" {
@@ -689,11 +743,8 @@ test "mesh: on_recv_packet advert forwards with a delay and appends the self has
     h.allow_forward = true
     h.retransmit_delay = 77u32
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let c: MockClock = MockClock.new(1000u64)
-    let g: MockRng = MockRng.new(1u32)
-    let mgr: MockManager = MockManager.new()
 
-    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut c, mut g, mut mgr, mut pkt)
+    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut pkt)
 
     // path hash count 0 -> 1, so the retransmit action carries priority 1
     assert action == meshblood.core.action_retransmit_delayed(1u8, 77u32)
@@ -701,7 +752,7 @@ test "mesh: on_recv_packet advert forwards with a delay and appends the self has
     assert pkt.path_len == 1u16
     assert pkt.path[0] == m.self_id.pub_key[0]
     assert h.retransmit_calls == 1u64
-    assert mgr.out_packets.len() == 0u64
+    assert h.mgr.out_packets.len() == 0u64
 }
 
 test "mesh: on_recv_packet duplicate advert is dropped by the tables" {
@@ -714,12 +765,9 @@ test "mesh: on_recv_packet duplicate advert is dropped by the tables" {
 
     let h: MeshTestHost = MeshTestHost.new()
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let c: MockClock = MockClock.new(1000u64)
-    let g: MockRng = MockRng.new(1u32)
-    let mgr: MockManager = MockManager.new()
 
-    let action1: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut c, mut g, mut mgr, mut pkt)
-    let action2: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut c, mut g, mut mgr, mut pkt)
+    let action1: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut pkt)
+    let action2: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut pkt)
 
     assert action1 == meshblood.core.ACTION_RELEASE
     assert action2 == meshblood.core.ACTION_RELEASE
@@ -741,10 +789,10 @@ test "mesh: on_recv_packet TXT_MSG to self decrypts the peer datagram and marks 
     let pm: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(meshblood.routing.SimpleMeshTables.new())
     pm.self_id = meshblood.core.LocalIdentity.from_seed(mt_seed_of(5u8))
     let pd: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let pmgr: MockManager = MockManager.new()
+    let ph: MeshTestHost = MeshTestHost.new()
     let dest: meshblood.core.Identity = meshblood.core.Identity.from_bytes(m.self_id.pub_key)
     let text: [u8; 5] = [0x48u8, 0x45u8, 0x4Cu8, 0x4Cu8, 0x4Fu8]
-    let pkt: meshblood.core.Packet = mt_take_packet(meshblood.core.Mesh.create_datagram(pm, mut pd, mut pmgr, meshblood.core.PAYLOAD_TYPE_TXT_MSG, dest, secret, text))
+    let pkt: meshblood.core.Packet = mt_take_packet(meshblood.core.Mesh.create_datagram(pm, mut ph, mut pd, meshblood.core.PAYLOAD_TYPE_TXT_MSG, dest, secret, text))
     pkt.header = meshblood.core.ROUTE_TYPE_FLOOD | (meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT)
     pkt.path_len = 0u16
 
@@ -752,11 +800,8 @@ test "mesh: on_recv_packet TXT_MSG to self decrypts the peer datagram and marks 
     h.peers = 1i64
     h.peer_secret = secret
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let c: MockClock = MockClock.new(1000u64)
-    let g: MockRng = MockRng.new(1u32)
-    let mgr: MockManager = MockManager.new()
 
-    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut c, mut g, mut mgr, mut pkt)
+    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut pkt)
 
     assert action == meshblood.core.ACTION_RELEASE
     assert h.peer_data_calls == 1u64
@@ -794,16 +839,72 @@ test "mesh: on_recv_packet ACK flood reports the crc" {
 
     let h: MeshTestHost = MeshTestHost.new()
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let c: MockClock = MockClock.new(1000u64)
-    let g: MockRng = MockRng.new(1u32)
-    let mgr: MockManager = MockManager.new()
 
-    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut c, mut g, mut mgr, mut pkt)
+    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut pkt)
 
     assert action == meshblood.core.ACTION_RELEASE
     assert h.ack_calls == 1u64
     assert h.ack_crc == 0x12345678u32
     assert meshblood.routing.SimpleMeshTables.was_seen(mut m.tables, pkt)
+}
+
+test "mesh: on_recv_packet ACK matching hook can mark the packet do-not-retransmit" {
+    let tables: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let m: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(tables)
+    m.self_id = meshblood.core.LocalIdentity.from_seed(mt_seed_of(1u8))
+
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    pkt.header = meshblood.core.ROUTE_TYPE_FLOOD | (meshblood.core.PAYLOAD_TYPE_ACK << meshblood.core.PH_TYPE_SHIFT)
+    pkt.path_len = 0u16
+    pkt.payload_len = 4u16
+    pkt.payload[0] = 0x78u8
+    pkt.payload[1] = 0x56u8
+    pkt.payload[2] = 0x34u8
+    pkt.payload[3] = 0x12u8
+
+    let h: MeshTestHost = MeshTestHost.new()
+    h.allow_forward = true
+    h.retransmit_delay = 100u32
+    h.ack_marks = true
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+
+    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut pkt)
+
+    // upstream BaseChatMesh.onAckRecv marks the ACKed packet do-not-retransmit; the
+    // routeRecvPacket call after the hook then releases it instead of flooding it again
+    assert action == meshblood.core.ACTION_RELEASE
+    assert pkt.is_marked_do_not_retransmit()
+    assert h.ack_calls == 1u64
+    assert h.ack_crc == 0x12345678u32
+}
+
+test "mesh: on_recv_packet ACK without mark retransmits with a delay" {
+    let tables: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let m: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(tables)
+    m.self_id = meshblood.core.LocalIdentity.from_seed(mt_seed_of(1u8))
+
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    pkt.header = meshblood.core.ROUTE_TYPE_FLOOD | (meshblood.core.PAYLOAD_TYPE_ACK << meshblood.core.PH_TYPE_SHIFT)
+    pkt.path_len = 0u16
+    pkt.payload_len = 4u16
+    pkt.payload[0] = 0x78u8
+    pkt.payload[1] = 0x56u8
+    pkt.payload[2] = 0x34u8
+    pkt.payload[3] = 0x12u8
+
+    let h: MeshTestHost = MeshTestHost.new()
+    h.allow_forward = true
+    h.retransmit_delay = 100u32
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+
+    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut pkt)
+
+    assert !pkt.is_marked_do_not_retransmit()
+    assert action == meshblood.core.action_retransmit_delayed(1u8, 100u32)
+    assert action == 0x02000064u32
+    assert h.retransmit_calls == 1u64
+    assert h.ack_calls == 1u64
+    assert h.ack_crc == 0x12345678u32
 }
 
 // ── on_recv_packet: anonymous request ────────────────────────────────────────
@@ -818,19 +919,16 @@ test "mesh: on_recv_packet ANON_REQ to self decrypts with the sender key" {
 
     let bm: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(meshblood.routing.SimpleMeshTables.new())
     let bd: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let bmgr: MockManager = MockManager.new()
+    let bh: MeshTestHost = MeshTestHost.new()
     let adata: [u8; 6] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8]
-    let pkt: meshblood.core.Packet = mt_take_packet(meshblood.core.Mesh.create_anon_datagram(bm, mut bd, mut bmgr, meshblood.core.PAYLOAD_TYPE_ANON_REQ, sender, dest, secret, adata))
+    let pkt: meshblood.core.Packet = mt_take_packet(meshblood.core.Mesh.create_anon_datagram(bm, mut bh, mut bd, meshblood.core.PAYLOAD_TYPE_ANON_REQ, sender, dest, secret, adata))
     pkt.header = meshblood.core.ROUTE_TYPE_FLOOD | (meshblood.core.PAYLOAD_TYPE_ANON_REQ << meshblood.core.PH_TYPE_SHIFT)
     pkt.path_len = 0u16
 
     let h: MeshTestHost = MeshTestHost.new()
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let c: MockClock = MockClock.new(1000u64)
-    let g: MockRng = MockRng.new(1u32)
-    let mgr: MockManager = MockManager.new()
 
-    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut c, mut g, mut mgr, mut pkt)
+    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut pkt)
 
     assert action == meshblood.core.ACTION_RELEASE
     assert h.anon_calls == 1u64
@@ -857,8 +955,8 @@ test "mesh: on_recv_packet GRP_TXT decrypts with the matching channel secret" {
 
     let bm: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(meshblood.routing.SimpleMeshTables.new())
     let bd: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let bmgr: MockManager = MockManager.new()
-    let pkt: meshblood.core.Packet = mt_take_packet(meshblood.core.Mesh.create_group_datagram(bm, mut bd, mut bmgr, meshblood.core.PAYLOAD_TYPE_GRP_TXT, channel, gdata))
+    let bh: MeshTestHost = MeshTestHost.new()
+    let pkt: meshblood.core.Packet = mt_take_packet(meshblood.core.Mesh.create_group_datagram(bm, mut bh, mut bd, meshblood.core.PAYLOAD_TYPE_GRP_TXT, channel, gdata))
     pkt.header = meshblood.core.ROUTE_TYPE_FLOOD | (meshblood.core.PAYLOAD_TYPE_GRP_TXT << meshblood.core.PH_TYPE_SHIFT)
     pkt.path_len = 0u16
 
@@ -866,11 +964,8 @@ test "mesh: on_recv_packet GRP_TXT decrypts with the matching channel secret" {
     h.channels = 1i64
     h.channel_secret = gsec
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let c: MockClock = MockClock.new(1000u64)
-    let g: MockRng = MockRng.new(1u32)
-    let mgr: MockManager = MockManager.new()
 
-    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut c, mut g, mut mgr, mut pkt)
+    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut pkt)
 
     assert action == meshblood.core.ACTION_RELEASE
     assert h.channel_search_calls == 1u64
@@ -907,11 +1002,8 @@ test "mesh: on_recv_packet TRACE direct ending at self calls on_trace_recv" {
 
     let h: MeshTestHost = MeshTestHost.new()
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let c: MockClock = MockClock.new(1000u64)
-    let g: MockRng = MockRng.new(1u32)
-    let mgr: MockManager = MockManager.new()
 
-    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut c, mut g, mut mgr, mut pkt)
+    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut pkt)
 
     assert action == meshblood.core.ACTION_RELEASE
     assert h.trace_calls == 1u64
@@ -940,11 +1032,8 @@ test "mesh: on_recv_packet TRACE direct through self retransmits with an SNR byt
     h.allow_forward = true
     h.direct_delay = 33u32
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let c: MockClock = MockClock.new(1000u64)
-    let g: MockRng = MockRng.new(1u32)
-    let mgr: MockManager = MockManager.new()
 
-    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut c, mut g, mut mgr, mut pkt)
+    let action: u32 = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut pkt)
 
     assert action == meshblood.core.action_retransmit_delayed(5u8, 33u32)
     assert h.direct_calls == 1u64
@@ -1029,14 +1118,14 @@ test "mesh: create_path_return encrypts the path and the extra data" {
     let dest_ident: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(mt_seed_of(2u8))
     let dest: meshblood.core.Identity = meshblood.core.Identity.from_bytes(dest_ident.pub_key)
 
+    let h: MeshTestHost = MeshTestHost.new()
+    h.rng = MockRng.new(7u32)
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let g: MockRng = MockRng.new(7u32)
-    let mgr: MockManager = MockManager.new()
     let secret: [u8; 32] = mt_seed_of(0x40u8)
     let path: [u8; 2] = [0x0Au8, 0x0Bu8]
     let extra: [u8; 1] = [0xEEu8]
 
-    let got: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_path_return(m, mut d, mut g, mut mgr, dest, secret, path, 2u8, 1u8, extra)
+    let got: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_path_return(m, mut h, mut d, dest, secret, path, 2u8, 1u8, extra)
     let pkt: meshblood.core.Packet = mt_take_packet(got)
     assert pkt.header == (meshblood.core.PAYLOAD_TYPE_PATH << meshblood.core.PH_TYPE_SHIFT)
     // 1 dest hash + 1 src hash + ETM(1 len + 2 path + 1 type + 1 extra = 5 bytes -> 16)
@@ -1053,7 +1142,7 @@ test "mesh: create_path_return encrypts the path and the extra data" {
     assert data[3] == 1u8
     assert data[4] == 0xEEu8
     // the RNG was not drawn from when extra data is supplied
-    assert g.next == 7u32
+    assert h.rng.next == 7u32
 }
 
 test "mesh: create_path_return appends a dummy type and four random bytes when extra is empty" {
@@ -1063,13 +1152,13 @@ test "mesh: create_path_return appends a dummy type and four random bytes when e
     let dest_ident: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(mt_seed_of(2u8))
     let dest: meshblood.core.Identity = meshblood.core.Identity.from_bytes(dest_ident.pub_key)
 
+    let h: MeshTestHost = MeshTestHost.new()
+    h.rng = MockRng.new(7u32)
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let g: MockRng = MockRng.new(7u32)
-    let mgr: MockManager = MockManager.new()
     let secret: [u8; 32] = mt_seed_of(0x40u8)
     let path: [u8; 2] = [0x0Au8, 0x0Bu8]
 
-    let got: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_path_return(m, mut d, mut g, mut mgr, dest, secret, path, 2u8, 0u8, path[0u64..0u64])
+    let got: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_path_return(m, mut h, mut d, dest, secret, path, 2u8, 0u8, path[0u64..0u64])
     let pkt: meshblood.core.Packet = mt_take_packet(got)
     assert pkt.header == (meshblood.core.PAYLOAD_TYPE_PATH << meshblood.core.PH_TYPE_SHIFT)
     // ETM(1 len + 2 path + 1 dummy + 4 random = 8 bytes -> 16)
@@ -1086,7 +1175,7 @@ test "mesh: create_path_return appends a dummy type and four random bytes when e
     assert data[5] == 8u8
     assert data[6] == 9u8
     assert data[7] == 10u8
-    assert g.next == 11u32
+    assert h.rng.next == 11u32
 }
 
 // ── create_ack / create_multi_ack ────────────────────────────────────────────
@@ -1094,18 +1183,18 @@ test "mesh: create_path_return appends a dummy type and four random bytes when e
 test "mesh: create_ack and create_multi_ack lay out the payload" {
     let tables: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
     let m: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(tables)
+    let h: MeshTestHost = MeshTestHost.new()
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
-    let mgr: MockManager = MockManager.new()
     let ack: [u8; 4] = [0x78u8, 0x56u8, 0x34u8, 0x12u8]
 
-    let a1: meshblood.core.Packet = mt_take_packet(meshblood.core.Mesh.create_ack(m, mut d, mut mgr, ack))
+    let a1: meshblood.core.Packet = mt_take_packet(meshblood.core.Mesh.create_ack(m, mut h, mut d, ack))
     assert a1.header == (meshblood.core.PAYLOAD_TYPE_ACK << meshblood.core.PH_TYPE_SHIFT)
     assert a1.payload_len == 4u16
     assert a1.payload[0] == 0x78u8
     assert a1.payload[3] == 0x12u8
 
     // remaining = 2 -> (2 << 4) | PAYLOAD_TYPE_ACK in payload[0], ack bytes at [1..]
-    let a2: meshblood.core.Packet = mt_take_packet(meshblood.core.Mesh.create_multi_ack(m, mut d, mut mgr, ack, 2u8))
+    let a2: meshblood.core.Packet = mt_take_packet(meshblood.core.Mesh.create_multi_ack(m, mut h, mut d, ack, 2u8))
     assert a2.header == (meshblood.core.PAYLOAD_TYPE_MULTIPART << meshblood.core.PH_TYPE_SHIFT)
     assert a2.payload[0] == 0x23u8
     assert a2.payload_len == 5u16

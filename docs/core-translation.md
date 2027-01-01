@@ -129,8 +129,8 @@ in M3. `RNG` is a platform service seam (M5 slice).
 - `mark_seen(mut t, p)` — writes the hash at `next_idx * 8`, then `next_idx = (next_idx + 1) % 160`.
 - `clear(mut t, p)` — zeroes the first matching slot and stops.
 - `num_direct_dups(t) -> u32`, `num_flood_dups(t) -> u32`, `reset_stats(mut t)`.
-- `restoreFrom`/`saveTo` (ESP32-only `File` serialisation in the header) are deferred to the
-  storage/platform slice; they are recorded as deferred in the ledger, not implemented here.
+- `restoreFrom`/`saveTo` (ESP32-only `File` serialisation in the header) are translated over the
+  `Stream` trait as `save_to`/`restore_from` (slice 8): 1280 ring bytes then the u32 next index.
 
 ## Tests and golden vectors
 
@@ -408,10 +408,10 @@ not translated; the `getLogDateTime` hook is therefore omitted. `snr` is stored 
 differential oracle (`tools/oracle/dispatcher_oracle.cpp`, built from the unmodified upstream
 `Dispatcher.cpp` + `Packet.cpp` with mocks) prints the eight-step trace used as the expected
 values in `tests/unit/dispatcher_differential_tests.blood`; both are recorded in
-`docs/evidence/m2-slice3-tests.log`. Ledger: `CORE-0001` (Dispatcher.cpp) host verified; the
-`Dispatcher.h` entry stays partial because the four role-facing `PacketManager` methods
-(`get_outbound_total`, `get_free_count`, `get_outbound_by_idx`, `remove_outbound_by_idx`) arrive
-with the Mesh slice.
+`docs/evidence/m2-slice3-tests.log`. Ledger: `CORE-0001` (Dispatcher.cpp) host verified;
+`Dispatcher.h` host verified after the M2 review fixes, with the four role-facing `PacketManager`
+methods (`get_outbound_total`, `get_free_count`, `outbound_at`, `remove_outbound_by_idx`)
+implemented on the production `StaticPoolPacketManager` (slice 9).
 
 ### Slice 4 — `src/core/aes128.blood` and the `Utils.cpp` crypto functions
 
@@ -873,3 +873,67 @@ includes; not vendored in the pinned tree) and `Stream.h` (mock Stream with `pri
 - Tests: `rng_next_int` (bytes 03 04 05 06 -> 0x06050403, % 5 = 3; min offset), save_to layout
   (hash slot, next index LE), restore round trip plus ring continuation, short-stream failure.
   Whole suite 179/179. Evidence: `docs/evidence/m2-slice8-tests.log`.
+
+### Slice 9 — M2 review 1 fixes: production queue, host services, `MeshNode`, 32-bit time
+
+Astra's first M2 review (`c5a6ff2`) failed on four blocking findings; this slice is the fix.
+
+**B1 — production packet queue.** `src/core/static_pool_packet_manager.blood` translates
+`src/helpers/StaticPoolPacketManager.{h,cpp}`: `PacketQueue` (bounded Vec-backed queue, `add`,
+`get` picking the lowest priority among entries whose 32-bit schedule is not in the future,
+`count_before` with the `0xFFFFFFFF` count-all sentinel, `count`, `packet_at`, `remove_by_idx`)
+and `StaticPoolPacketManager` (unused/send/rx queues, `alloc_new` from `unused`, `free` back to
+`unused`, full queue returns the packet to `unused`, all 11 upstream methods) with
+`impl PacketManager` for the 7 dispatcher-facing ones. Owned `Option<Packet>` replaces `Packet*`;
+the upstream NULL guards have no Blood equivalent.
+
+**B2 — Dispatcher/Mesh host integration.** Blood rejects passing a struct as host while also
+passing its own fields (`aliased_call_arguments`), so the clock, RNG and packet manager moved
+behind the host:
+
+- `pub trait HostServices` (in `dispatcher.blood`): `now_ms`, `rng_next_int`, `rng_random`,
+  `pkt_alloc`, `pkt_free`, `pkt_queue_outbound`, `pkt_next_outbound`, `pkt_outbound_count`,
+  `pkt_queue_inbound`, `pkt_next_inbound`.
+- Dispatcher functions take `H: DispatcherHost + HostServices` (or `H: HostServices`) and only
+  `(mut d, mut h, mut r)` / `(mut d, mut h, move pkt, …)`: `begin`, `update_tx_budget`, `r#loop`,
+  `check_recv`, `check_send`, `process_recv_packet`, `obtain_new_packet`, `release_packet`,
+  `send_packet`, `millis_has_now_passed`, `future_millis`.
+- Mesh functions likewise take `mut h: H` with `H: MeshHooks + HostServices` (begin/r#loop add
+  `DispatcherHost`) — no `c`/`g`/`mgr` parameters any more.
+- `src/core/mesh_node.blood` is the production adapter for the upstream `Mesh::onRecvPacket`
+  override: `MeshNodeCore<H, G, C, M>` (`role` + `rng`/`clock`/`mgr`; implements `MeshHooks` by
+  forwarding to `role` and `HostServices` over the services), `MeshNodeHost<H, T, G, C, M>`
+  (`core` + `mesh`; implements `DispatcherHost` with `on_recv_packet → Mesh.on_recv_packet(mut
+  h.mesh, mut h.core, mut d, mut pkt)`, empty log hooks, the Dispatcher defaults and
+  `get_cad_fail_retry_delay → default_mesh_cad_fail_retry_delay(h.core.rng)` i.e.
+  `Mesh::getCADFailRetryDelay`), and `MeshNode<H, T, G, C, M, R>` (`host` + `d` + `radio`, with
+  `MeshNode.begin`/`MeshNode.r#loop` calling `Dispatcher.begin(… mut n.d, mut n.host, mut n.radio)`
+  — disjoint fields). `tests/unit/mesh_node_tests.blood` drives raw advert frames through
+  `MeshNode.r#loop` (hook fired once; allowPacketForward queues the forward at priority 1 with
+  the 100 ms delay; duplicate frame delivers the hook once).
+
+**B3 — mutable packets in the hooks.** Every `MeshHooks` hook that upstream declares with a
+non-const `mesh::Packet*` now takes `mut pkt: Packet` (`on_peer_data_recv`, `on_trace_recv`,
+`on_peer_path_recv`, `on_advert_recv`, `on_anon_data_recv`, `on_path_recv`,
+`on_control_data_recv`, `on_raw_data_recv`, `on_group_data_recv`, `on_ack_recv`), so a role can
+call `mark_do_not_retransmit()` as `BaseChatMesh::onAckRecv` does. Where a hook also receives a
+slice of the packet (`on_trace_recv` path/SNR slices, `on_advert_recv` app data) the slice is
+copied to a local first (Blood forbids a `mut pkt` argument beside views into it).
+`DispatcherHost.get_cad_fail_retry_delay` now has a `mut` receiver (Blood requires impl and
+trait conventions to match; upstream declares it `const` while drawing from the RNG).
+
+**B4 — 32-bit target-width millis.** Upstream `unsigned long` millis is a 32-bit word on the
+target: `millisHasNowPassed` is `(long)(now - timestamp) > 0`. All Dispatcher time comparisons and
+additions now use the 32-bit word (`to_u32()` on every `now_ms()`/timestamp, `wrapping_sub(...)
+.to_i32() > 0`, `future_millis` adds and wraps at 32 bits, stored timestamps are the truncated
+word), with rollover tests in `dispatcher_tests.blood`: now=5 / deadline=0xfffffff5 passes
+(16 ms elapsed), equality is not passed, half-word (0x80000000) is not passed, extended clocks
+truncate, adding 2^32 to a deadline is invisible.
+
+**Non-blocking fixes.** `action_retransmit_delayed` now ORs the delay unmasked like upstream
+`ACTION_RETRANSMIT_DELAYED` (a delay above 24 bits corrupts the priority field exactly as
+upstream does; the decoder still masks delay to 24 bits); the stale deferral statements above
+are corrected. Upstream GoogleTest counts are 5 toHex / 8 SimpleMeshTables / 14 routing-policy /
+4 UTF8Helpers (Blood suites keep extra cases).
+
+Evidence: `docs/evidence/m2-review1-fixes.log` (200/200 tests at the end of this slice).

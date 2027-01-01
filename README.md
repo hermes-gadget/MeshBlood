@@ -18,10 +18,13 @@ of the MeshCore project. The pinned upstream tree
 (`0ec908371c9e3e6c9244edff323990cfcf794a88`) is the behavioural reference and the source of the
 protocol, the feature set and the tests that define parity.
 
-**Status: M0 baseline — no translated runtime code yet.** This repository currently holds the pinned
-upstream inventory, the parity ledger and the documentation skeleton. See
-[docs/PARITY.md](docs/PARITY.md) for the ledger and [UPSTREAM.md](UPSTREAM.md) for the exact
-revisions.
+**Status: M1 signed off; M2 core translation in progress.** The Blood-ESP32 toolchain is
+host- and board-verified (see [docs/toolchain-feasibility.md](docs/toolchain-feasibility.md)), and
+the first core slice is translated and host-tested in Blood: `Packet` (2 ledger entries host
+verified), `MeshCore.h` constants, the `Utils` hex/text helpers and `SimpleMeshTables` — 47 Blood
+tests plus 20 golden vectors generated from the unmodified upstream `Packet.cpp`. See
+[docs/core-translation.md](docs/core-translation.md) for the contracts, [docs/PARITY.md](docs/PARITY.md)
+for the ledger and [UPSTREAM.md](UPSTREAM.md) for the exact revisions.
 
 ## What will be here
 

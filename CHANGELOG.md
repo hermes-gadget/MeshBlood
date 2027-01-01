@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.17 — 2027-01-01 (M2 slice 1: Packet, MeshCore constants, Utils hex/text, SimpleMeshTables)
+
+- Blood package at the repository root (`package.blood`, `src: "."`); contract in
+  `docs/core-translation.md`.
+- `src/core/packet.blood`: full `Packet.h`/`Packet.cpp` translation — wire format, path packing,
+  `write_to`/`read_from`, `get_raw_length`, `calculate_packet_hash` (`std.crypto.Sha256`) — host
+  verified with 16 unit tests and 20 golden vectors replayed from the controller-built upstream
+  oracle (`tools/oracle/`, unmodified `src/Packet.cpp` + real SHA-256).
+- `src/core/meshcore.blood` (constants), `src/core/utils.blood` (to_hex, from_hex, is_hex_char,
+  is_zeroes, parse_text_parts) and `src/routing/simple_mesh_tables.blood` translated and tested
+  (11 + 19 tests); remaining parts recorded as partial in the ledger (`MainBoard`/`RTCClock`,
+  Utils crypto/RNG, `restoreFrom`/`saveTo`).
+- `docs/evidence/m2-slice1-tests.log`: 47/47 Blood tests pass with the pinned compiler.
+- Ledger: 2 entries host verified (`CORE-0008`, `CORE-0009`), 4 partially translated.
+
 ## 0.0.16 — 2027-01-01 (pin a50bcc8e; M1 signed off)
 
 - MeshBlood `docs/ASTRA-SIGNOFFS.md`: M1 row records the round-3 **PASS** (Astra,

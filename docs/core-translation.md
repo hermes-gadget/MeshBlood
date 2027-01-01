@@ -225,3 +225,13 @@ fails a sequence exactly as upstream treats it).
   reject truncated sequences and bad continuation bytes. After the first NUL: zero bytes are
   padding; the single byte immediately after the NUL may be an "extended attempt byte"
   (`offset == null_pos + 1 && first >= 4 && first != 0xFF`); any other non-zero byte is false.
+
+## Slice 2 result (2027-01-01)
+
+    BLOOD_STD_STORE=/tmp/stdstore-cb blood test \
+      tests/unit/routing_policy_tests.blood tests/unit/utf8_helpers_tests.blood
+    ok listed=0 picked=30 executed=30 passed=30 failed=0 skipped=0 refused=0
+
+Raw log plus controller oracle output (unmodified upstream `RoutingPolicy.h` + `Packet.cpp` and
+`UTF8Helpers.h` harnesses): `docs/evidence/m2-slice2-tests.log`; harness sources in `tools/oracle/`.
+Both modules are complete file translations: `HELP-0044` and `HELP-0054` are host verified.

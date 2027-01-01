@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.18 — 2027-01-01 (M2 slice 2: RoutingPolicy, UTF8Helpers)
+
+- `src/routing/routing_policy.blood`: `is_flood_hop_limit_exceeded`, `choose_reply_route`,
+  `choose_reply_scope` with `ReplyRoute`/`ReplyScope` enums — 15 tests ported from the upstream
+  gtest cases plus the scope-0 rule.
+- `src/core/utf8_helpers.blood`: `is_utf8_continuation`, `valid_utf8_prefix_length`,
+  `is_valid_utf8_text_and_padding` — 15 tests (4 upstream cases + padding edge cases).
+- Controller oracle harnesses committed (`tools/oracle/routing_policy_oracle.cpp`,
+  `tools/oracle/utf8_oracle.cpp`); output in `docs/evidence/m2-slice2-tests.log`.
+- Ledger: `HELP-0044`, `HELP-0054` host verified; 30/30 Blood tests pass.
+
 ## 0.0.17 — 2027-01-01 (M2 slice 1: Packet, MeshCore constants, Utils hex/text, SimpleMeshTables)
 
 - Blood package at the repository root (`package.blood`, `src: "."`); contract in

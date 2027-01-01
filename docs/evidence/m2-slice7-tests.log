@@ -14,3 +14,8 @@ ok listed=0 picked=175 executed=0 passed=175 failed=0 skipped=0 refused=0 cached
 # controller fixes during integration: 0x0Fu/0x03u8 hex-with-suffix literals -> 15u8/3u8; Mesh.new takes move tables; pkt.path_len already u16;
 #   renamed mesh_hooks default_cad_fail_retry_delay -> default_mesh_cad_fail_retry_delay (dispatcher.blood already defines the no-arg 200 ms default);
 #   mesh_tests advert signature slice corrected from payload[100..164] to payload[36..100] (layout: pub 32 | time 4 | sig 64 | app).
+
+# --- differential run (after the oracle) ---
+# command: BLOOD_STD_STORE=/tmp/stdstore-cb blood test tests/unit/dispatcher_tests.blood tests/unit/mesh_tests.blood tests/unit/mesh_differential_tests.blood
+# result: ok listed=0 picked=60 executed=1 passed=60 failed=0 skipped=0 refused=0 cached=59
+# oracle trace: docs/evidence/m2-slice7-oracle.txt (13 lines: 2 AES KAT + step=A..K)

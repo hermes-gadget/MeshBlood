@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T18:39:40Z",
+  "generated_at": "2027-01-01T18:56:20Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T18:39:40Z"
+    "latest_observed_checked_at": "2027-01-01T18:56:20Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -2526,14 +2526,16 @@
         "meshblood.tests.mesh: send_direct copies the path and queues at priority 0",
         "meshblood.tests.mesh: send_flood drops TRACE packets and invalid path_hash_size without queueing",
         "meshblood.tests.mesh: send_flood marks flood routing, records the packet and queues by type",
-        "meshblood.tests.mesh: send_zero_hop clears the path and queues at priority 0"
+        "meshblood.tests.mesh: send_zero_hop clears the path and queues at priority 0",
+        "mesh differential: oracle steps A to K"
       ],
       "evidence": [
-        "docs/evidence/m2-slice7-tests.log"
+        "docs/evidence/m2-slice7-tests.log",
+        "docs/evidence/m2-slice7-oracle.txt"
       ],
       "reviewer": null,
       "last_verified_commit": "b6a0c43733f5c3f468a4860ed662fe5165843e68",
-      "notes": "Host-verified at b6a0c43: 21 mesh tests + dispatcher co-compile, whole suite 175/175. Differential oracle against unmodified Mesh.cpp still to be added.",
+      "notes": "Host-verified at 09e1410 + differential at 07b03f5: 21 mesh tests, 175/175 suite, and a 11-step (A..K) replay of tools/oracle/mesh_oracle.cpp (unmodified Mesh.cpp/Dispatcher.cpp/Packet.cpp/Utils.cpp/Identity.cpp/lib/ed25519). Whole suite 176/176 with the differential test.",
       "upstream_blob": "9dc42f0b04b59f8b70b91f611eda7d2078d71cc8"
     },
     {

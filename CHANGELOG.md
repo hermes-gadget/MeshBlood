@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.24 — 2027-01-01 (slice 7 differential oracle)
+
+- `tools/oracle/mesh_oracle.cpp`: deterministic A..K trace from the **unmodified** upstream
+  Mesh.cpp/Dispatcher.cpp/Packet.cpp/Utils.cpp/Identity.cpp + lib/ed25519, with oracle-only
+  `AES.h` (FIPS-197 AES-128 ECB), `Ed25519.h` (rverify shim) and `Stream.h` (println enabled);
+  trace in `docs/evidence/m2-slice7-oracle.txt`.
+- `tests/unit/mesh_differential_tests.blood`: replays all 11 steps (signed advert bytes, sendFlood
+  queue entry, peer TXT decrypt, advert forward + self hash, duplicate, ACK crc, group text, anon
+  request, TRACE end/next-hop, path return payload) — all equal to upstream. Whole suite 176/176.
+
 ## 0.0.23 — 2027-01-01 (slice 7: Mesh.cpp / Mesh.h)
 
 - `src/core/mesh_hooks.blood`: `GroupChannel`, `MeshTables`/`Rng`/`RtcClock` traits, `MeshHooks`

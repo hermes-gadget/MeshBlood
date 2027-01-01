@@ -3298,3 +3298,16 @@ Test fixture API (`meshblood.golden`):
 pub struct TxtDataVector { pub bits: u32, pub ftoa: str, pub ftoa3: str }
 pub fn txtdata_vectors() -> Vec<TxtDataVector>
 ```
+
+### Slice 17 — interface headers: MeshEventListener.h, BaseSerialInterface.h
+
+- `src/core/mesh_event_listener.blood`: `MeshEventListener` trait (11 callbacks: `on_message_recv`,
+  `on_channel_message_recv`, `on_queue_size_changed`, `on_discovered_contact`, `on_control_data_recv`,
+  `on_channel_data_recv`, `on_ack_recv`, `on_unhandled_request`, `on_unhandled_response`, `on_trace_recv`,
+  `on_raw_data_recv`). Blood traits have no default bodies: the eight upstream default-empty
+  callbacks are implemented by each listener (upstream defaults return 0 / false for the two
+  request hooks).
+- `src/core/serial_interface.blood`: `BaseSerialInterface` trait (`enable`, `disable`, `is_enabled`,
+  `is_connected`, `r#loop`, `is_write_busy`, `write_frame`, `check_recv_frame`) and
+  `MAX_FRAME_SIZE = 176` (+4 transport-code bytes upstream note).
+- Tests: `tests/unit/interfaces_tests.blood` 2 (dummy listener + dummy serial framing).

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T22:00:43Z",
+  "generated_at": "2027-01-01T22:04:07Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T22:00:43Z"
+    "latest_observed_checked_at": "2027-01-01T22:04:07Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -133,8 +133,8 @@
     "entries": 988,
     "lines": 128411,
     "by_status": {
-      "inventoried": 944,
-      "host verified": 44
+      "inventoried": 942,
+      "host verified": 46
     },
     "by_subsystem": {
       "arch:esp32": {
@@ -3699,19 +3699,24 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 22,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
+      "behaviour": "Complete: BaseSerialInterface framing contract + MAX_FRAME_SIZE 176.",
+      "destination": "src/core/serial_interface.blood",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.interfaces: BaseSerialInterface frames a write and drains a receive buffer",
+        "meshblood.tests.interfaces: MeshEventListener receives typed events through the trait"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice17-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "bba1fb088d296d45e8236addc6a41b8b5823def7",
+      "notes": "Host-verified at bba1fb0.",
       "upstream_blob": "23933fcb4b0457b7da81c5d9ed63519c3ba45a12"
     },
     {
@@ -4596,19 +4601,24 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 24,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
+      "behaviour": "Complete: MeshEventListener interface (11 callbacks, trait only; no defaults in Blood).",
+      "destination": "src/core/mesh_event_listener.blood",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.interfaces: BaseSerialInterface frames a write and drains a receive buffer",
+        "meshblood.tests.interfaces: MeshEventListener receives typed events through the trait"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice17-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "bba1fb088d296d45e8236addc6a41b8b5823def7",
+      "notes": "Host-verified at bba1fb0.",
       "upstream_blob": "86c4e03f0e3267878b697245b7ec931d55b3806b"
     },
     {

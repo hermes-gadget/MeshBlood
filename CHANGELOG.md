@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.36 — 2027-01-01 (M3 slice 17: MeshEventListener and BaseSerialInterface interface headers)
+
+- `src/core/mesh_event_listener.blood`: `MeshEventListener` trait (11 event callbacks).
+- `src/core/serial_interface.blood`: `BaseSerialInterface` framing trait + `MAX_FRAME_SIZE` 176.
+- `tests/unit/interfaces_tests.blood` 2 tests; suite 340/340. `HELP-0034` (MeshEventListener.h)
+  and `HELP-0011` (BaseSerialInterface.h) host verified.
+
 ## 0.0.35 — 2027-01-01 (M3 slice 16: CommonCLI, CLI prefs, CommonRadioPrefs/CommonGpsPrefs bodies, ftoa)
 
 - `src/core/common_cli.blood`: `CliNodePrefs` (+ `CliBridgePrefs`/`CliGpsPrefs`/`CliPowerPrefs`/

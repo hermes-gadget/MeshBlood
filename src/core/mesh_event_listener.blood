@@ -1,0 +1,19 @@
+namespace meshblood.core;
+
+// Upstream helpers/MeshEventListener.h: optional event callbacks a role (or observer)
+// registers on a Mesh. Upstream gives default empty bodies to all but the first three;
+// Blood traits have no default bodies, so implementers write all eleven (the upstream
+// defaults are empty for the last eight, and return 0 / false for the two request hooks).
+pub trait MeshEventListener {
+    fn on_message_recv(mut l: Self, mut pkt: Packet, from: ContactInfo, txt_type: u8, sender_timestamp: u32, text: [u8]);
+    fn on_channel_message_recv(mut l: Self, mut pkt: Packet, channel_details: ChannelDetails, text: [u8]);
+    fn on_queue_size_changed(mut l: Self, msgcount: i64);
+    fn on_discovered_contact(mut l: Self, contact: ContactInfo, is_new: bool, path_len: u8, path: [u8]);
+    fn on_control_data_recv(mut l: Self, pkt: Packet);
+    fn on_channel_data_recv(mut l: Self, mut pkt: Packet, channel: GroupChannel, data_type: u16, data: [u8]);
+    fn on_ack_recv(mut l: Self, ack_crc: u32);
+    fn on_unhandled_request(mut l: Self, contact: ContactInfo, sender_timestamp: u32, data: [u8], mut reply: [u8]) -> u8;
+    fn on_unhandled_response(mut l: Self, from: ContactInfo, tag: u32, data: [u8]) -> bool;
+    fn on_trace_recv(mut l: Self, mut pkt: Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8);
+    fn on_raw_data_recv(mut l: Self, mut pkt: Packet);
+}

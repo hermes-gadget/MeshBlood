@@ -1,0 +1,111 @@
+namespace meshblood.tests;
+
+// Upstream helpers/BaseSerialInterface.h + helpers/MeshEventListener.h contracts.
+
+@derive(Copy)
+struct DummyListener {
+    msgs: u64,
+    channel_msgs: u64,
+    queue_events: u64,
+    discovered: u64,
+    acks: u64,
+    replies: u64,
+    last_txt_type: u8,
+    last_text_len: u64,
+    last_ack_crc: u32,
+}
+
+impl meshblood.core.MeshEventListener for DummyListener {
+    fn on_message_recv(mut l: Self, mut pkt: meshblood.core.Packet, from: meshblood.core.ContactInfo, txt_type: u8, sender_timestamp: u32, text: [u8]) {
+        l.msgs += 1u64
+        l.last_txt_type = txt_type
+        l.last_text_len = text.len()
+    }
+    fn on_channel_message_recv(mut l: Self, mut pkt: meshblood.core.Packet, channel_details: meshblood.core.ChannelDetails, text: [u8]) {
+        l.channel_msgs += 1u64
+    }
+    fn on_queue_size_changed(mut l: Self, msgcount: i64) { l.queue_events += 1u64 }
+    fn on_discovered_contact(mut l: Self, contact: meshblood.core.ContactInfo, is_new: bool, path_len: u8, path: [u8]) {
+        l.discovered += 1u64
+    }
+    fn on_control_data_recv(mut l: Self, pkt: meshblood.core.Packet) { }
+    fn on_channel_data_recv(mut l: Self, mut pkt: meshblood.core.Packet, channel: meshblood.core.GroupChannel, data_type: u16, data: [u8]) { }
+    fn on_ack_recv(mut l: Self, ack_crc: u32) {
+        l.acks += 1u64
+        l.last_ack_crc = ack_crc
+    }
+    fn on_unhandled_request(mut l: Self, contact: meshblood.core.ContactInfo, sender_timestamp: u32, data: [u8], mut reply: [u8]) -> u8 {
+        if reply.len() > 0u64 { reply[0u64] = 0x7Au8 }
+        l.replies += 1u64
+        1u8
+    }
+    fn on_unhandled_response(mut l: Self, from: meshblood.core.ContactInfo, tag: u32, data: [u8]) -> bool { false }
+    fn on_trace_recv(mut l: Self, mut pkt: meshblood.core.Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8) { }
+    fn on_raw_data_recv(mut l: Self, mut pkt: meshblood.core.Packet) { }
+}
+
+test "interfaces: MeshEventListener receives typed events through the trait" {
+    let l: DummyListener = DummyListener { msgs: 0u64, channel_msgs: 0u64, queue_events: 0u64, discovered: 0u64, acks: 0u64, replies: 0u64, last_txt_type: 0u8, last_text_len: 0u64, last_ack_crc: 0u32 }
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    let from: meshblood.core.ContactInfo = meshblood.core.ContactInfo.new()
+    l.on_message_recv(mut pkt, from, 0u8, 1700000000u32, "hi")
+    l.on_queue_size_changed(3i64)
+    l.on_ack_recv(0xDEADBEEFu32)
+    let replybuf: [u8; 8] = [0u8; 8]
+    let r: u8 = l.on_unhandled_request(from, 7u32, [1u8, 2u8], mut replybuf)
+    assert l.msgs == 1u64 && l.last_txt_type == 0u8 && l.last_text_len == 2u64
+    assert l.queue_events == 1u64
+    assert l.acks == 1u64 && l.last_ack_crc == 0xDEADBEEFu32
+    assert r == 1u8 && replybuf[0u64] == 0x7Au8 && l.replies == 1u64
+    assert l.on_unhandled_response(from, 1u32, [0u8]) == false
+}
+
+struct DummySerial {
+    enabled: bool,
+    connected: bool,
+    tx: Vec<u8>,
+    rx: Vec<u8>,
+    rx_pos: u64,
+}
+
+impl meshblood.core.BaseSerialInterface for DummySerial {
+    fn enable(mut s: Self) { s.enabled = true }
+    fn disable(mut s: Self) { s.enabled = false }
+    fn is_enabled(s: Self) -> bool { s.enabled }
+    fn is_connected(s: Self) -> bool { s.connected }
+    fn r#loop(mut s: Self) { }
+    fn is_write_busy(s: Self) -> bool { false }
+    fn write_frame(mut s: Self, src: [u8], len: u64) -> u64 {
+        let n: u64 = if len < src.len() { len } else { src.len() }
+        s.tx.push_bytes(src[0u64..n])
+        n
+    }
+    fn check_recv_frame(mut s: Self, mut dest: [u8]) -> u64 {
+        let avail: u64 = s.rx.len() - s.rx_pos
+        let n: u64 = if avail < dest.len() { avail } else { dest.len() }
+        let i: u64 = 0u64
+        while i < n {
+            dest[i] = s.rx[s.rx_pos + i]
+            i += 1u64
+        }
+        s.rx_pos += n
+        n
+    }
+}
+
+test "interfaces: BaseSerialInterface frames a write and drains a receive buffer" {
+    assert meshblood.core.MAX_FRAME_SIZE == 176u64
+    let s: DummySerial = DummySerial { enabled: false, connected: true, tx: [0x11u8, 0x22u8], rx: [0xA1u8, 0xA2u8, 0xA3u8], rx_pos: 0u64 }
+    s.enable()
+    assert s.is_enabled() == true && s.is_connected() == true && s.is_write_busy() == false
+    s.r#loop()
+    let n: u64 = s.write_frame("hello", 5u64)
+    assert n == 5u64 && s.tx.len() == 7u64 && s.tx[0u64] == 0x11u8 && s.tx[2u64] == 'h'
+    let buf: [u8; 2] = [0u8; 2]
+    let got: u64 = s.check_recv_frame(mut buf)
+    assert got == 2u64 && buf[0u64] == 0xA1u8 && buf[1u64] == 0xA2u8
+    let buf2: [u8; 2] = [0u8; 2]
+    assert s.check_recv_frame(mut buf2) == 1u64 && buf2[0u64] == 0xA3u8
+    s.disable()
+    assert s.is_enabled() == false
+}

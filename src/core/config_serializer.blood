@@ -1,0 +1,1115 @@
+// MeshBlood translation of upstream MeshCore src/helpers/ConfigSerializer.{h,cpp} and
+// src/helpers/DynamicConfigSerializer.{h,cpp}.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/contract-drafts/slice13.md.
+//
+// Upstream ConfigSerializer is an abstract base whose subclasses override the protected
+// virtual `structure()` and call the protected `def(...)` overloads for each setting. One
+// structure() body runs in both directions: an OP::WRITE context prints `key:value`, an
+// OP::READ context matches the key against the key stack and parses the token into the
+// field. Blood has no inheritance, so:
+//
+//   * `ConfigSerializerHooks` carries `structure` plus the members a subclass reaches
+//     through the base object: `is_dirty` / `clear_dirty` (upstream's virtuals with a
+//     default body) and `mark_dirty` (upstream's protected, non-virtual). The base's
+//     `_dirty` member is a `pub dirty: bool` field the hook struct carries.
+//   * `ConfigSerializer<H: ConfigSerializerHooks>` is the base object: `save_serial`,
+//     `load_serial`, `is_dirty`, `clear_dirty`, `mark_dirty`. The subclass's own fields are
+//     the hook value `s.hooks`.
+//   * `ConfigContext` is upstream's nested `ConfigSerializer::Context`: the tokenizer state
+//     machine (`read_next`), the key stack, `success`, and the `def` overloads as methods
+//     (`def_str`, `def_blob`, `def_i32`, ...). A hook implements `structure(mut h, mut c)`
+//     and calls `c.def_i32("age", mut h.age)` the way upstream calls `def("age", age)`.
+//
+// The text format is upstream's exactly: `{key:value,key:"string",key:{...}}`, keys of
+// [A-Za-z0-9_] up to 15 bytes, bare values of [0-9a-z.-] up to 127 bytes, quoted strings
+// with the `\"` `\\` `\/` `\n` `\r` escapes and a 127-byte limit, and the opaque
+// `{"key":"HEX"}` blob form. There is no checksum or version field in this serializer.
+//
+// Differences from upstream (also recorded for the parity ledger):
+//  * No inheritance: see above. `structure` is a trait method; `ConfigSerializer<H>` is the
+//    base object; `_dirty` is the hook struct's `pub dirty` field (the trait's is_dirty /
+//    clear_dirty / mark_dirty carry upstream's bodies over it).
+//  * `save_serial` buffers the text `structure` builds and writes it with one `write_bytes`
+//    call. The bytes are identical, but upstream prints each fragment as it goes: on a short
+//    write upstream leaves a prefix in the stream and fails when its closing `}` print does
+//    not return 1, while this returns false when the stream accepted fewer bytes than the
+//    text (upstream's `_context->success` failure detect on the `}` print). A `success`
+//    false from the streaming writes has no counterpart here.
+//  * `load_serial` reads the stream to EOF into a buffer before parsing, where upstream
+//    reads one byte per token. The parse result is the same; a stream is consumed to its
+//    end even when the text fails early. A `read_bytes` returning 0 ends the read, like
+//    upstream's `available() == 0` check.
+//  * `def_str` takes only the destination slice; its length plays upstream's `max_len`
+//    (callers pass `sizeof(name)`). The copy keeps `len - 1` bytes plus a NUL, as upstream's
+//    `strncpy(value, token, max_len - 1); value[max_len - 1] = 0` does.
+//  * `def(key, void* value, size_t len)` becomes `def_blob` over the value slice, and
+//    `def(key, ConfigSerializer& sub_obj)` becomes `def_sub` taking any hook value.
+//  * The tokenizer records the finished token's length in `rd_tok_len`: upstream leaves the
+//    token NUL-terminated in `rd_buf` and resets `rd_len`, a C-string trick Blood does not
+//    have. `get_token` returns an owned `str` whose bytes are masked to 7 bits (quoted
+//    strings may hold any byte upstream); `key` strings are ASCII by construction.
+//  * atoi/atol/atof keep their C meanings (optional sign, decimal digits, stop at the first
+//    non-digit, 0 when nothing parses, `true` or a non-zero number for bool) and saturate on
+//    overflow, which C leaves undefined; see `config_atoi` and `config_atof`.
+//  * Upstream `keyMatch` reads `_keys[depth]` unchecked; a depth outside 0..CONFIG_MAX_DEPTH
+//    is false here (upstream would read past the array).
+//  * `DynamicConfigSerializer` (upstream: ConfigSerializer + KeyValueStore multiple
+//    inheritance) is a generic `DynamicConfigSerializer<F: KeyValueStore>` implementing both
+//    traits; upstream's `KeyValueStore* fallback = NULL` is a value parameter with
+//    `NoFallback` as the empty store. `_config[MAX_DYNAMIC_CONFG]` is a `str` bounded by the
+//    same length check (new text < MAX_DYNAMIC_CONFG - 1).
+namespace meshblood.core;
+
+// ── Limits and codes (ConfigSerializer.h, ConfigSerializer.cpp) ──────────────
+
+// Upstream `#ifndef CONFIG_MAX_DEPTH` / `CONFIG_MAX_KEYLEN` / `CONFIG_MAX_TOKEN_LEN`.
+pub const CONFIG_MAX_DEPTH: u64 = 8
+pub const CONFIG_MAX_KEYLEN: u64 = 16
+pub const CONFIG_MAX_TOKEN_LEN: u64 = 128
+
+// Upstream DynamicConfigSerializer.h `MAX_DYNAMIC_CONFG` (sic).
+pub const MAX_DYNAMIC_CONFG: u64 = 128
+
+// Upstream `enum OP { READ, WRITE }` (protected).
+pub const CONFIG_OP_READ: u8 = 0
+pub const CONFIG_OP_WRITE: u8 = 1
+
+// Upstream token codes returned by Context::readNext().
+pub const CONFIG_TOK_ERROR: i64 = -1
+pub const CONFIG_TOK_EOF: i64 = 0
+pub const CONFIG_TOK_KEY: i64 = 1
+pub const CONFIG_TOK_VALUE: i64 = 2
+pub const CONFIG_TOK_START_OBJ: i64 = 3
+pub const CONFIG_TOK_END_OBJ: i64 = 4
+pub const CONFIG_TOK_WHITESPACE: i64 = 5
+
+// Upstream readNext() modes (the EXPECT_* defines).
+pub const CONFIG_EXPECT_OPEN_BRACE: u64 = 0
+pub const CONFIG_EXPECT_KEY: u64 = 1
+pub const CONFIG_EXPECT_VAL_OR_OBJ: u64 = 2
+pub const CONFIG_EXPECT_STRING_VAL: u64 = 3
+pub const CONFIG_EXPECT_STRING_ESCAPE: u64 = 4
+pub const CONFIG_EXPECT_COMMA_OR_CLOSE: u64 = 5
+pub const CONFIG_EXPECT_COMMA_OR_KEY: u64 = 6
+pub const CONFIG_EXPECT_COMMA_OR_KEY_OR_CLOSE: u64 = 7
+
+// ── Character classes (ConfigSerializer.cpp) ─────────────────────────────────
+
+// Upstream is_whitespace: space, tab, CR or LF. (Byte codes rather than char escapes: these
+// are compared against raw stream bytes.)
+priv fn config_is_whitespace(c: u8) -> bool {
+    c == 32u8 || c == 9u8 || c == 13u8 || c == 10u8
+}
+
+// Upstream is_key_char: A-Z a-z 0-9 underscore. Digits are allowed on purpose: keys such as
+// gr_1hop contain one, and refusing them would stop prefs reloading.
+priv fn config_is_key_char(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+// Upstream is_value_char: digits, lowercase letters, '-' and '.'. A bare value never holds
+// uppercase or '_'; an uppercase hex blob travels inside quotes.
+priv fn config_is_value_char(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == '-' || c == '.'
+}
+
+// Index of the first `b` in `s`, or -1 (upstream strchr over a C string).
+priv fn config_find_byte(s: str, b: u8) -> i64 {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == b { return i.to_i64() }
+        i += 1u64
+    }
+    0i64 - 1i64
+}
+
+// Upstream's `item[keylen] == KEY_SEP_CHAR && memcmp(item, key, keylen) == 0` test for a
+// `key:value` part (DynamicConfigSerializer's per-part scan): true when `item` is longer than
+// `key`, its byte at `key.len()` is ':' and its first key.len() bytes are `key`. Upstream
+// reads item[keylen] without a length check (safe only because a C string ends in NUL, which
+// is not ':'); a shorter part is false here.
+priv fn config_key_prefix_is(item: str, key: str) -> bool {
+    let keylen: u64 = key.len()
+    if item.len() <= keylen { return false }
+    if item.byte(keylen) != ':' { return false }
+    let i: u64 = 0u64
+    while i < keylen {
+        if item.byte(i) != key.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+// ── C number parsing (stdlib atoi/atol/atof over a token) ────────────────────
+
+// Upstream atoi(token) / atol(token): an optional sign, then decimal digits, stopping at the
+// first byte that is not a digit ("true" is 0, "56" is 56, "-6.123" is -6); 0 when there is
+// no digit at all. Overflow is undefined for C's atoi/atol and saturates here at i64.MAX /
+// -i64.MAX (one short of i64.MIN) instead of wrapping.
+priv fn config_atoi(s: str) -> i64 {
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    let neg: bool = false
+    if i < n && (s.byte(i) == '-' || s.byte(i) == '+') {
+        neg = s.byte(i) == '-'
+        i += 1u64
+    }
+    let mag: u64 = 0u64
+    let any: bool = false
+    let max_mag: u64 = 9223372036854775807u64
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b < '0' || b > '9' {
+            break
+        }
+        any = true
+        let digit: u64 = (b - '0').to_u64()
+        if mag > (max_mag - digit) / 10u64 {
+            mag = max_mag
+            i = n
+        } else {
+            mag = mag * 10u64 + digit
+            i += 1u64
+        }
+    }
+    if !any {
+        return 0i64
+    }
+    let v: i64 = mag.to_i64()
+    if neg { 0i64 - v } else { v }
+}
+
+// Length of the prefix of `s` that C's atof would consume: [+-]? ( digits [ '.' digits? ]
+// | '.' digits ) ( [eE] [+-]? digits )?  Zero when the mantissa has no digit.
+priv fn config_float_prefix_len(s: str) -> u64 {
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    if i < n && (s.byte(i) == '+' || s.byte(i) == '-') {
+        i += 1u64
+    }
+    let digits: u64 = 0u64
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b < '0' || b > '9' { break }
+        digits += 1u64
+        i += 1u64
+    }
+    if i < n && s.byte(i) == '.' {
+        i += 1u64
+        while i < n {
+            let b: u8 = s.byte(i)
+            if b < '0' || b > '9' { break }
+            digits += 1u64
+            i += 1u64
+        }
+    }
+    if digits == 0u64 {
+        return 0u64
+    }
+    if i < n && (s.byte(i) == 'e' || s.byte(i) == 'E') {
+        let j: u64 = i + 1u64
+        let k: u64 = if j < n && (s.byte(j) == '+' || s.byte(j) == '-') { j + 1u64 } else { j }
+        let t: u64 = k
+        while t < n {
+            let b: u8 = s.byte(t)
+            if b < '0' || b > '9' { break }
+            t += 1u64
+        }
+        if t > k {
+            i = t
+        }
+    }
+    i
+}
+
+// Upstream atof(token): the longest decimal prefix, parsed with std.num.parse_f64 (correctly
+// rounded to nearest, ties to even, as glibc strtod; a token like "true" has no digits and
+// gives 0.0). Hexadecimal floats, "inf" and "nan" are not recognised: a bare value token only
+// carries digits, a-z, '-' and '.'.
+priv fn config_atof(s: str) -> f64 {
+    let end: u64 = config_float_prefix_len(s)
+    if end == 0u64 { return 0.0f64 }
+    std.num.parse_f64(s[0u64..end]) ?? 0.0f64
+}
+
+// ── ConfigContext (upstream ConfigSerializer::Context) ───────────────────────
+
+// Upstream `class ConfigSerializer::Context`: the stream side of the parse, the tokenizer
+// state, the key stack and `success`. Upstream keeps one stream and reads/writes through it;
+// here the read text (`src`, filled by load_serial) and the write text (`out`, flushed by
+// save_serial) are buffers, and the same object is shared with nested objects (`def_sub`)
+// instead of each sub-object holding a Context pointer.
+//
+// `first` and `depth` are upstream's `_first`/`_depth` members of the serializer object,
+// which only matter while a structure traversal is running.
+pub struct ConfigContext {
+    pub op: u8,
+    pub success: bool,
+    // READ: the text read from the stream and the read cursor into it.
+    pub src: Vec<u8>,
+    pub pos: u64,
+    // WRITE: the text the structure() calls produced.
+    pub out: Vec<u8>,
+    // Tokenizer state (upstream rd_len, rd_mode, pending, rd_buf). rd_buf is kept for the
+    // finished token: rd_tok_len is its length (upstream reads it as a NUL-terminated C
+    // string after resetting rd_len).
+    pub rd_len: u64,
+    pub rd_tok_len: u64,
+    pub rd_mode: u64,
+    pub pending: u8,
+    pub rd_buf: [u8; 128],
+    // Upstream `_keys[CONFIG_MAX_DEPTH][CONFIG_MAX_KEYLEN]`: the key at each nesting depth,
+    // each at most CONFIG_MAX_KEYLEN - 1 bytes (the tokenizer enforces it).
+    pub keys: [str; 8],
+    pub first: bool,
+    pub depth: i64,
+}
+
+// Upstream `Context(Stream* f, OP::READ)` over the text load_serial read: rd_len = 0,
+// rd_mode = EXPECT_OPEN_BRACE, pending = 0, success = true.
+pub fn ConfigContext.new_read(move src: Vec<u8>) -> ConfigContext {
+    ConfigContext {
+        op: CONFIG_OP_READ,
+        success: true,
+        src: src,
+        pos: 0u64,
+        out: [],
+        rd_len: 0u64,
+        rd_tok_len: 0u64,
+        rd_mode: CONFIG_EXPECT_OPEN_BRACE,
+        pending: 0u8,
+        rd_buf: [0u8; 128],
+        keys: ["", "", "", "", "", "", "", ""],
+        first: false,
+        depth: 0i64,
+    }
+}
+
+// Upstream `Context(Stream* f, OP::WRITE)` as saveSerial builds it: `_first` is set true
+// before structure() runs.
+pub fn ConfigContext.new_write() -> ConfigContext {
+    ConfigContext {
+        op: CONFIG_OP_WRITE,
+        success: true,
+        src: [],
+        pos: 0u64,
+        out: [],
+        rd_len: 0u64,
+        rd_tok_len: 0u64,
+        rd_mode: CONFIG_EXPECT_OPEN_BRACE,
+        pending: 0u8,
+        rd_buf: [0u8; 128],
+        keys: ["", "", "", "", "", "", "", ""],
+        first: true,
+        depth: 0i64,
+    }
+}
+
+// Upstream `OP op() const`: CONFIG_OP_READ or CONFIG_OP_WRITE.
+pub fn ConfigContext.op_of(c: ConfigContext) -> u8 {
+    c.op
+}
+
+// Upstream `int8_t getDepth() const`: the nesting depth structure() is running at (1 for a
+// root-level member).
+pub fn ConfigContext.get_depth(c: ConfigContext) -> i64 {
+    c.depth
+}
+
+// Upstream `const char* getToken() const`: the finished token as an owned str. Upstream
+// returns the raw rd_buf bytes; a quoted string may hold any byte there, so bytes >= 0x80
+// are masked to 7 bits here (keys and bare numeric tokens are ASCII by construction).
+pub fn ConfigContext.get_token(c: ConfigContext) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < c.rd_tok_len {
+        out.push_byte(c.rd_buf[i] & 127u8)
+        i += 1u64
+    }
+    out
+}
+
+// Upstream `bool keyMatch(int8_t depth, const char* key)`: strcmp(key, _keys[depth]) == 0.
+// A depth outside 0..CONFIG_MAX_DEPTH is false (upstream would read past _keys).
+pub fn ConfigContext.key_match(c: ConfigContext, depth: i64, key: str) -> bool {
+    if depth < 0i64 { return false }
+    let d: u64 = depth.to_u64()
+    if d >= CONFIG_MAX_DEPTH { return false }
+    c.keys[d] == key
+}
+
+// Upstream `void setKey(uint8_t depth, const char* key)`: strcpy into _keys[depth]. The
+// tokenizer never produces a key longer than CONFIG_MAX_KEYLEN - 1; a longer key passed by
+// hand is cut there (byte by byte, so no UTF-8 boundary can trap).
+pub fn ConfigContext.set_key(mut c: ConfigContext, depth: u64, key: str) {
+    if depth >= CONFIG_MAX_DEPTH { return }
+    let lim: u64 = CONFIG_MAX_KEYLEN - 1u64
+    if key.len() > lim {
+        let cut: str = ""
+        let i: u64 = 0u64
+        while i < lim {
+            cut.push_byte(key.byte(i) & 127u8)
+            i += 1u64
+        }
+        c.keys[depth] = cut
+    } else {
+        c.keys[depth] = key.clone()
+    }
+}
+
+// Upstream `const char* getKey(uint8_t depth)`: the key at `depth`, owned ("" out of range).
+pub fn ConfigContext.get_key(c: ConfigContext, depth: i64) -> str {
+    if depth < 0i64 { return "" }
+    let d: u64 = depth.to_u64()
+    if d >= CONFIG_MAX_DEPTH { return "" }
+    c.keys[d].clone()
+}
+
+// ── Tokenizer (upstream ConfigSerializer::Context::readNext) ─────────────────
+
+// One token per call: TOK_EOF when the text is exhausted, TOK_ERROR for a byte the current
+// mode cannot accept, TOK_KEY / TOK_VALUE when a token is complete (its bytes are in rd_buf
+// and its length in rd_tok_len), TOK_START_OBJ / TOK_END_OBJ for braces, TOK_WHITESPACE for
+// a byte that is merely consumed.
+//
+// Upstream's `switch` falls through from EXPECT_COMMA_OR_KEY_OR_CLOSE into
+// EXPECT_COMMA_OR_KEY and then EXPECT_KEY; the three guarded blocks below keep that order
+// (every branch that rewrites rd_mode returns, so the mode tested is the one entered with).
+pub fn ConfigContext.read_next(mut c: ConfigContext) -> i64 {
+    let have: bool = c.pending != 0u8
+    let ch: u8 = if have {
+        c.pending
+    } else if c.pos < c.src.len() {
+        c.src[c.pos]
+    } else {
+        0u8
+    }
+    if have {
+        c.pending = 0u8
+    } else {
+        if c.pos >= c.src.len() { return CONFIG_TOK_EOF }
+        c.pos += 1u64
+    }
+
+    // EXPECT_OPEN_BRACE: exactly one '{' opens the root object.
+    if c.rd_mode == CONFIG_EXPECT_OPEN_BRACE {
+        if ch == '{' {
+            c.rd_mode = CONFIG_EXPECT_KEY
+            return CONFIG_TOK_START_OBJ
+        }
+        if config_is_whitespace(ch) { return CONFIG_TOK_WHITESPACE }
+        return CONFIG_TOK_ERROR
+    }
+
+    // EXPECT_COMMA_OR_KEY_OR_CLOSE: '}' closes the object and leaves the mode as it is.
+    if c.rd_mode == CONFIG_EXPECT_COMMA_OR_KEY_OR_CLOSE && ch == '}' {
+        c.rd_mode = CONFIG_EXPECT_COMMA_OR_KEY_OR_CLOSE
+        return CONFIG_TOK_END_OBJ
+    }
+    // EXPECT_COMMA_OR_KEY (also the fall-through from the mode above): ',' starts a key.
+    if (c.rd_mode == CONFIG_EXPECT_COMMA_OR_KEY_OR_CLOSE || c.rd_mode == CONFIG_EXPECT_COMMA_OR_KEY) && ch == ',' {
+        c.rd_mode = CONFIG_EXPECT_KEY
+        return CONFIG_TOK_WHITESPACE
+    }
+    // EXPECT_KEY (also the fall-through from both modes above).
+    if c.rd_mode == CONFIG_EXPECT_COMMA_OR_KEY_OR_CLOSE || c.rd_mode == CONFIG_EXPECT_COMMA_OR_KEY || c.rd_mode == CONFIG_EXPECT_KEY {
+        if c.rd_len == 0u64 && ch == '}' {
+            // empty object, eg. 'custom:{}'
+            c.rd_mode = CONFIG_EXPECT_COMMA_OR_KEY_OR_CLOSE
+            return CONFIG_TOK_END_OBJ
+        }
+        if c.rd_len > 0u64 && ch == ':' {
+            c.rd_tok_len = c.rd_len
+            c.rd_len = 0u64
+            c.rd_mode = CONFIG_EXPECT_VAL_OR_OBJ
+            return CONFIG_TOK_KEY
+        }
+        if c.rd_len == 0u64 && config_is_whitespace(ch) { return CONFIG_TOK_WHITESPACE }
+        if c.rd_len < CONFIG_MAX_KEYLEN - 1u64 && config_is_key_char(ch) {
+            c.rd_buf[c.rd_len] = ch
+            c.rd_len += 1u64
+            return CONFIG_TOK_WHITESPACE
+        }
+        return CONFIG_TOK_ERROR
+    }
+
+    // EXPECT_VAL_OR_OBJ: a quoted string, a nested object, or a bare value ended by ',', '}'
+    // or whitespace (the byte is kept in `pending` for the next call).
+    if c.rd_mode == CONFIG_EXPECT_VAL_OR_OBJ {
+        if c.rd_len == 0u64 && config_is_whitespace(ch) { return CONFIG_TOK_WHITESPACE }
+        if c.rd_len == 0u64 && ch == '"' {
+            c.rd_mode = CONFIG_EXPECT_STRING_VAL
+            return CONFIG_TOK_WHITESPACE
+        }
+        if c.rd_len == 0u64 && ch == '{' {
+            c.rd_mode = CONFIG_EXPECT_KEY
+            return CONFIG_TOK_START_OBJ
+        }
+        if config_is_value_char(ch) && c.rd_len < CONFIG_MAX_TOKEN_LEN - 1u64 {
+            c.rd_buf[c.rd_len] = ch
+            c.rd_len += 1u64
+            return CONFIG_TOK_WHITESPACE
+        }
+        if c.rd_len > 0u64 && (ch == ',' || ch == '}' || config_is_whitespace(ch)) {
+            c.pending = ch
+            c.rd_tok_len = c.rd_len
+            c.rd_len = 0u64
+            c.rd_mode = CONFIG_EXPECT_COMMA_OR_CLOSE
+            return CONFIG_TOK_VALUE
+        }
+        return CONFIG_TOK_ERROR
+    }
+
+    // EXPECT_STRING_ESCAPE: \n \r \" \\ \/ ; anything else is an unsupported escape.
+    if c.rd_mode == CONFIG_EXPECT_STRING_ESCAPE {
+        if ch == 'n' && c.rd_len < CONFIG_MAX_TOKEN_LEN - 1u64 {
+            c.rd_buf[c.rd_len] = 10u8
+            c.rd_len += 1u64
+            c.rd_mode = CONFIG_EXPECT_STRING_VAL
+            return CONFIG_TOK_WHITESPACE
+        }
+        if ch == 'r' && c.rd_len < CONFIG_MAX_TOKEN_LEN - 1u64 {
+            c.rd_buf[c.rd_len] = 13u8
+            c.rd_len += 1u64
+            c.rd_mode = CONFIG_EXPECT_STRING_VAL
+            return CONFIG_TOK_WHITESPACE
+        }
+        if (ch == '"' || ch == '\\' || ch == '/') && c.rd_len < CONFIG_MAX_TOKEN_LEN - 1u64 {
+            c.rd_buf[c.rd_len] = ch
+            c.rd_len += 1u64
+            c.rd_mode = CONFIG_EXPECT_STRING_VAL
+            return CONFIG_TOK_WHITESPACE
+        }
+        return CONFIG_TOK_ERROR
+    }
+
+    // EXPECT_STRING_VAL: bytes up to the closing quote; a 127-byte token is the limit.
+    if c.rd_mode == CONFIG_EXPECT_STRING_VAL {
+        if ch == '"' {
+            c.rd_tok_len = c.rd_len
+            c.rd_len = 0u64
+            c.rd_mode = CONFIG_EXPECT_COMMA_OR_CLOSE
+            return CONFIG_TOK_VALUE
+        }
+        if ch == '\\' {
+            c.rd_mode = CONFIG_EXPECT_STRING_ESCAPE
+            return CONFIG_TOK_WHITESPACE
+        }
+        if c.rd_len < CONFIG_MAX_TOKEN_LEN - 1u64 {
+            c.rd_buf[c.rd_len] = ch
+            c.rd_len += 1u64
+            return CONFIG_TOK_WHITESPACE
+        }
+        return CONFIG_TOK_ERROR
+    }
+
+    // EXPECT_COMMA_OR_CLOSE: ',' starts the next key, '}' closes the object.
+    if c.rd_mode == CONFIG_EXPECT_COMMA_OR_CLOSE {
+        if ch == ',' {
+            c.rd_mode = CONFIG_EXPECT_KEY
+            return CONFIG_TOK_WHITESPACE
+        }
+        if ch == '}' {
+            c.rd_mode = CONFIG_EXPECT_COMMA_OR_KEY_OR_CLOSE
+            return CONFIG_TOK_END_OBJ
+        }
+        if config_is_whitespace(ch) { return CONFIG_TOK_WHITESPACE }
+        return CONFIG_TOK_ERROR
+    }
+    CONFIG_TOK_ERROR
+}
+
+// ── Write helpers ────────────────────────────────────────────────────────────
+
+// Upstream ConfigSerializer::writeComma(): a comma before every property but the first.
+priv fn config_write_comma(mut c: ConfigContext) {
+    if c.first {
+        c.first = false
+    } else {
+        c.out.push(44u8)
+    }
+}
+
+// Appends the bytes of `s` to the output text.
+priv fn config_push_str(mut c: ConfigContext, s: str) {
+    let raw: [u8] = s
+    c.out.push_bytes(raw)
+}
+
+// Upstream Print::print(int) / print(unsigned int): plain decimal, no padding.
+priv fn config_push_i64(mut c: ConfigContext, v: i64) {
+    let t: str = ""
+    std.text.push_i64(mut t, v)
+    config_push_str(mut c, t)
+}
+
+priv fn config_push_u64(mut c: ConfigContext, v: u64) {
+    let t: str = ""
+    std.text.push_u64(mut t, v)
+    config_push_str(mut c, t)
+}
+
+// Upstream Print::print(double, 6): `%.6f`. std.text rounds the exact binary value to nearest
+// with ties to even, as glibc/newlib printf do. The digit count is the literal 6 upstream
+// hard-codes (std.text.push_f64_ties_even requires decimals <= 18, discharged by the literal).
+priv fn config_push_f64(mut c: ConfigContext, v: f64) {
+    let t: str = ""
+    std.text.push_f64_ties_even(mut t, v, 6u8)
+    config_push_str(mut c, t)
+}
+
+// Upstream Print::print(float, 4): `%.4f` (the f32 widens exactly to f64, same digits).
+priv fn config_push_f32(mut c: ConfigContext, v: f32) {
+    let t: str = ""
+    std.text.push_f32_ties_even(mut t, v, 4u8)
+    config_push_str(mut c, t)
+}
+
+// The WRITE body of upstream def(key, char* value, size_t max_len): `key:"..."` over the
+// bytes of `value`, with " \ LF CR written as the two-character escapes \" \\ \n \r and
+// every other byte verbatim.
+priv fn config_write_quoted(mut c: ConfigContext, key: str, value: [u8]) {
+    config_write_comma(mut c)
+    config_push_str(mut c, key)
+    config_push_str(mut c, ":\"")
+    let n: u64 = value.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = value[i]
+        if b == 34u8 {
+            config_push_str(mut c, "\\\"")
+        } else if b == 92u8 {
+            config_push_str(mut c, "\\\\")
+        } else if b == 10u8 {
+            config_push_str(mut c, "\\n")
+        } else if b == 13u8 {
+            config_push_str(mut c, "\\r")
+        } else {
+            c.out.push(b)
+        }
+        i += 1u64
+    }
+    config_push_str(mut c, "\"")
+}
+
+// ── Hooks (upstream ConfigSerializer's virtuals) ─────────────────────────────
+
+// Upstream `class ConfigSerializer`'s protected virtual `structure()` plus the dirty flag's
+// members. A hook implementation is the subclass: its fields are the subclass's own data (a
+// `def` call reads or writes them directly, as upstream's `def("age", age)` does), and
+// `dirty` is the base's `_dirty` member.
+pub trait ConfigSerializerHooks {
+    // Upstream `virtual void structure() = 0`: issue one def call per setting, in wire order.
+    // Called once per save, once per value token during a load (with `c.depth` 1), and by
+    // def_sub for a nested object (with `c.depth` incremented).
+    fn structure(mut h: Self, mut c: ConfigContext);
+
+    // Upstream `virtual bool isDirty() const { return _dirty; }`.
+    fn is_dirty(h: Self) -> bool;
+
+    // Upstream `virtual void clearDirty() { _dirty = false; }`.
+    fn clear_dirty(mut h: Self);
+
+    // Upstream `void markDirty() { _dirty = true; }` (protected, non-virtual).
+    fn mark_dirty(mut h: Self);
+}
+
+// ── def overloads (upstream ConfigSerializer::def) ───────────────────────────
+
+// Upstream `def(const char* key, void* value, size_t len)`: an opaque binary blob, written
+// as a quoted uppercase hex string (Utils::printHex) and read back with memset + fromHex.
+// `len` is value.len().
+pub fn ConfigContext.def_blob(mut c: ConfigContext, key: str, mut value: [u8]) {
+    if c.op == CONFIG_OP_WRITE {
+        config_write_comma(mut c)
+        config_push_str(mut c, key)
+        config_push_str(mut c, ":\"")
+        let hex: str = to_hex(value)
+        config_push_str(mut c, hex)
+        config_push_str(mut c, "\"")
+    } else if c.key_match(c.depth, key) {
+        let n: u64 = value.len()
+        let i: u64 = 0u64
+        while i < n {
+            value[i] = 0u8
+            i += 1u64
+        }
+        let tok: str = c.get_token()
+        let _ = from_hex(mut value, tok)
+    }
+}
+
+// Upstream `def(const char* key, char* value, size_t max_len)`: a NUL-terminated string. The
+// destination slice is `value`; its length is upstream's `max_len`. On a read it keeps
+// min(token length, len - 1) bytes plus a NUL at len - 1, as `strncpy(value, token, max_len
+// - 1); value[max_len - 1] = 0` does (shorter tokens are NUL-padded to len - 1).
+pub fn ConfigContext.def_str(mut c: ConfigContext, key: str, mut value: [u8]) {
+    if c.op == CONFIG_OP_WRITE {
+        // upstream walks the C string up to its NUL
+        let n: u64 = 0u64
+        while n < value.len() && value[n] != 0u8 {
+            n += 1u64
+        }
+        config_write_quoted(mut c, key, value[0u64..n])
+    } else if c.key_match(c.depth, key) {
+        let tok: str = c.get_token()
+        let cap: u64 = value.len()
+        let lim: u64 = if cap > 0u64 { cap - 1u64 } else { 0u64 }
+        let i: u64 = 0u64
+        while i < lim {
+            if i < tok.len() {
+                value[i] = tok.byte(i)
+            } else {
+                value[i] = 0u8
+            }
+            i += 1u64
+        }
+        if cap > 0u64 {
+            value[cap - 1u64] = 0u8
+        }
+    }
+}
+
+// The WRITE branch of upstream's string overload for a value that is already text (no
+// destination buffer): DynamicConfigSerializer::structure calls `def(item, eq + 1,
+// MAX_DYNAMIC_CONFG/2)` with a config value. A READ context ignores the call, as upstream's
+// temporary buffer would.
+pub fn ConfigContext.def_str_value(mut c: ConfigContext, key: str, value: str) {
+    if c.op == CONFIG_OP_WRITE {
+        let raw: [u8] = value
+        config_write_quoted(mut c, key, raw)
+    }
+}
+
+// Upstream `def(const char* key, int32_t& value)`: decimal text; a read is `value =
+// atol(token)` narrowed to 32 bits (the conversion wraps).
+pub fn ConfigContext.def_i32(mut c: ConfigContext, key: str, mut value: i32) {
+    if c.op == CONFIG_OP_WRITE {
+        config_write_comma(mut c)
+        config_push_str(mut c, key)
+        config_push_str(mut c, ":")
+        config_push_i64(mut c, value.to_i64())
+    } else if c.key_match(c.depth, key) {
+        let tok: str = c.get_token()
+        value = config_atoi(tok).to_i32()
+    }
+}
+
+// Upstream `def(const char* key, int16_t& value)`: writes `(int32_t) value, 10`; a read is
+// `value = atol(token)` narrowed to 16 bits.
+pub fn ConfigContext.def_i16(mut c: ConfigContext, key: str, mut value: i16) {
+    if c.op == CONFIG_OP_WRITE {
+        config_write_comma(mut c)
+        config_push_str(mut c, key)
+        config_push_str(mut c, ":")
+        config_push_i64(mut c, value.to_i64())
+    } else if c.key_match(c.depth, key) {
+        let tok: str = c.get_token()
+        value = config_atoi(tok).to_i16()
+    }
+}
+
+// Upstream `def(const char* key, int8_t& value)`: writes `(int32_t) value, 10`; a read is
+// `value = atoi(token)` narrowed to 8 bits.
+pub fn ConfigContext.def_i8(mut c: ConfigContext, key: str, mut value: i8) {
+    if c.op == CONFIG_OP_WRITE {
+        config_write_comma(mut c)
+        config_push_str(mut c, key)
+        config_push_str(mut c, ":")
+        config_push_i64(mut c, value.to_i64())
+    } else if c.key_match(c.depth, key) {
+        let tok: str = c.get_token()
+        value = config_atoi(tok).to_i8()
+    }
+}
+
+// Upstream `def(const char* key, uint32_t& value)`: decimal text; a read is `value =
+// atol(token)` narrowed to 32 unsigned bits.
+pub fn ConfigContext.def_u32(mut c: ConfigContext, key: str, mut value: u32) {
+    if c.op == CONFIG_OP_WRITE {
+        config_write_comma(mut c)
+        config_push_str(mut c, key)
+        config_push_str(mut c, ":")
+        config_push_u64(mut c, value.to_u64())
+    } else if c.key_match(c.depth, key) {
+        let tok: str = c.get_token()
+        value = config_atoi(tok).to_u32()
+    }
+}
+
+// Upstream `def(const char* key, uint16_t& value)`: writes `(uint32_t) value, 10`; a read is
+// `value = atoi(token)` narrowed to 16 unsigned bits.
+pub fn ConfigContext.def_u16(mut c: ConfigContext, key: str, mut value: u16) {
+    if c.op == CONFIG_OP_WRITE {
+        config_write_comma(mut c)
+        config_push_str(mut c, key)
+        config_push_str(mut c, ":")
+        config_push_u64(mut c, value.to_u64())
+    } else if c.key_match(c.depth, key) {
+        let tok: str = c.get_token()
+        value = config_atoi(tok).to_u16()
+    }
+}
+
+// Upstream `def(const char* key, uint8_t& value)`: writes `(uint32_t) value, 10`; a read is
+// `value = atoi(token)` narrowed to 8 unsigned bits.
+pub fn ConfigContext.def_u8(mut c: ConfigContext, key: str, mut value: u8) {
+    if c.op == CONFIG_OP_WRITE {
+        config_write_comma(mut c)
+        config_push_str(mut c, key)
+        config_push_str(mut c, ":")
+        config_push_u64(mut c, value.to_u64())
+    } else if c.key_match(c.depth, key) {
+        let tok: str = c.get_token()
+        value = config_atoi(tok).to_u8()
+    }
+}
+
+// Upstream `def(const char* key, bool& value)`: `true`/`false` on the wire; a read is
+// `strcmp(token, "true") == 0 || atoi(token) != 0` ('true' or a non-zero number).
+pub fn ConfigContext.def_bool(mut c: ConfigContext, key: str, mut value: bool) {
+    if c.op == CONFIG_OP_WRITE {
+        config_write_comma(mut c)
+        config_push_str(mut c, key)
+        config_push_str(mut c, ":")
+        if value {
+            config_push_str(mut c, "true")
+        } else {
+            config_push_str(mut c, "false")
+        }
+    } else if c.key_match(c.depth, key) {
+        let tok: str = c.get_token()
+        value = tok == "true" || config_atoi(tok) != 0i64
+    }
+}
+
+// Upstream `def(const char* key, double& value)`: `0` for a zero value (shorter encoding),
+// otherwise `print(value, 6)`; a read is `value = atof(token)`.
+pub fn ConfigContext.def_f64(mut c: ConfigContext, key: str, mut value: f64) {
+    if c.op == CONFIG_OP_WRITE {
+        config_write_comma(mut c)
+        config_push_str(mut c, key)
+        config_push_str(mut c, ":")
+        if value == 0.0f64 {
+            config_push_str(mut c, "0")
+        } else {
+            config_push_f64(mut c, value)
+        }
+    } else if c.key_match(c.depth, key) {
+        let tok: str = c.get_token()
+        value = config_atof(tok)
+    }
+}
+
+// Upstream `def(const char* key, float& value)`: `0` for a zero value, otherwise
+// `print(value, 4)`; a read is `value = (float) atof(token)`.
+pub fn ConfigContext.def_f32(mut c: ConfigContext, key: str, mut value: f32) {
+    if c.op == CONFIG_OP_WRITE {
+        config_write_comma(mut c)
+        config_push_str(mut c, key)
+        config_push_str(mut c, ":")
+        if value == 0.0f32 {
+            config_push_str(mut c, "0")
+        } else {
+            config_push_f32(mut c, value)
+        }
+    } else if c.key_match(c.depth, key) {
+        let tok: str = c.get_token()
+        value = config_atof(tok).to_f32()
+    }
+}
+
+// Upstream `def(const char* key, ConfigSerializer& sub_obj)`: a nested object. Upstream
+// points the sub-object at the shared Context and gives it its own `_first` / `_depth`;
+// here the same context is shared and those two fields are saved around the nested
+// structure() call. A write emits `key:{...}`, a read only recurses when the key matches,
+// at depth + 1.
+pub fn ConfigContext.def_sub<H: ConfigSerializerHooks>(mut c: ConfigContext, key: str, mut sub: H) {
+    if c.op == CONFIG_OP_WRITE {
+        config_write_comma(mut c)
+        config_push_str(mut c, key)
+        config_push_str(mut c, ":{")
+        let saved_first: bool = c.first
+        c.first = true
+        sub.structure(mut c)
+        c.first = saved_first
+        // upstream: if (_context->file()->print("}") != 1) _context->success = false;
+        config_push_str(mut c, "}")
+    } else if c.key_match(c.depth, key) {
+        let saved_depth: i64 = c.depth
+        c.depth = c.depth + 1i64
+        sub.structure(mut c)
+        c.depth = saved_depth
+    }
+}
+
+// ── ConfigSerializer (upstream ConfigSerializer) ─────────────────────────────
+
+// Upstream `class ConfigSerializer` itself: the base object reaches saveSerial/loadSerial
+// and the dirty flag. Its own members (`_first`, `_depth`, `_dirty`) are the hook's `dirty`
+// and the per-call ConfigContext's `first`/`depth`; the subclass data is `hooks`.
+@derive(Copy)
+pub struct ConfigSerializer<H: ConfigSerializerHooks> {
+    pub hooks: H,
+}
+
+// Upstream's constructor is protected (only subclasses construct one); in Blood the hook
+// value is handed in.
+pub fn ConfigSerializer.new<H: ConfigSerializerHooks>(move hooks: H) -> ConfigSerializer<H> {
+    ConfigSerializer { hooks: hooks }
+}
+
+// Upstream `bool ConfigSerializer::saveSerial(Stream& s)`: `{`, the structure() calls, `}`.
+// Returns whether the stream accepted every byte of the text (upstream's `context.success`,
+// which its closing `}` print sets false on a short write).
+pub fn ConfigSerializer.save_serial<H: ConfigSerializerHooks, S: Stream>(mut s: ConfigSerializer<H>, mut file: S) -> bool {
+    let c: ConfigContext = ConfigContext.new_write()
+    config_push_str(mut c, "{")
+    s.hooks.structure(mut c)
+    config_push_str(mut c, "}")
+    let n: u64 = c.out.len()
+    let written: u64 = file.write_bytes(c.out.view_of())
+    c.success && written == n
+}
+
+// Upstream `bool ConfigSerializer::loadSerial(Stream& s)`: read the text, then run the
+// tokenizer. A key token is recorded at the current nesting depth; a value token runs
+// structure() at `_depth = 1`; `{` and `}` move the depth (8 levels max). The result is
+// false for an unmatched brace, more than CONFIG_MAX_DEPTH-1 nested objects, or a tokenizer
+// error.
+pub fn ConfigSerializer.load_serial<H: ConfigSerializerHooks, S: Stream>(mut s: ConfigSerializer<H>, mut file: S) -> bool {
+    let src: Vec<u8> = []
+    let chunk: [u8; 64] = [0u8; 64]
+    while true {
+        let got: u64 = file.read_bytes(mut chunk)
+        if got == 0u64 { break }
+        let i: u64 = 0u64
+        while i < got {
+            src.push(chunk[i])
+            i += 1u64
+        }
+    }
+    let c: ConfigContext = ConfigContext.new_read(move src)
+
+    let sp: u64 = 0u64   // object nesting stack pointer
+    let next_tok: i64 = c.read_next()
+    while next_tok > CONFIG_TOK_EOF {
+        if next_tok == CONFIG_TOK_KEY {
+            let k: str = c.get_token()
+            c.set_key(sp, k)
+        } else if next_tok == CONFIG_TOK_VALUE {
+            c.depth = 1i64   // re-run structure() looking for this key at this depth
+            s.hooks.structure(mut c)
+        } else if next_tok == CONFIG_TOK_START_OBJ {
+            if sp < CONFIG_MAX_DEPTH - 1u64 {
+                sp += 1u64
+            } else {
+                c.success = false
+                break
+            }
+        } else if next_tok == CONFIG_TOK_END_OBJ {
+            if sp > 0u64 {
+                sp -= 1u64
+            } else {
+                c.success = false
+                break
+            }
+        }
+        next_tok = c.read_next()
+    }
+    if sp != 0u64 || next_tok == CONFIG_TOK_ERROR {
+        c.success = false   // unmatched { }, or another parse error
+    }
+    c.success
+}
+
+// Upstream `virtual bool isDirty() const` — the default body reads _dirty; the hook's
+// is_dirty supplies it (a subclass may answer differently).
+pub fn ConfigSerializer.is_dirty<H: ConfigSerializerHooks>(s: ConfigSerializer<H>) -> bool {
+    s.hooks.is_dirty()
+}
+
+// Upstream `virtual void clearDirty()`.
+pub fn ConfigSerializer.clear_dirty<H: ConfigSerializerHooks>(mut s: ConfigSerializer<H>) {
+    s.hooks.clear_dirty()
+}
+
+// Upstream `void markDirty()` (protected in the base; public here like every other helper).
+pub fn ConfigSerializer.mark_dirty<H: ConfigSerializerHooks>(mut s: ConfigSerializer<H>) {
+    s.hooks.mark_dirty()
+}
+
+// ── DynamicConfigSerializer ──────────────────────────────────────────────────
+
+// Upstream DynamicConfigSerializer's `KeyValueStore* fallback = NULL`: Blood has no null, so
+// `NoFallback` is the empty store (it accepts nothing and finds nothing), the behaviour of
+// upstream's `if (_fallback && ...)` when the pointer is null.
+@derive(Copy)
+pub struct NoFallback {}
+
+pub fn NoFallback.new() -> NoFallback {
+    NoFallback {}
+}
+
+impl meshblood.core.KeyValueStore for NoFallback {
+    // upstream: no fallback -> setByKeyPrv continues with the config text
+    fn set_by_key(mut s: Self, key: str, value: str) -> bool {
+        let _ = key
+        let _ = value
+        false
+    }
+
+    // upstream: no fallback -> getByKey continues with the config text
+    fn get_by_key(mut s: Self, key: str, mut value: [u8]) -> bool {
+        let _ = key
+        let _ = value
+        false
+    }
+}
+
+// Upstream `class DynamicConfigSerializer : public ConfigSerializer, public KeyValueStore`:
+// a serializer whose settings are a runtime `key:value|key:value` text held in
+// `_config[MAX_DYNAMIC_CONFG]` (a `str` length-checked like the buffer, see
+// set_by_key_prv). It is both a hook (structure) and a KeyValueStore (setByKey / getByKey).
+pub struct DynamicConfigSerializer<F: KeyValueStore> {
+    pub config: str,
+    pub fallback: F,
+    pub dirty: bool,
+}
+
+// Upstream `DynamicConfigSerializer(KeyValueStore* fallback = NULL)`: `_config[0] = 0`.
+// Pass NoFallback.new() for the default.
+pub fn DynamicConfigSerializer.new<F: KeyValueStore>(move fallback: F) -> DynamicConfigSerializer<F> {
+    DynamicConfigSerializer {
+        config: "",
+        fallback: fallback,
+        dirty: false,
+    }
+}
+
+// Upstream `bool DynamicConfigSerializer::setByKeyPrv(key, value)`: the fallback store is
+// asked first; otherwise the `|`-separated config text is rebuilt without any part whose key
+// matches (`item[keylen] == ':'` and the first keylen bytes equal), and `key:value` is
+// appended at the end when `strlen(new_config) + strlen(key) + strlen(value) + 2 <
+// sizeof(_config) - 1` (a new text of at most 126 bytes). Upstream's TODO about guarding ':'
+// and '|' in keys and values is kept: they are not escaped. Does not mark dirty.
+pub fn DynamicConfigSerializer.set_by_key_prv<F: KeyValueStore>(mut s: DynamicConfigSerializer<F>, key: str, value: str) -> bool {
+    if s.fallback.set_by_key(key, value) { return true }
+
+    let parts: Vec<str> = parse_text_parts(s.config, 8u64, '|')
+    let keylen: u64 = key.len()
+    let new_config: str = ""
+    let i: u64 = 0u64
+    while i < parts.len() {
+        let item: str = parts[i].clone()
+        let matches: bool = config_key_prefix_is(item, key)
+        if !matches {
+            if new_config.len() > 0u64 {
+                std.text.push(mut new_config, "|")
+            }
+            std.text.push(mut new_config, item)
+        }
+        i += 1u64
+    }
+    if new_config.len() + keylen + value.len() + 2u64 < MAX_DYNAMIC_CONFG - 1u64 {
+        if new_config.len() > 0u64 {
+            std.text.push(mut new_config, "|")
+        }
+        std.text.push(mut new_config, key)
+        std.text.push(mut new_config, ":")
+        std.text.push(mut new_config, value)
+        s.config = new_config
+        return true
+    }
+    false   // didn't fit in _config[]
+}
+
+// Upstream `bool DynamicConfigSerializer::getByKey(key, value, max_len)`: the fallback store
+// is asked first; otherwise the first `|`-part with a matching key supplies the text after
+// its ':'. Upstream writes `strncpy(value, &item[keylen+1], max_len); value[max_len] = 0`,
+// which assumes a buffer of max_len + 1 bytes; here value.len() is the buffer and its last
+// byte is the terminator (the KeyValueStore contract in storage.blood).
+pub fn DynamicConfigSerializer.get_by_key_prv<F: KeyValueStore>(mut s: DynamicConfigSerializer<F>, key: str, mut value: [u8]) -> bool {
+    if s.fallback.get_by_key(key, mut value) { return true }
+
+    let parts: Vec<str> = parse_text_parts(s.config, 8u64, '|')
+    let keylen: u64 = key.len()
+    let i: u64 = 0u64
+    while i < parts.len() {
+        let item: str = parts[i].clone()
+        if config_key_prefix_is(item, key) {
+            let rest: str = item[keylen + 1u64..item.len()].clone()
+            let cap: u64 = if value.len() > 0u64 { value.len() - 1u64 } else { 0u64 }
+            let n: u64 = if rest.len() < cap { rest.len() } else { cap }
+            let k: u64 = 0u64
+            while k < n {
+                value[k] = rest.byte(k)
+                k += 1u64
+            }
+            if value.len() > 0u64 {
+                value[n] = 0u8
+            }
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+// Upstream DynamicConfigSerializer's KeyValueStore overrides: setByKey marks the base dirty
+// when setByKeyPrv accepted the value; getByKey forwards.
+impl<F: KeyValueStore> meshblood.core.KeyValueStore for meshblood.core.DynamicConfigSerializer<F> {
+    fn set_by_key(mut s: Self, key: str, value: str) -> bool {
+        if s.set_by_key_prv(key, value) {
+            s.mark_dirty()
+            return true
+        }
+        false
+    }
+
+    fn get_by_key(mut s: Self, key: str, mut value: [u8]) -> bool {
+        s.get_by_key_prv(key, mut value)
+    }
+}
+
+// Upstream `void DynamicConfigSerializer::structure() override`: on WRITE, one `key:"value"`
+// property per `|`-part of the config text, each part split at its first ':' (a part with no
+// ':' is skipped) through the string def overload with max_len MAX_DYNAMIC_CONFG/2 (the
+// write side ignores the limit, so `def_str_value` is used). On READ, the token is stored
+// under the key at the current depth with setByKeyPrv, so loading does not mark dirty.
+impl<F: KeyValueStore> meshblood.core.ConfigSerializerHooks for meshblood.core.DynamicConfigSerializer<F> {
+    fn structure(mut h: Self, mut c: ConfigContext) {
+        if c.op == CONFIG_OP_WRITE {
+            let parts: Vec<str> = parse_text_parts(h.config, 8u64, '|')
+            let i: u64 = 0u64
+            while i < parts.len() {
+                let item: str = parts[i].clone()
+                let eq: i64 = config_find_byte(item, ':')
+                if eq >= 0i64 {
+                    let u: u64 = eq.to_u64()
+                    let k: str = item[0u64..u].clone()
+                    let v: str = item[u + 1u64..item.len()].clone()
+                    c.def_str_value(k, v)
+                }
+                i += 1u64
+            }
+        } else {
+            let k: str = c.get_key(c.depth)
+            let v: str = c.get_token()
+            let _ = h.set_by_key_prv(k, v)
+        }
+    }
+
+    fn is_dirty(h: Self) -> bool {
+        h.dirty
+    }
+
+    fn clear_dirty(mut h: Self) {
+        h.dirty = false
+    }
+
+    fn mark_dirty(mut h: Self) {
+        h.dirty = true
+    }
+}

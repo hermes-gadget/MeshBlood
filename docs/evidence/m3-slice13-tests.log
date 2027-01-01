@@ -1,0 +1,13 @@
+# M3 slice 13 test record (controller run): ConfigSerializer + DynamicConfigSerializer + port of upstream test_config_serializer
+# date: 2027-01-01T21:08:16Z
+# compiler: /tmp/blood-cb, BLOOD_NO_VERDICT_CACHE=1
+# ---
+# tests/unit/config_serializer_tests.blood (19 = 15 upstream ports + 4 extra):
+ok listed=0 picked=19 executed=19 passed=19 failed=0 skipped=0 refused=0
+# whole unit+golden suite:
+ok listed=0 picked=285 executed=285 passed=285 failed=0 skipped=0 refused=0
+# ---
+# check: ok on src/core/config_serializer.blood
+# lint: 0 findings after adding @derive(Copy) to ConfigSerializer, NoFallback, CfgTestStruct, CfgInner, CfgNested, CfgWide
+# controller fixes: @derive(Copy) on the six lint-advised structs only; no compile fixes needed (first run passed)
+# worker notes: ConfigSerializerHooks trait = structure(ConfigContext) + is_dirty/clear_dirty/mark_dirty; ConfigSerializer<H>{hooks}; ConfigContext holds the tokenizer and def_* overloads; DynamicConfigSerializer<F: KeyValueStore> implements hooks + KeyValueStore; NoFallback for NULL fallback; atoi hand-written saturating prefix scan; atof longest C-float prefix + std.num.parse_f64; numbers printed with std.text.push_f64_ties_even/push_f32_ties_even (6/4 decimals) and push_i64/push_u64

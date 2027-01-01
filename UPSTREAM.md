@@ -35,26 +35,31 @@ The pinned reference is `main` at `0ec90837…`, which is ahead of the v1.19.0 r
 
 ### Tree inventory
 
-978 inventoried paths / 128,070 lines at the pinned commit. Every path has a ledger entry in
-`parity-manifest.json` (`status: inventoried`); the per-subsystem counts are in
-[docs/PARITY.md](docs/PARITY.md).
+988 inventoried paths / 128,411 lines at the pinned commit. Every tracked path has a ledger entry
+in `parity-manifest.json` (`status: inventoried`); the per-subsystem counts are in
+[docs/PARITY.md](docs/PARITY.md), and CI compares the manifest's path set against the pinned
+upstream tree.
 
 `arch/esp32` and `arch/stm32` are upstream architecture layers. `variants/` holds 97 per-board
-environment directories (575 files), `boards/` holds 55 board JSON definitions, `lib/` holds the
-bundled ed25519 and nrf52 SDK trees, and `examples/` holds the six roles:
-`companion_radio`, `simple_repeater`, `simple_room_server`, `kiss_modem`, `simple_secure_chat`,
-`simple_sensor`.
+environment directories (575 files: 45 ESP32, 42 nRF52, 6 STM32, 4 RP2040), `boards/` holds 51 board
+JSON definitions plus 4 linker scripts (55 files), `lib/` holds the bundled ed25519 and nrf52 SDK
+trees, and `examples/` holds the six roles: `companion_radio`, `simple_repeater`,
+`simple_room_server`, `kiss_modem`, `simple_secure_chat`, `simple_sensor`.
 
 ## Blood compiler baseline
 
-- Project: <https://github.com/anomalyco/blood> (compiler, standard library and skills in one repo)
-- Working clone read for this baseline: `/home/ben/projects/blood-lastlight`
-  — remote `origin` = anomalyco/blood, commit `a5a438647aedce9064a4f4d42701370b54ed0644`,
-  branch `lastlight/gpu`
-- Installed compiler: `blood 0.0.25 (store vintage #e480e909)`
+- Project: <https://github.com/anomalyco/blood> (compiler, standard library and skills in one repo;
+  default branch `dev`, MIT licence)
+- Pinned upstream revision: `dev` at `f7d9eb3e638c7ec3cf9be08106c6a36b1f4e230d` (2026-12-31,
+  `refactor(store_v2): derive Ordinal and Variants on IndexKind (#14195)`) — the same pin recorded
+  by Blood-ESP32
 - Supported-target table at this revision (`docs/targets.md`): macOS (arm64/x64), Linux
   (x86_64/arm64, glibc and musl), Windows (x64/arm64), wasm32 (unknown/wasi), Apple app targets,
   Android arm64. **No ESP32 / Xtensa target exists.** Blood describes itself as early pre-alpha.
+- Probe compiler installed on the build host: `blood 0.0.25 (store vintage #e480e909)`. The initial
+  `--target xtensa-esp32s3-elf` probe in [docs/toolchain-feasibility.md](docs/toolchain-feasibility.md)
+  was run with this binary; a local study copy of the v0.0.25 tree on a private Forge branch (not an
+  upstream commit) was read alongside it. Neither is an upstream baseline for pinning.
 
 The exact Blood revision MeshBlood builds with will be a pinned **Blood-ESP32** release or commit;
 it is not selected yet. Until then no MeshBlood build claims a supported toolchain.
@@ -66,14 +71,15 @@ it is not selected yet. Until then no MeshBlood build claims a supported toolcha
 | ESP-IDF | — | not pinned |
 | Espressif LLVM/Clang | — | not pinned |
 | Blood-ESP32 | — | not pinned |
-| Blood (host, for reading/compiler work) | 0.0.25, source `a5a43864…` | provisional |
+| Blood (upstream baseline) | `f7d9eb3e638c7ec3cf9be08106c6a36b1f4e230d` (`dev`) | pinned |
+| Probe compiler (build host) | `blood 0.0.25` | used for the M1 probe only |
 
 ## Build environment
 
-- Linux x86_64 (hermes VM), 12 vCPU, 20 GB RAM, Ubuntu 24.04 userland.
-- gcc 13.3.0, clang 18.1.3, python 3.14.9, platformio installed at `~/.local/bin/pio`.
-- Reference builds and probes live outside the repository at `/home/ben/meshblood-work/` (upstream
-  checkout) so the repo stays source-only.
+- Linux x86_64 build host, 12 vCPU, 20 GB RAM, Ubuntu 24.04 userland.
+- gcc 13.3.0, clang 18.1.3, python 3.14.9, platformio (`pio`).
+- Upstream checkouts, probes and reference builds live outside the repository so the repo stays
+  source-only; their paths are not part of this public baseline.
 
 ## Existing MeshCore fork (must remain untouched)
 

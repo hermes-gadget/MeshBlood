@@ -1,13 +1,13 @@
 # MeshBlood parity ledger
 
-Generated from `parity-manifest.json`, the machine-readable ledger of record. Every requirement in MeshBlood maps to one entry here.
+Generated from `parity-manifest.json`, the machine-readable ledger of record. Every pinned upstream path has an inventory entry here. An entry in `inventoried` state is an inventory row, not a completed requirement: the requirement-level fields (behaviour, symbols, roles, platforms, build flags, tests, evidence, reviewer, last verified commit) are filled in as translation lands.
 
 ## Pinned upstream
 
 - Repository: https://github.com/meshcore-dev/MeshCore
 - Pinned commit: `0ec908371c9e3e6c9244edff323990cfcf794a88` (2026-12-10T12:44:40+11:00)
 - Pinned ref: `main`
-- Latest observed: `0ec908371c9e3e6c9244edff323990cfcf794a88` (checked 2027-01-01T02:38:56Z)
+- Latest observed: `0ec908371c9e3e6c9244edff323990cfcf794a88` (checked 2027-01-01T02:53:30Z)
 
 ## Status legend
 
@@ -20,8 +20,8 @@ Generated from `parity-manifest.json`, the machine-readable ledger of record. Ev
 
 ## Coverage snapshot
 
-- Entries: **978**
-- Upstream lines inventoried: **128070**
+- Entries: **988**
+- Upstream lines inventoried: **128411**
 - Translated and host-verified: **0** (0%)
 - Hardware-verified: **0** (0%)
 
@@ -32,6 +32,7 @@ Coverage is counted from ledger entries, never from lines of code. A line count 
 | `arch:esp32` | 7 | 2045 |
 | `arch:stm32` | 13 | 4437 |
 | `boards` | 55 | 2937 |
+| `ci` | 10 | 341 |
 | `core` | 12 | 2506 |
 | `docs` | 18 | 5538 |
 | `helpers` | 179 | 28506 |

@@ -4,10 +4,12 @@ Status: **M1 investigation started** (2027-01-01). Question: can the pinned Bloo
 a flashable ESP32-S3 (Heltec WiFi LoRa 32 V4) firmware image from Blood source? This document
 records what has been measured and what Blood-ESP32 has to build.
 
-## Measured baseline — Blood 0.0.25
+## Measured baseline — Blood 0.0.25 probe, upstream `dev` pin checked
 
-Tool: `blood 0.0.25 (store vintage #e480e909)`, source clone at
-`/home/ben/projects/blood-lastlight` commit `a5a438647aedce9064a4f4d42701370b54ed0644`.
+Tool: installed `blood 0.0.25 (store vintage #e480e909)`. The compiler-source facts below were read
+from the v0.0.25 tree and re-checked at the pinned upstream revision
+`f7d9eb3e638c7ec3cf9be08106c6a36b1f4e230d` (`dev`): no `esp32`/`xtensa` string appears in
+`compiler/` or `docs/targets.md`, and `TargetArch` is still `Aarch64 | X86_64 | Wasm32`.
 
 **The target table has no ESP32 / Xtensa entry.** `blood build` documents and enforces this:
 

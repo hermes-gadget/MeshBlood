@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 
 ALLOWED_STATUS = {
@@ -26,8 +27,26 @@ REQUIRED_FIELDS = {
 }
 
 
-def main(path: str = "parity-manifest.json") -> int:
-    with open(path, encoding="utf-8") as fh:
+def tree_files(root: str) -> set[str]:
+    found: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        for name in filenames:
+            rel = os.path.relpath(os.path.join(dirpath, name), root)
+            found.add(rel.replace(os.sep, "/"))
+    return found
+
+
+def main() -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("manifest", nargs="?", default="parity-manifest.json")
+    ap.add_argument("--tree-root", default=None,
+                    help="directory of the pinned upstream tree to compare the manifest against")
+    args = ap.parse_args()
+
+    with open(args.manifest, encoding="utf-8") as fh:
         m = json.load(fh)
 
     errors: list[str] = []
@@ -68,6 +87,16 @@ def main(path: str = "parity-manifest.json") -> int:
     if totals.get("by_status") != counts:
         errors.append(f"totals.by_status={totals.get('by_status')} != {counts}")
 
+    if args.tree_root:
+        expected = tree_files(args.tree_root)
+        reported = {e["upstream_path"] for e in entries if "upstream_path" in e}
+        missing = sorted(expected - reported)
+        extra = sorted(reported - expected)
+        if missing:
+            errors.append(f"{len(missing)} pinned upstream paths missing from the manifest, e.g. {missing[:5]}")
+        if extra:
+            errors.append(f"{len(extra)} manifest paths not in the pinned upstream tree, e.g. {extra[:5]}")
+
     if errors:
         print(f"ledger check FAILED ({len(errors)} problems)")
         for line in errors[:40]:
@@ -79,4 +108,4 @@ def main(path: str = "parity-manifest.json") -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "parity-manifest.json"))
+    sys.exit(main())

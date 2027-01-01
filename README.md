@@ -8,7 +8,9 @@
 > recoverable test device. Do not use it for essential, production, unattended, daily-driver or
 > emergency communication — for ordinary use, install the official MeshCore firmware.
 
-<img src="assets/meshblood.png" width="520" alt="MESHBLOOD glowing on the Heltec V3 OLED display">
+<img src="assets/meshblood-concept-art.png" width="520" alt="Concept artwork: the word MESHBLOOD glowing on a stylised Heltec board screen">
+
+*Concept artwork (AI-generated illustration; a stylised Heltec board, not a photograph of running firmware — no MeshBlood firmware exists yet).*
 
 MeshBlood is an independent, open-source, faithful translation of the upstream MeshCore C++
 implementation into Blood. It is not a GitHub fork, and it is not affiliated with, endorsed by or part
@@ -33,6 +35,7 @@ revisions.
 ## Documents
 
 - [UPSTREAM.md](UPSTREAM.md) — pinned MeshCore and Blood revisions, licences, sync state.
+- [docs/architecture.md](docs/architecture.md) — upstream layers, data flow and the planned layout.
 - [docs/PARITY.md](docs/PARITY.md) — the parity ledger (`parity-manifest.json` is the machine copy).
 - [docs/platform-support.md](docs/platform-support.md) — target and feature support matrix.
 - [docs/toolchain-feasibility.md](docs/toolchain-feasibility.md) — Blood ESP32-S3 toolchain work.

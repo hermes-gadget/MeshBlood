@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.22 — 2027-01-01 (slice 6: Stream port)
+
+- `src/core/stream.blood`: `Stream` trait (read_bytes, write_bytes, print_byte, print_str,
+  println) modelling the Arduino Stream/Print surface used by identity persistence and hex prints.
+- `src/core/utils.blood`: `print_hex` over `Stream` (upstream `Utils::printHex`).
+- `src/core/identity.blood`: `Identity.read_from/write_to/print_to`, `LocalIdentity.read_from_stream/
+  write_to_stream/print_to_stream` with upstream short-circuit behaviour; the Stream overloads that
+  were pending are done. Ledger: `CORE-0003`, `CORE-0004` host verified.
+- 7 stream tests; whole unit suite 154/154; check + lint clean. Evidence:
+  `docs/evidence/m2-slice6-tests.log`.
+
 ## 0.0.21 — 2027-01-01 (slice 5: expanded-key Ed25519, Identity/LocalIdentity)
 
 - `src/core/ed25519_expanded.blood`: derive/sign/key-exchange over MeshCore's 64-byte expanded

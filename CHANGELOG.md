@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.13 — 2027-01-01 (M1 review 2 fixes: canonical pin, cold-boot record, honest limits)
+
+- UPSTREAM.md: full 40-char Blood-ESP32 pin everywhere (the short SHA broke
+  `tools/check_upstreams.py`, which now matches all three pins again); limitation text updated.
+- docs/toolchain-feasibility.md: pin line 92 and cold-boot row updated to the record-validated
+  method (`6cad219c3`, two POWERON boots with results/marker/CRC recorded after the calls).
+- Blood-ESP32 `6cad219c3`..: docs contradictions fixed, heap example completed, Phase F
+  regression log, smoke script.
+
 ## 0.0.12 — 2027-01-01 (trap evidence; pin 6cad219c3)
 
 - Pinned Blood-ESP32 `6cad219c3`: overflow and bounds traps recorded on the Heltec V4.

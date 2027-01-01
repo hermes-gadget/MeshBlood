@@ -1,0 +1,16 @@
+# Slice 7 test record (controller run)
+# date: 2027-01-01T18:39:26Z
+# compiler: /tmp/blood-cb (Blood-ESP32 6cad219c3-derived, pinned in UPSTREAM.md)
+# ---
+# note: mesh_tests.blood reuses MockClock/MockManager from dispatcher_tests.blood, so both files are compiled together
+# command: BLOOD_STD_STORE=/tmp/stdstore-cb blood test tests/unit/dispatcher_tests.blood tests/unit/mesh_tests.blood
+ok listed=0 picked=59 executed=0 passed=59 failed=0 skipped=0 refused=0 cached=59
+# ---
+# whole unit suite:
+ok listed=0 picked=175 executed=0 passed=175 failed=0 skipped=0 refused=0 cached=175
+# ---
+# check: ok on src/core/mesh_hooks.blood src/core/mesh.blood
+# lint: 0 findings on src/core/mesh.blood src/core/mesh_hooks.blood
+# controller fixes during integration: 0x0Fu/0x03u8 hex-with-suffix literals -> 15u8/3u8; Mesh.new takes move tables; pkt.path_len already u16;
+#   renamed mesh_hooks default_cad_fail_retry_delay -> default_mesh_cad_fail_retry_delay (dispatcher.blood already defines the no-arg 200 ms default);
+#   mesh_tests advert signature slice corrected from payload[100..164] to payload[36..100] (layout: pub 32 | time 4 | sig 64 | app).

@@ -633,3 +633,162 @@ Evidence: `docs/evidence/m2-slice6-tests.log`. `blood check` and `lint` clean on
 `utils.blood` and `identity.blood`. Ledger: `CORE-0003` (Identity.cpp) and `CORE-0004` (Identity.h)
 now host verified (the `RNG*` constructor maps to `LocalIdentity.from_seed` with the RNG supplied by
 the caller); `CORE-0010`/`CORE-0011` remain partial for `RNG::nextInt` only.
+
+### Slice 7 — `src/core/mesh_hooks.blood` and `src/core/mesh.blood` (`Mesh.h`, `Mesh.cpp`)
+
+`NAMESPACE meshblood.core`
+
+Mesh is the layer above Dispatcher. Its C++ virtual hooks become one trait (`MeshHooks`), its
+state a generic struct carrying the tables, and every function takes the dispatcher state and the
+host alongside (the slice-3 pattern):
+
+    pub struct GroupChannel { pub hash: [u8; 1], pub secret: [u8; 32] }   // PATH_HASH_SIZE, PUB_KEY_SIZE
+    pub struct Mesh<T: MeshTables> { pub self_id: LocalIdentity, pub tables: T }
+    pub fn Mesh.new(tables: T) -> Mesh<T>      // self_id starts zeroed (upstream ctor leaves it; the role assigns it)
+
+`src/core/mesh_hooks.blood`:
+
+    pub trait MeshTables {
+        fn was_seen(mut t: Self, pkt: Packet) -> bool;
+        fn mark_seen(mut t: Self, pkt: Packet);
+        fn clear(mut t: Self, pkt: Packet);
+    }
+    pub trait Rng {
+        fn next_int(mut g: Self, min: u32, max: u32) -> u32;   // upstream RNG::nextInt: random() % (max - min) + min
+        fn random(mut g: Self, mut dest: [u8]);
+    }
+    pub trait RtcClock { fn get_current_time(mut c: Self) -> u32; }
+
+    pub trait MeshHooks {
+        fn allow_packet_forward(h: Self, pkt: Packet) -> bool;
+        fn get_retransmit_delay(mut h: Self, pkt: Packet) -> u32;
+        fn get_direct_retransmit_delay(mut h: Self, pkt: Packet) -> u32;
+        fn get_extra_ack_transmit_count(h: Self) -> u8;
+        fn filter_recv_flood_packet(mut h: Self, pkt: Packet) -> bool;
+        fn search_peers_by_hash(mut h: Self, hash: [u8]) -> i64;
+        fn get_peer_shared_secret(mut h: Self, mut dest_secret: [u8], peer_idx: i64);
+        fn on_peer_data_recv(mut h: Self, pkt: Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8]);
+        fn on_trace_recv(mut h: Self, pkt: Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8);
+        fn on_peer_path_recv(mut h: Self, pkt: Packet, sender_idx: i64, secret: [u8], path: [u8], path_len: u8, extra_type: u8, extra: [u8]) -> bool;
+        fn on_advert_recv(mut h: Self, pkt: Packet, id: Identity, timestamp: u32, app_data: [u8]);
+        fn on_anon_data_recv(mut h: Self, pkt: Packet, secret: [u8], sender: Identity, data: [u8]);
+        fn on_path_recv(mut h: Self, pkt: Packet, sender: Identity, path: [u8], path_len: u8, extra_type: u8, extra: [u8]);
+        fn on_control_data_recv(mut h: Self, pkt: Packet);
+        fn on_raw_data_recv(mut h: Self, pkt: Packet);
+        fn search_channels_by_hash(mut h: Self, hash: [u8], mut channels: [GroupChannel], max_matches: i64) -> i64;
+        fn on_group_data_recv(mut h: Self, pkt: Packet, typ: u8, channel: GroupChannel, data: [u8]);
+        fn on_ack_recv(mut h: Self, pkt: Packet, ack_crc: u32);
+    }
+
+Upstream default bodies, published as helpers (a role that wants the upstream default calls these):
+`default_get_retransmit_delay<R: Radio, G: Rng>(mut r: R, mut g: G, pkt: Packet) -> u32`
+(`t = (r.get_est_airtime_for(pkt.get_raw_length().to_i64()) * 52 / 50) / 2; g.next_int(0, 5) * t`),
+`default_cad_fail_retry_delay<G: Rng>(mut g: G) -> u32` (`g.next_int(1, 4) * 120`, the Mesh override
+of `DispatcherHost.get_cad_fail_retry_delay`). Document the other defaults in trait doc comments:
+allow_packet_forward false, get_direct_retransmit_delay 0, get_extra_ack_transmit_count 0,
+filter_recv_flood_packet false, search_peers_by_hash 0, search_channels_by_hash 0,
+get_peer_shared_secret and all `on_*` hooks empty, `on_path_recv` is declared upstream but never
+called by Mesh.cpp.
+
+`impl meshblood.core.MeshTables for SimpleMeshTables` is added in
+`src/routing/simple_mesh_tables.blood` (call the inherent methods by their full path inside the
+impl, e.g. `meshblood.routing.SimpleMeshTables.was_seen(mut t, pkt)`, to avoid trait-method
+recursion). `Identity.from_bytes(pub_key: [u8; 32]) -> Identity` (upstream
+`Identity(const uint8_t* _pub)`) is added to `src/core/identity.blood`.
+
+`src/core/mesh.blood` — functions (all generic over `T: MeshTables`; `m: Mesh<T>` is the mesh
+state; `h: H` the role host; `d: Dispatcher` the dispatcher state; `c: C` clock; `g: G` rng;
+`mgr: M` packet manager; `rtc: K` RTC clock):
+
+    pub fn Mesh.begin<T: MeshTables, H: DispatcherHost, R: Radio, C: MillisecondClock, M: PacketManager>(
+        m: Mesh<T>, mut h: H, mut d: Dispatcher, mut r: R, mut c: C, mut mgr: M)      // Dispatcher.begin
+    pub fn Mesh.r#loop<T: MeshTables, H: DispatcherHost, R: Radio, C: MillisecondClock, M: PacketManager>(
+        m: Mesh<T>, mut h: H, mut d: Dispatcher, mut r: R, mut c: C, mut mgr: M)      // Dispatcher.r#loop
+    pub fn Mesh.on_recv_packet<T: MeshTables, H: MeshHooks, C: MillisecondClock, G: Rng, M: PacketManager>(
+        mut m: Mesh<T>, mut h: H, mut d: Dispatcher, mut c: C, mut g: G, mut mgr: M, mut pkt: Packet) -> u32
+    pub fn Mesh.route_recv_packet<T: MeshTables, H: MeshHooks>(
+        m: Mesh<T>, mut h: H, mut pkt: Packet) -> u32
+    pub fn Mesh.remove_self_from_path(mut pkt: Packet)
+    pub fn Mesh.forward_multipart_direct<T: MeshTables, H: MeshHooks, C: MillisecondClock, M: PacketManager>(
+        mut m: Mesh<T>, mut h: H, mut d: Dispatcher, mut c: C, mut mgr: M, mut pkt: Packet, delay_millis: u32) -> u32
+    pub fn Mesh.route_direct_recv_acks<T: MeshTables, H: MeshHooks, C: MillisecondClock, M: PacketManager>(
+        mut m: Mesh<T>, mut h: H, mut d: Dispatcher, mut c: C, mut mgr: M, mut pkt: Packet, delay_millis: u32)
+    pub fn Mesh.create_advert<T: MeshTables, K: RtcClock, M: PacketManager>(
+        m: Mesh<T>, mut d: Dispatcher, mut mgr: M, mut rtc: K, id: LocalIdentity, app_data: [u8]) -> Option<Packet>
+    pub fn Mesh.create_path_return_hash<T: MeshTables, G: Rng, M: PacketManager>(
+        m: Mesh<T>, mut d: Dispatcher, mut g: G, mut mgr: M, dest_hash: [u8], secret: [u8], path: [u8],
+        path_len: u8, extra_type: u8, extra: [u8]) -> Option<Packet>
+    pub fn Mesh.create_path_return<T: MeshTables, G: Rng, M: PacketManager>(
+        m: Mesh<T>, mut d: Dispatcher, mut g: G, mut mgr: M, dest: Identity, secret: [u8], path: [u8],
+        path_len: u8, extra_type: u8, extra: [u8]) -> Option<Packet>
+    pub fn Mesh.create_datagram<T: MeshTables, M: PacketManager>(
+        m: Mesh<T>, mut d: Dispatcher, mut mgr: M, typ: u8, dest: Identity, secret: [u8], data: [u8]) -> Option<Packet>
+    pub fn Mesh.create_anon_datagram<T: MeshTables, M: PacketManager>(
+        m: Mesh<T>, mut d: Dispatcher, mut mgr: M, typ: u8, sender: LocalIdentity, dest: Identity,
+        secret: [u8], data: [u8]) -> Option<Packet>
+    pub fn Mesh.create_group_datagram<T: MeshTables, M: PacketManager>(
+        m: Mesh<T>, mut d: Dispatcher, mut mgr: M, typ: u8, channel: GroupChannel, data: [u8]) -> Option<Packet>
+    pub fn Mesh.create_ack<T: MeshTables, M: PacketManager>(
+        m: Mesh<T>, mut d: Dispatcher, mut mgr: M, ack: [u8]) -> Option<Packet>
+    pub fn Mesh.create_multi_ack<T: MeshTables, M: PacketManager>(
+        m: Mesh<T>, mut d: Dispatcher, mut mgr: M, ack: [u8], remaining: u8) -> Option<Packet>
+    pub fn Mesh.create_raw_data<T: MeshTables, M: PacketManager>(
+        m: Mesh<T>, mut d: Dispatcher, mut mgr: M, data: [u8]) -> Option<Packet>
+    pub fn Mesh.create_trace<T: MeshTables, M: PacketManager>(
+        m: Mesh<T>, mut d: Dispatcher, mut mgr: M, tag: u32, auth_code: u32, flags: u8) -> Option<Packet>
+    pub fn Mesh.create_control_data<T: MeshTables, M: PacketManager>(
+        m: Mesh<T>, mut d: Dispatcher, mut mgr: M, data: [u8]) -> Option<Packet>
+    pub fn Mesh.send_flood<T: MeshTables, C: MillisecondClock, M: PacketManager>(
+        mut m: Mesh<T>, mut d: Dispatcher, mut c: C, mut mgr: M, move pkt: Packet, delay_millis: u32, path_hash_size: u8)
+    pub fn Mesh.send_flood_codes<T: MeshTables, C: MillisecondClock, M: PacketManager>(
+        mut m: Mesh<T>, mut d: Dispatcher, mut c: C, mut mgr: M, move pkt: Packet, codes: [u16; 2],
+        delay_millis: u32, path_hash_size: u8)
+    pub fn Mesh.send_direct<T: MeshTables, C: MillisecondClock, M: PacketManager>(
+        mut m: Mesh<T>, mut d: Dispatcher, mut c: C, mut mgr: M, move pkt: Packet, path: [u8], path_len: u8,
+        delay_millis: u32)
+    pub fn Mesh.send_zero_hop<T: MeshTables, C: MillisecondClock, M: PacketManager>(
+        mut m: Mesh<T>, mut d: Dispatcher, mut c: C, mut mgr: M, move pkt: Packet, delay_millis: u32)
+    pub fn Mesh.send_zero_hop_codes<T: MeshTables, C: MillisecondClock, M: PacketManager>(
+        mut m: Mesh<T>, mut d: Dispatcher, mut c: C, mut mgr: M, move pkt: Packet, codes: [u16; 2],
+        delay_millis: u32)
+
+Notes carried into the translation:
+
+- Slice parameters replace `(ptr, len)`: `ack: [u8]` of `create_ack`/`create_multi_ack` plays
+  upstream's `ack` + `len`; `data: [u8]` plays `(ptr, len)` everywhere; `path: [u8]` with
+  `path_len: u8` stays split because `send_direct` uses the u8 `path_len` as-is (TRACE appends
+  `path_len` bytes to the payload; `copy_path` returns the encoded length). `create_advert`'s
+  `app_data` is a slice (`len > MAX_ADVERT_DATA_SIZE` -> None).
+- `send_flood`/`send_flood_codes`/`send_direct`/`send_zero_hop*` consume the packet (`move pkt`);
+  the upstream early returns (TRACE for flood, bad `path_hash_size`) drop the packet without
+  freeing it, and in Blood the moved value is simply dropped there.
+- `on_recv_packet` mirrors Mesh.cpp's structure exactly: TRACE-direct branch (path_sz/offset,
+  `is_hash_match` + `allow_packet_forward` + `!was_seen` -> append SNR byte, `ACTION_RETRANSMIT_DELAYED(5, d)`),
+  zero-hop control, direct-with-path (early ACK, `self_id.is_hash_match(pkt.path, hash_size)`,
+  MULTIPART/ACK handling, `remove_self_from_path`, `ACTION_RETRANSMIT_DELAYED(0, d)`), flood filter,
+  then the payload-type switch (ACK, PATH/REQ/RESPONSE/TXT_MSG incl. peer search + MACThenDecrypt +
+  PATH decoding + optional `create_path_return`/`send_direct`, ANON_REQ, GRP_DATA/GRP_TXT, ADVERT
+  incl. signature check, RAW_CUSTOM, MULTIPART ack). All length comparisons use upstream's exact
+  arithmetic; guard every index so no read can pass the packet or payload bounds.
+- `forward_multipart_direct` and the MULTIPART-ACK case build a temporary `Packet tmp` (header,
+  `copy_path`, payload_len-1, payload[1..]) and consult the tables with it.
+- `get_peer_shared_secret(secret, j)` fills a 32-byte buffer; `MACThenDecrypt` from utils.blood
+  works on `pkt.payload[i..payload_len]`.
+- The `MESH_DEBUG_PRINTLN` calls and `getLogDateTime()` are compiled out and omitted.
+
+#### Slice 7 result and amendments (2027-01-01)
+
+- `Mesh.new` takes `move tables: T`: `pub fn Mesh.new<T: MeshTables>(move tables: T) -> Mesh<T>`.
+- The mesh-level CAD-retry override helper is `default_mesh_cad_fail_retry_delay<G: Rng>(mut g: G) -> u32`
+  (the no-arg `default_cad_fail_retry_delay()` in `dispatcher.blood` is the Dispatcher default, 200 ms).
+- Blood has no `~`, so `header &= ~PH_ROUTE_MASK` is `header & 0xFCu8`; hex literals with a leading
+  zero and an integer suffix (`0x0Fu8`) are rejected by the loader, so masks are written `15u8`/`3u8`.
+- Self identity methods go through `Identity.from_bytes(m.self_id.pub_key)` (no inheritance).
+- Bounds guards added where upstream would read past a slice: payload sub-slices clamp at 184; a
+  TRACE hash compare is skipped if the window leaves the payload; the GRP channel scan is capped at
+  4; `create_multi_ack` returns None if `1 + len > 184`; a malformed peer PATH `extra_len` clamps to 0.
+  None of these changes valid-packet arithmetic.
+- Tests: `tests/unit/mesh_tests.blood` (21 tests, `MeshTestHost` implements `MeshHooks` +
+  `DispatcherHost`; reuses `MockClock`/`MockManager` from `dispatcher_tests.blood`, so both files
+  compile together). 38 + 21 = 59 pass; whole suite 175/175. Evidence:
+  `docs/evidence/m2-slice7-tests.log`.

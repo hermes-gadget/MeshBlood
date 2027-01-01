@@ -1,0 +1,5 @@
+# M3 sign-off bookkeeping + review-2 non-blocking fixes
+# date: 2027-01-01T22:15:27Z
+ok listed=0 picked=16 executed=16 passed=16 failed=0 skipped=0 refused=0
+# fixes: docs/gates/M3.md reviewed revision -> 41d702a; node_prefs.blood comments about attach_custom_radio/NoFallback corrected; legacy FEM test asserts a second reload of the migrated text (radio value, custom key, clean dirty flag)
+# ASTRA-SIGNOFFS: M3 review 1 FAIL row + M3 review 2 PASS row; README status M0-M3 signed off

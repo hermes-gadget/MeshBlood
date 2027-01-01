@@ -439,10 +439,8 @@ impl meshblood.core.CommonRadioPrefs for RadioPrefs {
 // Upstream `NodePrefs() : ... custom(&radio)`: the companion's dynamic config serializer
 // has the radio as its KeyValueStore fallback, so setByKey/getByKey of `fem_rxgain` and
 // `fem_txgain` read/write the real RadioPrefs (CommonRadioPrefs::getByKey/setByKey) and
-// are NOT written into the custom config text. `values` is the shared RadioPrefs value:
-// NodePrefs owns the radio and this wrapper is a copy, so a NodePrefs caller binds the
-// fallback to the live radio through `NodePrefs.attach_custom_radio()` before use (and
-// `NodePrefs.set_custom_radio` stays the single source of truth for the radio fields).
+// are NOT written into the custom config text. `values` IS the single radio state: NodePrefs
+// has no other radio field, so the fallback and the "radio" serialisation share it.
 @derive(Copy)
 pub struct RadioPrefsFallback {
     pub values: RadioPrefs,
@@ -814,7 +812,8 @@ impl meshblood.core.ConfigSerializerHooks for UiPrefs {
 // member is serialised by one of the nested objects, which is where those fields live
 // here. `custom` is upstream's `DynamicConfigSerializer custom` (its own structure()
 // writes the `|`-separated config text as `key:"value"` pairs). Upstream constructs it
-// with `custom(&radio)`; see the contract for why the fallback is NoFallback here.
+// with `custom(&radio)`: the fallback (RadioPrefsFallback, NodePrefs.custom.fallback) holds
+// the radio, and NodePrefs.get_radio()/set_radio() copy it in and out.
 // Well over 64 bytes -> no @derive(Copy) (large_copy_struct lint).
 pub struct NodePrefs {
     pub node_name: [u8; 32],              // "name"

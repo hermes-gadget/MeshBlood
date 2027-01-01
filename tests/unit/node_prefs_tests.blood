@@ -668,5 +668,13 @@ test "node_prefs: loading a legacy custom FEM key updates the radio and drops it
     assert np_contains(txt, "fem_rxgain:6")
     assert np_contains(txt, "custom:{keep:\"me\"}")
     assert !np_contains(txt, "fem_rxgain:\"6\"")
+    // a second reload of the migrated output keeps the radio value and the custom key
+    let r2: meshblood.core.MemoryStream = np_reader_bytes(txt)
+    let s2: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+    assert meshblood.core.ConfigSerializer.load_serial(mut s2, mut r2)
+    assert s2.hooks.get_radio().radio_fem_rxgain == 6u8
+    let buf2: [u8; 16] = [0u8; 16]
+    assert s2.hooks.custom.get_by_key("keep", mut buf2) && np_str_is(buf2, "me")
+    assert !s2.hooks.custom.fallback.values.dirty
 }
 

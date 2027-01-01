@@ -1,0 +1,338 @@
+// Expanded Ed25519 (RFC 8032) for MeshBlood: public-key derivation, signing and
+// X25519 key exchange over MeshCore's 64-byte *expanded* private key.
+//
+// Upstream (pinned MeshCore): lib/ed25519/keypair.c, lib/ed25519/sign.c,
+// lib/ed25519/key_exchange.c. Upstream stores prv = SHA-512(seed) with
+// prv[0] &= 248; prv[31] &= 63; prv[31] |= 64. The scalar is prv[0..32] as a
+// little-endian integer and the deterministic nonce prefix is prv[32..64].
+// std.crypto.ed25519 only takes a 32-byte seed, hence these three entry points
+// over the expanded key; verification (public key only) stays on
+// std.crypto.ed25519_verify_bytes.
+//
+// Field and scalar arithmetic use std.bigint.BigInt (add/sub/mul/shl/shr/rem).
+// That is the correctness-first choice from the contract: a limb-specialised
+// field is a later performance item (BigInt's MAX_LIMBS easily covers the
+// 512-bit hashes). Every arithmetic helper borrows its BigInt inputs and
+// returns a fresh value, so no alias or copy subtleties arise.
+//
+// Edwards arithmetic is in extended coordinates (X, Y, Z, T), x = X/Z,
+// y = Y/Z, T = X*Y/Z, on -x^2 + y^2 = 1 + d*x^2*y^2 (RFC 8032 section 5.1).
+// Compression inverts Z with Fermat's little theorem: z^(p-2) mod p.
+namespace meshblood.core;
+
+// ---------------------------------------------------------------------------
+// BigInt bridges
+// ---------------------------------------------------------------------------
+
+// BigInt.rem fails only on division by zero; every modulus here is the fixed
+// prime p, the fixed order L or 256. The zero default is therefore unreachable
+// and keeps the helpers fails-free.
+priv fn ed_rem(a: std.bigint.BigInt, m: std.bigint.BigInt) -> std.bigint.BigInt {
+    std.bigint.BigInt.rem(a, m) ?? std.bigint.BigInt.zero()
+}
+
+// BigInt.parse fails only on malformed text; every string here is a constant.
+priv fn ed_dec(s: str) -> std.bigint.BigInt {
+    std.bigint.BigInt.parse(s) ?? std.bigint.BigInt.zero()
+}
+
+// p = 2^255 - 19.
+priv fn ed_p() -> std.bigint.BigInt {
+    let two255: std.bigint.BigInt = std.bigint.BigInt.shl(std.bigint.BigInt.one(), 255u64)
+    std.bigint.BigInt.sub(two255, std.bigint.BigInt.from_u64(19u64))
+}
+
+// d = -121665/121666 mod p (RFC 8032 section 5.1).
+priv fn ed_d() -> std.bigint.BigInt {
+    ed_dec("37095705934669439343138083508754565189542113879843219016388785533085940283555")
+}
+
+// L = 2^252 + 27742317777372353535851937790883648493 (prime subgroup order).
+priv fn ed_l() -> std.bigint.BigInt {
+    let two252: std.bigint.BigInt = std.bigint.BigInt.shl(std.bigint.BigInt.one(), 252u64)
+    let c: std.bigint.BigInt = ed_dec("27742317777372353535851937790883648493")
+    std.bigint.BigInt.add(two252, c)
+}
+
+// ---------------------------------------------------------------------------
+// Field arithmetic mod p (all operands reduced to [0, p))
+// ---------------------------------------------------------------------------
+
+// (a + b) mod p.
+priv fn ed_fadd(a: std.bigint.BigInt, b: std.bigint.BigInt, p: std.bigint.BigInt) -> std.bigint.BigInt {
+    ed_rem(std.bigint.BigInt.add(a, b), p)
+}
+
+// (a - b) mod p: add p before reducing so the intermediate never needs a
+// negative remainder (BigInt.rem would return a negative value).
+priv fn ed_fsub(a: std.bigint.BigInt, b: std.bigint.BigInt, p: std.bigint.BigInt) -> std.bigint.BigInt {
+    ed_rem(std.bigint.BigInt.add(std.bigint.BigInt.sub(a, b), p), p)
+}
+
+priv fn ed_fmul(a: std.bigint.BigInt, b: std.bigint.BigInt, p: std.bigint.BigInt) -> std.bigint.BigInt {
+    ed_rem(std.bigint.BigInt.mul(a, b), p)
+}
+
+priv fn ed_fsq(a: std.bigint.BigInt, p: std.bigint.BigInt) -> std.bigint.BigInt {
+    ed_rem(std.bigint.BigInt.mul(a, a), p)
+}
+
+// z^(p-2) mod p by square-and-multiply, the Fermat inverse (fe_invert).
+// p - 2 = 2^255 - 21 = 0x7fff...ffeb: bits 254..0 are all set except bits 2
+// and 4. The loop therefore needs no bit test: square every round and multiply
+// by z in every round except i == 2 and i == 4. z == 0 returns 0, as upstream.
+priv fn ed_inv(z: std.bigint.BigInt, p: std.bigint.BigInt) -> std.bigint.BigInt {
+    let result: std.bigint.BigInt = std.bigint.BigInt.one()
+    let i: u64 = 255u64
+    while i > 0u64 {
+        i -= 1u64
+        result = ed_fsq(result, p)
+        if i != 2u64 && i != 4u64 {
+            result = ed_fmul(result, z, p)
+        }
+    }
+    result
+}
+
+// ---------------------------------------------------------------------------
+// Byte <-> BigInt (little-endian, as every Ed25519/Curve25519 encoding)
+// ---------------------------------------------------------------------------
+
+// Little-endian bytes -> non-negative BigInt.
+priv fn ed_le_to_big(bytes: [u8]) -> std.bigint.BigInt {
+    let acc: std.bigint.BigInt = std.bigint.BigInt.zero()
+    let i: u64 = bytes.len()
+    while i > 0u64 {
+        i -= 1u64
+        acc = std.bigint.BigInt.add(std.bigint.BigInt.shl(acc, 8u64), std.bigint.BigInt.from_u64(bytes[i].to_u64()))
+    }
+    acc
+}
+
+// The low 32 bytes of x, little-endian. Every caller passes a value reduced
+// mod p, so x < 2^255 fits in 32 bytes.
+priv fn ed_big_to_le32(x: std.bigint.BigInt) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    let v: std.bigint.BigInt = x.clone()
+    let i: u64 = 0u64
+    while i < 32u64 {
+        let r: std.bigint.BigInt = ed_rem(v, std.bigint.BigInt.from_u64(256u64))
+        out[i] = std.bigint.BigInt.to_u64_wrapping(r).to_u8()
+        v = std.bigint.BigInt.shr(v, 8u64)
+        i += 1u64
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Edwards point arithmetic in extended coordinates
+// ---------------------------------------------------------------------------
+
+// x = X/Z, y = Y/Z, T = X*Y/Z.
+priv struct EdPoint {
+    priv x: std.bigint.BigInt,
+    priv y: std.bigint.BigInt,
+    priv z: std.bigint.BigInt,
+    priv t: std.bigint.BigInt,
+}
+
+// RFC 8032 section 5.1 base point B: y = 4/5 mod p with even x. These are the
+// standard coordinates (checked with python3: y == 4 * 5^-1 mod p, and
+// x^2 == (y^2 - 1)/(d*y^2 + 1) mod p with x even).
+priv fn ed_base_point() -> EdPoint {
+    let p: std.bigint.BigInt = ed_p()
+    let bx: std.bigint.BigInt = ed_dec("15112221349535400772501151409588531511454012693041857206046113283949847762202")
+    let by: std.bigint.BigInt = ed_dec("46316835694926478169428394003475163141307993866256225615783033603165251855960")
+    let t: std.bigint.BigInt = ed_fmul(bx, by, p)
+    EdPoint { x: bx, y: by, z: std.bigint.BigInt.one(), t: t }
+}
+
+// Extended-coordinate addition for a = -1 ("add-2008-hwcd-3"):
+//   A = (Y1-X1)(Y2-X2)   B = (Y1+X1)(Y2+X2)   C = T1*2d*T2   D = 2*Z1*Z2
+//   E = B-A   F = D-C   G = D+C   H = B+A
+//   X3 = E*F   Y3 = G*H   T3 = E*H   Z3 = F*G
+// The formula is complete for Ed25519 (d is not a square), so the identity and
+// equal inputs need no special cases.
+priv fn ed_point_add(a: EdPoint, b: EdPoint, d2: std.bigint.BigInt, p: std.bigint.BigInt) -> EdPoint {
+    let aa: std.bigint.BigInt = ed_fmul(ed_fsub(a.y, a.x, p), ed_fsub(b.y, b.x, p), p)
+    let bb: std.bigint.BigInt = ed_fmul(ed_fadd(a.y, a.x, p), ed_fadd(b.y, b.x, p), p)
+    let cc: std.bigint.BigInt = ed_fmul(ed_fmul(a.t, d2, p), b.t, p)
+    let zz: std.bigint.BigInt = ed_fmul(a.z, b.z, p)
+    let dd: std.bigint.BigInt = ed_fadd(zz, zz, p)
+    let e: std.bigint.BigInt = ed_fsub(bb, aa, p)
+    let f: std.bigint.BigInt = ed_fsub(dd, cc, p)
+    let g: std.bigint.BigInt = ed_fadd(dd, cc, p)
+    let h: std.bigint.BigInt = ed_fadd(bb, aa, p)
+    EdPoint { x: ed_fmul(e, f, p), y: ed_fmul(g, h, p), z: ed_fmul(f, g, p), t: ed_fmul(e, h, p) }
+}
+
+// Extended-coordinate doubling for a = -1 ("dbl-2008-hwcd"):
+//   A = X1^2   B = Y1^2   C = 2*Z1^2   D = -A
+//   E = (X1+Y1)^2 - A - B   G = D+B   F = G-C   H = D-B
+//   X3 = E*F   Y3 = G*H   T3 = E*H   Z3 = F*G
+priv fn ed_point_double(a: EdPoint, p: std.bigint.BigInt) -> EdPoint {
+    let aa: std.bigint.BigInt = ed_fsq(a.x, p)
+    let bb: std.bigint.BigInt = ed_fsq(a.y, p)
+    let zz: std.bigint.BigInt = ed_fsq(a.z, p)
+    let cc: std.bigint.BigInt = ed_fadd(zz, zz, p)
+    let dd: std.bigint.BigInt = ed_fsub(std.bigint.BigInt.zero(), aa, p)
+    let ee: std.bigint.BigInt = ed_fsub(ed_fsub(ed_fsq(ed_fadd(a.x, a.y, p), p), aa, p), bb, p)
+    let g: std.bigint.BigInt = ed_fadd(dd, bb, p)
+    let f: std.bigint.BigInt = ed_fsub(g, cc, p)
+    let h: std.bigint.BigInt = ed_fsub(dd, bb, p)
+    EdPoint { x: ed_fmul(ee, f, p), y: ed_fmul(g, h, p), z: ed_fmul(f, g, p), t: ed_fmul(ee, h, p) }
+}
+
+// RFC 8032 section 5.1.2: y little-endian, with the low bit of x in the top bit
+// of the last byte.
+priv fn ed_compress(a: EdPoint, p: std.bigint.BigInt) -> [u8; 32] {
+    let zi: std.bigint.BigInt = ed_inv(a.z, p)
+    let x: std.bigint.BigInt = ed_fmul(a.x, zi, p)
+    let y: std.bigint.BigInt = ed_fmul(a.y, zi, p)
+    let out: [u8; 32] = ed_big_to_le32(y)
+    let low: u64 = std.bigint.BigInt.to_u64_wrapping(x) & 1u64
+    if low == 1u64 {
+        out[31] = out[31] | 0x80u8
+    }
+    out
+}
+
+// LSB-first double-and-add over all 256 bits of the little-endian scalar
+// (scalar[0..32]): acc = sum_i bit_i(scalar) * (2^i * B). The accumulator
+// starts at the identity (0, 1, 1, 0) and the running base is doubled every
+// round, so no point negation or precomputation is needed.
+priv fn ed_scalarmult_base(scalar: [u8]) -> EdPoint {
+    let p: std.bigint.BigInt = ed_p()
+    let d2: std.bigint.BigInt = ed_fadd(ed_d(), ed_d(), p)
+    let acc: EdPoint = EdPoint {
+        x: std.bigint.BigInt.zero(),
+        y: std.bigint.BigInt.one(),
+        z: std.bigint.BigInt.one(),
+        t: std.bigint.BigInt.zero(),
+    }
+    let base: EdPoint = ed_base_point()
+    let i: u64 = 0u64
+    while i < 256u64 {
+        let byte: u8 = scalar[i >> 3u64]
+        let shift: u8 = (i & 7u64).to_u8()
+        let bit: u8 = (byte >> shift) & 1u8
+        if bit == 1u8 {
+            acc = ed_point_add(acc, base, d2, p)
+        }
+        base = ed_point_double(base, p)
+        i += 1u64
+    }
+    acc
+}
+
+// ---------------------------------------------------------------------------
+// Public API (upstream lib/ed25519)
+// ---------------------------------------------------------------------------
+
+// Upstream ed25519_derive_pub: public_key = compressed(prv[0..32] * B), where
+// prv[0..32] is the already-clamped little-endian scalar.
+pub fn ed25519_derive_public(prv: [u8; 64]) -> [u8; 32] {
+    let p: std.bigint.BigInt = ed_p()
+    let a: EdPoint = ed_scalarmult_base(prv[0u64..32u64])
+    ed_compress(a, p)
+}
+
+// Upstream ed25519_sign:
+//   r = SHA-512(prv[32..64] || message) mod L
+//   R = compressed(r * B)
+//   h = SHA-512(R || pub_key || message) mod L
+//   S = (r + h * a) mod L, a = prv[0..32] as an integer
+//   signature = R || S, both 32 bytes little-endian.
+pub fn ed25519_sign_expanded(prv: [u8; 64], pub_key: [u8; 32], message: [u8]) -> [u8; 64] {
+    let p: std.bigint.BigInt = ed_p()
+    let l: std.bigint.BigInt = ed_l()
+
+    // r = SHA-512(prv[32..64] || message) mod L
+    let pre: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < 32u64 {
+        pre.push(prv[32u64 + i])
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < message.len() {
+        pre.push(message[j])
+        j += 1u64
+    }
+    let r512: [u8; 64] = std.crypto.sha512(pre.view_of())
+    let r: std.bigint.BigInt = ed_rem(ed_le_to_big(r512[0u64..64u64]), l)
+
+    // R = compressed(r * B)
+    let r32: [u8; 32] = ed_big_to_le32(r)
+    let rp: EdPoint = ed_scalarmult_base(r32[0u64..32u64])
+    let rr: [u8; 32] = ed_compress(rp, p)
+
+    // h = SHA-512(R || pub_key || message) mod L
+    let pre2: Vec<u8> = []
+    let k: u64 = 0u64
+    while k < 32u64 {
+        pre2.push(rr[k])
+        k += 1u64
+    }
+    let m: u64 = 0u64
+    while m < 32u64 {
+        pre2.push(pub_key[m])
+        m += 1u64
+    }
+    let n: u64 = 0u64
+    while n < message.len() {
+        pre2.push(message[n])
+        n += 1u64
+    }
+    let h512: [u8; 64] = std.crypto.sha512(pre2.view_of())
+    let h: std.bigint.BigInt = ed_rem(ed_le_to_big(h512[0u64..64u64]), l)
+
+    // S = (r + h * a) mod L
+    let a: std.bigint.BigInt = ed_le_to_big(prv[0u64..32u64])
+    let ha: std.bigint.BigInt = ed_rem(std.bigint.BigInt.mul(h, a), l)
+    let s: std.bigint.BigInt = ed_rem(std.bigint.BigInt.add(r, ha), l)
+    let s32: [u8; 32] = ed_big_to_le32(s)
+
+    let sig: [u8; 64] = [0u8; 64]
+    let q: u64 = 0u64
+    while q < 32u64 {
+        sig[q] = rr[q]
+        sig[32u64 + q] = s32[q]
+        q += 1u64
+    }
+    sig
+}
+
+// Upstream ed25519_key_exchange: X25519 with scalar prv[0..32] and the peer's
+// Ed25519 public key mapped to Montgomery form. fe_frombytes ignores the sign
+// bit (top bit of byte 31) and reduces mod p; then, due to CodesInChaos,
+//   u = (y + 1) * inverse(1 - y) mod p.
+// The scalar is clamped again exactly as key_exchange.c does (the stored key is
+// already clamped, so this is idempotent); std.crypto.x25519 supplies the
+// ladder and returns the 32-byte little-endian shared secret.
+pub fn ed25519_key_exchange(prv: [u8; 64], other_pub_key: [u8; 32]) -> [u8; 32] {
+    let p: std.bigint.BigInt = ed_p()
+
+    // fe_frombytes: ignore the sign bit, reduce the 255-bit y mod p.
+    let pk: [u8; 32] = other_pub_key
+    pk[31] = pk[31] & 0x7fu8
+    let y: std.bigint.BigInt = ed_rem(ed_le_to_big(pk[0u64..32u64]), p)
+
+    // u = (y + 1) * inverse(1 - y) mod p
+    let one: std.bigint.BigInt = std.bigint.BigInt.one()
+    let num: std.bigint.BigInt = ed_fadd(y, one, p)
+    let den: std.bigint.BigInt = ed_fsub(one, y, p)
+    let u: std.bigint.BigInt = ed_fmul(num, ed_inv(den, p), p)
+    let u32: [u8; 32] = ed_big_to_le32(u)
+
+    // Copy prv[0..32] and clamp: e[0] &= 248; e[31] &= 63; e[31] |= 64.
+    let e: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        e[i] = prv[i]
+        i += 1u64
+    }
+    e[0] = e[0] & 248u8
+    e[31] = (e[31] & 63u8) | 64u8
+    std.crypto.x25519(e, u32)
+}

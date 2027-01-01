@@ -1,0 +1,106 @@
+// Unit tests for slice 5 meshblood.core.ed25519_expanded: public-key
+// derivation, signing and X25519 key exchange over a 64-byte expanded Ed25519
+// private key.
+// Contract: docs/core-translation.md, "Slice 5 — src/core/ed25519_expanded.blood
+// and src/core/identity.blood".
+// Known answers: RFC 8032 section 7.1 TEST 1 (empty message) and TEST 2
+// (one-byte message 0x72). The key-exchange value was computed with python3's
+// cryptography package: prv = SHA-512(seed)[:32] clamped, peer Ed25519 public
+// key converted with u = (y + 1)/(1 - y) mod p, then X25519 with that scalar
+// and u (the same value in both directions for the two seeds below).
+// Authored against the contract; not compiled or run by the author.
+namespace meshblood.tests;
+
+// Hex string -> fixed-size byte array via meshblood.core.from_hex (accepts
+// lower- and upper-case hex; every string below is exactly 64 or 128 chars).
+priv fn ee_bytes32(hex: str) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    let _ = meshblood.core.from_hex(mut out, hex)
+    out
+}
+
+priv fn ee_bytes64(hex: str) -> [u8; 64] {
+    let out: [u8; 64] = [0u8; 64]
+    let _ = meshblood.core.from_hex(mut out, hex)
+    out
+}
+
+// Byte-wise equality for [u8] views.
+priv fn ee_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+// Expanded private key from a 32-byte seed, exactly upstream
+// lib/ed25519/keypair.c: prv = SHA-512(seed); prv[0] &= 248;
+// prv[31] &= 63; prv[31] |= 64.
+priv fn ee_expand(seed: [u8; 32]) -> [u8; 64] {
+    let prv: [u8; 64] = std.crypto.sha512(seed[0u64..32u64])
+    prv[0u64] = prv[0u64] & 248u8
+    prv[31u64] = (prv[31u64] & 63u8) | 64u8
+    prv
+}
+
+// RFC 8032 section 7.1 TEST 1: seed 9d61...7f60, empty message, public key
+// d75a...511a, signature e556...100b. The expanded key is SHA-512(seed)
+// clamped (RFC 8032 writes the same bytes as the test's "secret key" prefix).
+test "ed25519 expanded: RFC 8032 TEST 1 public key and empty-message signature" {
+    let seed: [u8; 32] = ee_bytes32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    let prv: [u8; 64] = ee_expand(seed)
+    assert meshblood.core.to_hex(prv[0u64..64u64]) == "307C83864F2833CB427A2EF1C00A013CFDFF2768D980C0A3A520F006904DE94F9B4F0AFE280B746A778684E75442502057B7473A03F08F96F5A38E9287E01F8F"
+
+    let pub_key: [u8; 32] = meshblood.core.ed25519_derive_public(prv)
+    assert ee_eq(pub_key[0u64..32u64], ee_bytes32("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"))
+
+    // The expanded-key derivation agrees with std's seed-based Ed25519.
+    let lib_pub: [u8; 32] = std.crypto.ed25519_public(seed)
+    assert ee_eq(pub_key[0u64..32u64], lib_pub[0u64..32u64])
+
+    let msg: Vec<u8> = []
+    let sig: [u8; 64] = meshblood.core.ed25519_sign_expanded(prv, pub_key, msg.view_of())
+    assert ee_eq(sig[0u64..64u64], ee_bytes64("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"))
+
+    // std's verifier accepts the signature over the empty message.
+    assert std.crypto.ed25519_verify_bytes(pub_key, msg.view_of(), sig[0u64..64u64]) == std.crypto.SignatureCheck.Valid
+}
+
+// RFC 8032 section 7.1 TEST 2: seed 4ccd...a6fb, one-byte message 0x72,
+// public key 3d40...660c, signature 92a0...0c00.
+test "ed25519 expanded: RFC 8032 TEST 2 one-byte message signature" {
+    let seed: [u8; 32] = ee_bytes32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+    let prv: [u8; 64] = ee_expand(seed)
+    let pub_key: [u8; 32] = meshblood.core.ed25519_derive_public(prv)
+    assert ee_eq(pub_key[0u64..32u64], ee_bytes32("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"))
+
+    let msg: Vec<u8> = []
+    msg.push(0x72u8)
+    let sig: [u8; 64] = meshblood.core.ed25519_sign_expanded(prv, pub_key, msg.view_of())
+    assert ee_eq(sig[0u64..64u64], ee_bytes64("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"))
+    assert std.crypto.ed25519_verify_bytes(pub_key, msg.view_of(), sig[0u64..64u64]) == std.crypto.SignatureCheck.Valid
+}
+
+// Key exchange between the two RFC 8032 seeds: the expected X25519 shared
+// secret is 5166...230e in both directions (see the header note). The result
+// is non-zero and is the same for key_exchange(prvA, pubB) and
+// key_exchange(prvB, pubA).
+test "ed25519 expanded: key exchange matches X25519 and is symmetric" {
+    let seed_a: [u8; 32] = ee_bytes32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    let seed_b: [u8; 32] = ee_bytes32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+    let prv_a: [u8; 64] = ee_expand(seed_a)
+    let prv_b: [u8; 64] = ee_expand(seed_b)
+    let pub_a: [u8; 32] = meshblood.core.ed25519_derive_public(prv_a)
+    let pub_b: [u8; 32] = meshblood.core.ed25519_derive_public(prv_b)
+
+    let ss_ab: [u8; 32] = meshblood.core.ed25519_key_exchange(prv_a, pub_b)
+    let ss_ba: [u8; 32] = meshblood.core.ed25519_key_exchange(prv_b, pub_a)
+    let expect: [u8; 32] = ee_bytes32("5166f24a6918368e2af831a4affadd97af0ac326bdf143596c045967cc00230e")
+    assert ee_eq(ss_ab[0u64..32u64], expect[0u64..32u64])
+    assert ee_eq(ss_ba[0u64..32u64], expect[0u64..32u64])
+    assert ee_eq(ss_ab[0u64..32u64], ss_ba[0u64..32u64])
+    assert !meshblood.core.is_zeroes(ss_ab[0u64..32u64])
+}

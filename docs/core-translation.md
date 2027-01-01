@@ -1883,7 +1883,7 @@ Blood has no inheritance, no `protected`, and no pointer to a parent object. The
 | `class RadioPrefs : public CommonRadioPrefs` (which is a `ConfigSerializer`) whose `def(...)` calls reach `_parent->freq` | `pub struct RadioPrefs` holds the radio fields (`freq`, `bw`, `sf`, ...) itself; `impl ConfigSerializerHooks for RadioPrefs` is its `structure()`; `impl CommonRadioPrefs for RadioPrefs` is the accessor interface. NodePrefs holds `radio: RadioPrefs` and `def_sub`s it under `"radio"` |
 | `class GPSPrefs : public CommonGpsPrefs` | `pub struct GpsPrefs` holding the gps/advert fields; `ConfigSerializerHooks` + `CommonGpsPrefs` impls |
 | `class RepeatPrefs : public ConfigSerializer`, `class CompanionPrefs : public ConfigSerializer`, `class WiFiPrefs : public ConfigSerializer`, `class UI_Prefs : public ConfigSerializer` | `pub struct RepeatPrefs`, `CompanionPrefs`, `WifiPrefs`, `UiPrefs`, each with a `ConfigSerializerHooks` impl |
-| `DynamicConfigSerializer custom` | `pub custom: DynamicConfigSerializer<NoFallback>` (slice 13's type), `def_sub`ed under `"custom"` |
+| `DynamicConfigSerializer custom` (built with `custom(&radio)`) | `pub custom: DynamicConfigSerializer<RadioPrefsFallback>` (slice 13's type with a radio fallback, review-1 fix B1), `def_sub`ed under `"custom"`; the radio object is `custom.fallback.values` |
 | `CommonRadioPrefs` / `CommonGpsPrefs` (abstract classes) | `pub trait CommonRadioPrefs` / `pub trait CommonGpsPrefs`; `RadioPrefs` / `GpsPrefs` implement them |
 | `private` nested classes | public structs (Blood has no `protected`/`private` nested types) |
 | `_dirty` in `ConfigSerializer` | `pub dirty: bool` on each prefs struct; `structure` + `is_dirty`/`clear_dirty`/`mark_dirty` in its hook impl |
@@ -2068,7 +2068,7 @@ end of the field list.
 | `gps` | `GpsPrefs` | `GpsPrefs.new()` | `gps` (`def_sub`) |
 | `repeat` | `RepeatPrefs` | `RepeatPrefs.new()` | `repeat` (`def_sub`) |
 | `companion` | `CompanionPrefs` | `CompanionPrefs.new()` | `comp` (`def_sub`) |
-| `custom` | `DynamicConfigSerializer<NoFallback>` | `DynamicConfigSerializer.new(NoFallback.new())` | `custom` (`def_sub`) |
+| `custom` | `DynamicConfigSerializer<RadioPrefsFallback>` | `DynamicConfigSerializer.new(RadioPrefsFallback.new())` | `custom` (`def_sub`); the fallback holds the `radio` object |
 | `wifi` | `WifiPrefs` | `WifiPrefs.new()` | `wifi` (`def_sub`) |
 | `ui` | `UiPrefs` | `UiPrefs.new()` | `ui` (`def_sub`) |
 | `client_repeat` | `u8` | 0 | — (upstream `_client_repeat`, DEPRECATED, not serialised) |
@@ -2173,7 +2173,7 @@ build flag overrides it here).
 - `set_repeat_en` assigns `repeat.disable_fwd` only (no dirty flag); `is_repeat_en` is
   `disable_fwd == 0`.
 - `NodePrefs.new()` / `RadioPrefs.new()` / ... build upstream's defaults; `custom` is an
-  empty `DynamicConfigSerializer<NoFallback>` (`config ""`, `dirty false`).
+  empty `DynamicConfigSerializer<RadioPrefsFallback>` (`config ""`, `dirty false`, fallback radio at defaults).
 
 ## Deviations (also for the parity ledger)
 
@@ -2204,15 +2204,19 @@ build flag overrides it here).
    function cannot return a reference to a field, so the fields `NodePrefs.radio`, `.gps`,
    `.custom` are public and callers use the trait methods or the field directly
    (`p.radio.set_freq(...)`, `p.gps.is_gps_enabled()`, `p.custom.set_by_key(...)`).
-5. **`custom`'s fallback is `NoFallback`.** Upstream builds `custom(&radio)`, so
-   `custom.setByKey("fem_rxgain" | "fem_txgain", ...)` routes to the radio prefs (and
-   `getByKey` reads them). A `DynamicConfigSerializer<RadioPrefs>` in Blood would hold a
-   second `RadioPrefs` value, disconnected from `NodePrefs.radio`; a write would land in
-   the copy and be lost. `custom` is therefore `DynamicConfigSerializer<NoFallback>`
-   (slice 13's null store): the `custom` object's own keys and its serialised text are
-   unchanged, and the two radio keys reach `NodePrefs.radio` through the radio accessors /
-   `set_by_key` slice instead. Routing those two keys inside `NodePrefs`'s custom store is
-   left to the caller until the `CommonRadioPrefs.cpp` slice.
+5. **`custom`'s fallback is the radio, held inside the fallback (review-1 fix B1).**
+   Upstream builds `custom(&radio)`, so `custom.setByKey("fem_rxgain" | "fem_txgain", ...)`
+   routes to the radio prefs and `getByKey` reads them; `custom.structure()` still only
+   serialises its own `|`-separated text. Blood has no interior pointers, so `NodePrefs`
+   does not hold a second `radio` field: the radio IS `custom.fallback.values`
+   (`RadioPrefsFallback { values: RadioPrefs }` implements both `ConfigSerializerHooks`,
+   delegating to `values`, and `KeyValueStore` via `common_radio_set_by_key` /
+   `common_radio_get_by_key`). `NodePrefs.structure` writes `radio` from
+   `h.custom.fallback` and `custom` from `h.custom`; `is_dirty`/`clear_dirty` use
+   `custom.fallback.values.dirty`. Callers reach the radio through
+   `NodePrefs.get_radio()` (copy) / `NodePrefs.set_radio()` or the
+   `custom.fallback.values.*` paths. Loading a legacy `custom:{fem_rxgain:...}` text updates
+   the radio and the key is not kept in the custom text on re-save (two tests).
 6. **Build flags are fixed, conditionals always present.** Blood has no preprocessor:
    `wifi` (`ENABLE_WIFI_INTERFACE`) and `ui` (`DISPLAY_CLASS`) are always fields and always
    serialised, and `fence` / `guard` (`GPS_GUARD`) are always written. Defaults are the
@@ -2279,7 +2283,7 @@ Read/write use `meshblood.core.MemoryStream` (slice 10): `np_reader` fills `inpu
 - `protected`/`private` visibility, enum `OP`, C-string semantics: as slice 13.
 - Pointers to the parent prefs (`_parent`) and the interface pointers `getRadioPrefs()` /
   `getGpsPrefs()` / `getCustom()`: replaced by composition and the public fields (deviation 4).
-- `custom(&radio)` `KeyValueStore` fallback: replaced by `NoFallback` (deviation 5).
+- `custom(&radio)` `KeyValueStore` fallback: implemented with `RadioPrefsFallback` (see deviation 5 and review-1 fix B1).
 - Preprocessor conditionals (`ENABLE_WIFI_INTERFACE`, `DISPLAY_CLASS`, `GPS_GUARD`,
   `BACKLIGHT_BTN`, `UI_SCREENOFF_BLANK`, `PIN_GPS_SWITCH`, `WIFI_SSID`, `UI_SHOW_CLOCK`,
   `AUTO_OFF_MILLIS`, `EINK_MAX_PARTIAL_REFRESH`): fixed to one build with the header's
@@ -3306,7 +3310,9 @@ pub fn txtdata_vectors() -> Vec<TxtDataVector>
   `on_channel_data_recv`, `on_ack_recv`, `on_unhandled_request`, `on_unhandled_response`, `on_trace_recv`,
   `on_raw_data_recv`). Blood traits have no default bodies: the eight upstream default-empty
   callbacks are implemented by each listener (upstream defaults return 0 / false for the two
-  request hooks).
+  request hooks). `on_channel_message_recv` and `on_discovered_contact` take `mut`
+  `channel_details` / `contact`, mirroring upstream's non-const `ChannelDetails&` /
+  `ContactInfo&` (review-1 fix B2; listener changes reach the caller's object).
 - `src/core/serial_interface.blood`: `BaseSerialInterface` trait (`enable`, `disable`, `is_enabled`,
   `is_connected`, `r#loop`, `is_write_busy`, `write_frame`, `check_recv_frame`) and
   `MAX_FRAME_SIZE = 176` (+4 transport-code bytes upstream note).

@@ -4,6 +4,17 @@ MeshBlood is experimental research firmware. It is not a production replacement 
 has no security audit, and it must not be used for essential, unattended or emergency
 communication. Blood's ownership and cryptography claims are not a security audit of MeshBlood.
 
+## Cryptography
+
+MeshBlood's cryptographic code is a translation of the pinned upstream MeshCore primitives plus
+project-authored Blood implementations for the AES-128 block cipher and MeshCore's expanded-key
+Ed25519 operations; the pinned Blood `std.crypto` it partly relies on is itself marked early
+pre-alpha and unaudited. Know what that does and does not establish before trusting any of it:
+[docs/crypto-assurance.md](docs/crypto-assurance.md) states the provenance, the evidence (KAT
+conformance only), the non-claims (no audit, no side-channel review) and the deployment gate
+that keeps firmware/radio paths gated until vetted platform primitives or an independent
+review exist.
+
 ## Reporting a problem
 
 - Do not publish exploit details, proof-of-concept code or private network data in a public issue.

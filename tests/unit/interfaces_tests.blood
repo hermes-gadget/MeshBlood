@@ -21,12 +21,15 @@ impl meshblood.core.MeshEventListener for DummyListener {
         l.last_txt_type = txt_type
         l.last_text_len = text.len()
     }
-    fn on_channel_message_recv(mut l: Self, mut pkt: meshblood.core.Packet, channel_details: meshblood.core.ChannelDetails, text: [u8]) {
+    fn on_channel_message_recv(mut l: Self, mut pkt: meshblood.core.Packet, mut channel_details: meshblood.core.ChannelDetails, text: [u8]) {
         l.channel_msgs += 1u64
+        channel_details.name[0u64] = 'X'
     }
     fn on_queue_size_changed(mut l: Self, msgcount: i64) { l.queue_events += 1u64 }
-    fn on_discovered_contact(mut l: Self, contact: meshblood.core.ContactInfo, is_new: bool, path_len: u8, path: [u8]) {
+    fn on_discovered_contact(mut l: Self, mut contact: meshblood.core.ContactInfo, is_new: bool, path_len: u8, path: [u8]) {
         l.discovered += 1u64
+        contact.set_name("new name")
+        contact.flags |= 0x80u8
     }
     fn on_control_data_recv(mut l: Self, pkt: meshblood.core.Packet) { }
     fn on_channel_data_recv(mut l: Self, mut pkt: meshblood.core.Packet, channel: meshblood.core.GroupChannel, data_type: u16, data: [u8]) { }
@@ -58,6 +61,23 @@ test "interfaces: MeshEventListener receives typed events through the trait" {
     assert l.acks == 1u64 && l.last_ack_crc == 0xDEADBEEFu32
     assert r == 1u8 && replybuf[0u64] == 0x7Au8 && l.replies == 1u64
     assert l.on_unhandled_response(from, 1u32, [0u8]) == false
+}
+
+// B2: the two non-const reference arguments of upstream MeshEventListener.h must be
+// writable by the listener and the listener's changes must be visible to the caller.
+test "interfaces: MeshEventListener mutable arguments reach the caller" {
+    let l: DummyListener = DummyListener { msgs: 0u64, channel_msgs: 0u64, queue_events: 0u64, discovered: 0u64, acks: 0u64, replies: 0u64, last_txt_type: 0u8, last_text_len: 0u64, last_ack_crc: 0u32 }
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    let ch: meshblood.core.ChannelDetails = meshblood.core.ChannelDetails.new()
+    let chname: [u8; 5] = [0x74u8, 0x65u8, 0x73u8, 0x74u8, 0u8]
+    ch.name[0u64] = 'A'
+    l.on_channel_message_recv(mut pkt, mut ch, "hello")
+    assert ch.name[0u64] == 'X' && l.channel_msgs == 1u64
+    let c: meshblood.core.ContactInfo = meshblood.core.ContactInfo.new()
+    l.on_discovered_contact(mut c, true, 0u8, chname)
+    assert c.name_is("new name")
+    assert (c.flags & 0x80u8) == 0x80u8
+    assert l.discovered == 1u64
 }
 
 struct DummySerial {

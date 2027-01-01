@@ -18,18 +18,25 @@ of the MeshCore project. The pinned upstream tree
 (`0ec908371c9e3e6c9244edff323990cfcf794a88`) is the behavioural reference and the source of the
 protocol, the feature set and the tests that define parity.
 
-**Status: M0, M1 and M2 signed off (host-only).** The Blood-ESP32 toolchain is host- and
-board-verified (see [docs/toolchain-feasibility.md](docs/toolchain-feasibility.md)). The core is
-translated to Blood and host-tested against the pinned upstream: `Packet`, `MeshCore.h`
-constants, `Utils` (hex/text, AES-128 ECB, SHA-256, encryptThenMAC/MACThenDecrypt, RNG::nextInt),
-`UTF8Helpers`, `RoutingPolicy`, `SimpleMeshTables` (incl. save/restore over `Stream`), `Stream`,
-`Dispatcher`, `Mesh`, `Identity`/`LocalIdentity` (expanded-key Ed25519), plus the production
-`StaticPoolPacketManager` and the `MeshNode` adapter that wires Mesh into the Dispatcher loop.
-200 Blood tests, 20 packet + 29 identity + 22 crypto golden vectors and five C++ oracle harnesses
-linking unmodified upstream sources. Astra M2 review 2 passed at `a585379` (host-only core
-semantics; not firmware or RF certification). See
-[docs/core-translation.md](docs/core-translation.md) for the contracts, [docs/PARITY.md](docs/PARITY.md)
-for the ledger and [UPSTREAM.md](UPSTREAM.md) for the exact revisions.
+**Status: M0, M1 and M2 signed off (host-only); M3 in review.** The Blood-ESP32 toolchain is
+host- and board-verified (see [docs/toolchain-feasibility.md](docs/toolchain-feasibility.md)).
+The core, identity, storage and interface layer is translated to Blood and host-tested against
+the pinned upstream: `Packet`, `MeshCore.h` constants, `Utils` (hex/text, AES-128 ECB, SHA-256,
+encryptThenMAC/MACThenDecrypt, RNG::nextInt), `UTF8Helpers`, `RoutingPolicy`, `SimpleMeshTables`,
+`Stream`, `Dispatcher`, `Mesh`, `Identity`/`LocalIdentity` (expanded-key Ed25519),
+`StaticPoolPacketManager`, the `MeshNode` adapter, `AdvertDataHelpers`, `TxtDataHelpers`,
+`IdentityStore`/`KeyValueStore`, `ConfigSerializer`/`DynamicConfigSerializer`,
+`CompanionNodePrefs`/`CommonRadioPrefs`/`CommonGpsPrefs`, `ClientACL`, `RegionMap`,
+`TransportKeyStore`, `StatsFormatHelper`, `ReplyEchoGuard`, `CommonCLI`, `BaseChatMesh` (with
+the `ChatMeshApp` callbacks), `MeshEventListener` and `BaseSerialInterface` interface traits.
+343 Blood tests (host), 20 packet + 29 identity + 22 crypto + 41 advert + 20 text-format golden
+vector lines and C++ oracle harnesses linking unmodified upstream sources. Astra M2 review 2
+passed at `a585379`; the M3 gate evidence summary is [docs/gates/M3.md](docs/gates/M3.md).
+Cryptography is conformance-tested only — read
+[docs/crypto-assurance.md](docs/crypto-assurance.md) for the assurance boundary and the
+deployment gate. See [docs/core-translation.md](docs/core-translation.md) for the contracts,
+[docs/PARITY.md](docs/PARITY.md) for the ledger and [UPSTREAM.md](UPSTREAM.md) for the exact
+revisions.
 
 ## What will be here
 
@@ -43,6 +50,8 @@ for the ledger and [UPSTREAM.md](UPSTREAM.md) for the exact revisions.
 ## Documents
 
 - [UPSTREAM.md](UPSTREAM.md) — pinned MeshCore and Blood revisions, licences, sync state.
+- [docs/crypto-assurance.md](docs/crypto-assurance.md) — cryptography provenance, evidence and deployment gate.
+- [docs/gates/](docs/gates/) — gate evidence summaries (M3).
 - [docs/architecture.md](docs/architecture.md) — upstream layers, data flow and the planned layout.
 - [docs/PARITY.md](docs/PARITY.md) — the parity ledger (`parity-manifest.json` is the machine copy).
 - [docs/platform-support.md](docs/platform-support.md) — target and feature support matrix.

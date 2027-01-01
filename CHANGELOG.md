@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.32 — 2027-01-01 (M3 slice 12c: BaseChatMesh receive path complete)
+
+- `ChatMeshApp` trait (28 methods) for the upstream `BaseChatMesh` protected virtuals; role is now
+  `BaseChatMesh<G, C, M, A, P: ChatMeshApp>` with `pub app: P`; overwrite policy, timeout
+  calculators, storage blobs, log/CLI hooks and `send_flood_scoped` scope callbacks live on the app.
+- Receive path translated: `on_advert_recv` (auto-add rules, transient/permanent slots, storage
+  blob, discovery callbacks), `on_peer_data_recv` (TXT_MSG plain/CLI_DATA/CLI_COMMAND/SIGNED_PLAIN,
+  REQ/RESPONSE, ACK hash + PATH return or `send_ack_to`, CLI reply datagrams, contact request/
+  response), `on_peer_path_recv`, `on_contact_path_recv`, `on_ack_recv`, `handle_return_path_retry`,
+  `on_group_data_recv`, `check_loop` (send-timeout callback).
+- `pending_sends: Vec<PendingSend>` (PathReturn, Datagram, Ack, MultiAck, StoredAdvert; Flood /
+  Direct / ZeroHopCodes) + `flush_pending(b, m, d)` — the role's own packets from inside hooks are
+  queued and sent at the end of the same loop pass.
+- `tests/unit/base_chat_mesh_tests.blood` 41 tests (14 new, two driving a real `MeshNode` receive
+  end to end); suite 266/266. `HELP-0009`/`HELP-0010` (BaseChatMesh.cpp/.h) host verified.
+
 ## 0.0.31 — 2027-01-01 (M3 slice 12b: BaseChatMesh services + outbound surface)
 
 - `BaseChatMesh<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>` owns `rng`,

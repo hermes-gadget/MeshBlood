@@ -1,15 +1,14 @@
 // MeshBlood translation of MeshCore ContactInfo, ChannelDetails and BaseChatMesh.
 // Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
-// Contract: docs/core-translation.md (slice 11) and docs/contract-drafts/slice12b.md.
+// Contract: docs/core-translation.md (slice 11) and docs/contract-drafts/slice12c.md.
 //
 // BaseChatMesh is the MeshHooks + HostServices role. The caller passes the sibling
 // Mesh<T> and Dispatcher explicitly and uses the same identity for role and mesh.
 // The driver supplies an airtime model matching its radio and syncs the RTC cache.
 //
-// Slice 12c: receive hook bodies, onContactPathRecv/handleReturnPathRetry, UI and
-// receive-side blob storage, pending-send intents/flush, and loop() including
-// text timeout and import loopback. For now import_contact returns the prepared
-// packet to its caller without invoking a receive hook. Slice 11 counters remain.
+// Receive hooks take only the role. They capture outbound intents; the driver
+// flushes them with the sibling Mesh and Dispatcher after the receive step.
+// The driver also calls check_loop and owns import_contact's loopback packet.
 // Not compiled or run by the author; the controller compiles and tests.
 namespace meshblood.core;
 
@@ -23,6 +22,8 @@ pub const MAX_CONNECTIONS: u64 = 16
 pub const MAX_TEXT_LEN: u64 = 160
 pub const MAX_GROUP_CHANNELS: u64 = 40
 pub const TXT_ACK_DELAY: u32 = 200
+pub const SERVER_RESPONSE_DELAY: u32 = 300
+pub const CLI_REPLY_DELAY_MILLIS: u32 = 600
 pub const MSG_SEND_FAILED: i32 = 0
 pub const MSG_SEND_SENT_FLOOD: i32 = 1
 pub const MSG_SEND_SENT_DIRECT: i32 = 2
@@ -183,8 +184,7 @@ priv fn bcm_empty_connection() -> ConnectionInfo {
     }
 }
 
-// BaseChatMesh's timeout hooks are abstract; the initial coefficients below are
-// from the companion role. A different driver can set its own coefficients.
+// Optional timeout helper for apps that use the slice 12b integer coefficients.
 @derive(Copy)
 pub struct ChatSendTimeouts {
     pub base_millis: u32,
@@ -199,6 +199,103 @@ pub trait AdvertBlobStore {
     fn get_blob_by_key(mut s: Self, pub_key: [u8; 32], mut dest: [u8]) -> u8;
 }
 
+// BaseChatMesh.h:104–134,185–186. No Blood trait defaults. Contact indices are
+// absolute, including anon slots. An unretained discovery is -1; its contact
+// snapshot still describes the advert. Changes to a stored discovery are committed.
+pub trait ChatMeshApp {
+    fn is_auto_add_enabled(a: Self) -> bool;
+    fn should_auto_add_contact_type(a: Self, typ: u8) -> bool;
+    fn on_contacts_full(mut a: Self);
+    fn should_overwrite_when_full(a: Self) -> bool;
+    fn get_auto_add_max_hops(a: Self) -> u8;
+    fn on_contact_overwrite(mut a: Self, pub_key: [u8; 32]);
+    fn on_discovered_contact(mut a: Self, contact_idx: i64, mut contact: ContactInfo, is_new: bool, path_len: u8, path: [u8]);
+    // The first four bytes are the LE ACK value; -1 means no match.
+    fn process_ack(mut a: Self, data: [u8]) -> i64;
+    fn on_contact_path_updated(mut a: Self, contact_idx: i64);
+    // None delegates to the base logic; Some(bool) replaces it and supplies the
+    // reciprocal-PATH decision. The slices represent the paths seen by Mesh.
+    fn on_contact_path_recv(mut a: Self, contact_idx: i64, in_path: [u8], in_path_len: u8,
+        out_path: [u8], out_path_len: u8, extra_type: u8, extra: [u8]) -> Option<bool>;
+    fn on_message_recv(mut a: Self, contact_idx: i64, mut pkt: Packet, sender_timestamp: u32, text: [u8]);
+    fn on_command_data_recv(mut a: Self, contact_idx: i64, mut pkt: Packet, sender_timestamp: u32, text: [u8]);
+    fn on_cli_command_recv(mut a: Self, contact_idx: i64, mut pkt: Packet, sender_timestamp: u32, text: [u8], mut reply: [u8]) -> u64;
+    fn on_signed_message_recv(mut a: Self, contact_idx: i64, mut pkt: Packet, sender_timestamp: u32, sender_prefix: [u8], text: [u8]);
+    fn calc_flood_timeout_millis_for(a: Self, pkt_airtime_millis: u32) -> u32;
+    fn calc_direct_timeout_millis_for(a: Self, pkt_airtime_millis: u32, path_len: u8) -> u32;
+    fn on_send_timeout(mut a: Self);
+    fn on_channel_message_recv(mut a: Self, channel: GroupChannel, mut pkt: Packet, timestamp: u32, text: [u8]);
+    fn on_channel_data_recv(mut a: Self, channel: GroupChannel, mut pkt: Packet, data_type: u16, data: [u8]);
+    fn on_contact_request(mut a: Self, contact_idx: i64, sender_timestamp: u32, data: [u8], mut reply: [u8]) -> u8;
+    fn on_contact_response(mut a: Self, contact_idx: i64, data: [u8]);
+    // True means the app handled/suppressed the retry; false requests the base retry.
+    fn handle_return_path_retry(mut a: Self, contact_idx: i64, path: [u8], path_len: u8) -> bool;
+    fn send_flood_scoped(mut a: Self, recipient_idx: i64, mut pkt: Packet, delay_millis: u32) -> ChatFloodScope;
+    fn send_flood_scoped_channel(mut a: Self, channel: GroupChannel, mut pkt: Packet, delay_millis: u32) -> ChatFloodScope;
+    fn get_blob_by_key(mut a: Self, pub_key: [u8; 32], mut dest: [u8]) -> u8;
+    fn put_blob_by_key(mut a: Self, pub_key: [u8; 32], src: [u8]) -> bool;
+    fn save_prefs(mut a: Self);
+    fn enter_cli_rescue(mut a: Self);
+}
+
+// Scope policy replaces the two upstream sendFloodScoped overloads. The
+// app selects framing; the role performs Mesh's actual send.
+@derive(Copy)
+pub struct ChatFloodScope {
+    pub codes: Option<[u16; 2]>,
+    pub hash_size: u8
+}
+
+pub fn ChatFloodScope.new() -> ChatFloodScope {
+    ChatFloodScope { codes: Option.None, hash_size: 1u8 }
+}
+
+pub fn ChatSendTimeouts.new() -> ChatSendTimeouts {
+    ChatSendTimeouts {
+        base_millis: 500u32, flood_factor: 16u32,
+        direct_per_hop_factor: 6u32, direct_per_hop_extra_millis: 250u32
+    }
+}
+
+pub fn ChatSendTimeouts.calc_flood_timeout_millis_for(s: ChatSendTimeouts, pkt_airtime_millis: u32) -> u32 {
+    s.base_millis.wrapping_add(pkt_airtime_millis.wrapping_mul(s.flood_factor))
+}
+
+pub fn ChatSendTimeouts.calc_direct_timeout_millis_for(s: ChatSendTimeouts, pkt_airtime_millis: u32, path_len: u8) -> u32 {
+    let hops: u32 = (path_len & 63u8).to_u32() + 1u32
+    let per_hop: u32 = pkt_airtime_millis.wrapping_mul(s.direct_per_hop_factor)
+        .wrapping_add(s.direct_per_hop_extra_millis)
+    s.base_millis.wrapping_add(per_hop.wrapping_mul(hops))
+}
+
+@derive(Copy, Eq)
+pub enum PendingPacketKind { PathReturn, Datagram, Ack, MultiAck, StoredAdvert }
+
+@derive(Copy, Eq)
+pub enum PendingRouteMode { Flood, Direct, ZeroHopCodes }
+
+pub struct PendingRoute {
+    pub mode: PendingRouteMode,
+    pub path: [u8; 64],
+    pub path_len: u8
+}
+
+// Each intent owns the bytes and routes captured by the hook. `typ` is a
+// datagram type or PATH extra type. `return_path` is the inbound path sent
+// INSIDE a PATH return; `route.path` is the outbound direct routing path.
+pub struct PendingSend {
+    pub kind: PendingPacketKind,
+    pub contact_idx: i64,
+    pub dest: Identity,
+    pub secret: [u8; 32],
+    pub typ: u8,
+    pub data: Vec<u8>,
+    pub return_path: [u8; 64],
+    pub return_path_len: u8,
+    pub route: PendingRoute,
+    pub delay_millis: u32
+}
+
 // ── ContactsIterator (BaseChatMesh.h class ContactsIterator) ─────────────────
 
 @derive(Copy)
@@ -208,24 +305,23 @@ pub struct ContactsIterator {
 
 // ── BaseChatMesh role state ──────────────────────────────────────────────────
 
-pub struct BaseChatMesh<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator> {
+pub struct BaseChatMesh<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp> {
     pub self_id: LocalIdentity,
     pub rng: G,
     pub clock: C,
     pub mgr: M,
     pub airtime: A,
+    pub app: P,
     pub rtc_now: u32,
     pub last_unique_ts: u32,
     pub channels: Vec<ChannelDetails>,
     pub num_channels: i64,
     pub connections: [ConnectionInfo; 16],
-    pub send_timeouts: ChatSendTimeouts,
     pub contacts: Vec<ContactInfo>,
     pub num_contacts: i64,
     pub matching_peer_indexes: [i64; 24],
     pub txt_send_timeout: u64,
-    pub overwrite_when_full: bool,
-    pub last_overwrite: Option<[u8; 32]>,
+    pub pending_sends: Vec<PendingSend>,
     pub peer_data_calls: u64,
     pub advert_calls: u64,
     pub ack_calls: u64,
@@ -235,15 +331,15 @@ pub struct BaseChatMesh<G: Rng, C: MillisecondClock, M: PacketManager, A: Airtim
 
 // BaseChatMesh ctor: resetContacts() seeds MAX_ANON_CONTACTS (8) zeroed slots and
 // num_contacts = 8; the Vec holds all MAX_ANON_CONTACTS + MAX_CONTACTS (40) slots.
-pub fn BaseChatMesh.new<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(
-    move self_id: LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A) -> BaseChatMesh<G, C, M, A> {
-    BaseChatMesh.new_with_channel_capacity(move self_id, move rng, move clock, move mgr, move airtime, MAX_GROUP_CHANNELS)
+pub fn BaseChatMesh.new<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    move self_id: LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A, move app: P) -> BaseChatMesh<G, C, M, A, P> {
+    BaseChatMesh.new_with_channel_capacity(move self_id, move rng, move clock, move mgr, move airtime, move app, MAX_GROUP_CHANNELS)
 }
 
 // A zero channel capacity models the upstream build without MAX_GROUP_CHANNELS.
-pub fn BaseChatMesh.new_with_channel_capacity<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(
-    move self_id: LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A,
-    channel_capacity: u64) -> BaseChatMesh<G, C, M, A> {
+pub fn BaseChatMesh.new_with_channel_capacity<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    move self_id: LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A, move app: P,
+    channel_capacity: u64) -> BaseChatMesh<G, C, M, A, P> {
     let channels: Vec<ChannelDetails> = []
     let ch: u64 = 0u64
     while ch < channel_capacity && ch < MAX_GROUP_CHANNELS {
@@ -272,21 +368,17 @@ pub fn BaseChatMesh.new_with_channel_capacity<G: Rng, C: MillisecondClock, M: Pa
         clock: clock,
         mgr: mgr,
         airtime: airtime,
+        app: app,
         rtc_now: 0u32,
         last_unique_ts: 0u32,
         channels: channels,
         num_channels: 0i64,
         connections: connections,
-        send_timeouts: ChatSendTimeouts {
-            base_millis: 500u32, flood_factor: 16u32,
-            direct_per_hop_factor: 6u32, direct_per_hop_extra_millis: 250u32
-        },
         contacts: contacts,
         num_contacts: MAX_ANON_CONTACTS.to_i64(),
         matching_peer_indexes: mpi,
         txt_send_timeout: 0u64,
-        overwrite_when_full: false,
-        last_overwrite: Option.None,
+        pending_sends: [],
         peer_data_calls: 0u64,
         advert_calls: 0u64,
         ack_calls: 0u64,
@@ -296,7 +388,7 @@ pub fn BaseChatMesh.new_with_channel_capacity<G: Rng, C: MillisecondClock, M: Pa
 }
 
 // void BaseChatMesh::resetContacts(): 40 fresh ContactInfo values, num_contacts = 8.
-pub fn BaseChatMesh.reset_contacts<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut m: BaseChatMesh<G, C, M, A>) {
+pub fn BaseChatMesh.reset_contacts<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut m: BaseChatMesh<G, C, M, A, P>) {
     m.contacts.truncate(0u64)
     let i: u64 = 0u64
     while i < MAX_ANON_CONTACTS + MAX_CONTACTS {
@@ -307,12 +399,12 @@ pub fn BaseChatMesh.reset_contacts<G: Rng, C: MillisecondClock, M: PacketManager
 }
 
 // int BaseChatMesh::getTotalContactSlots() const
-pub fn BaseChatMesh.get_total_contact_slots<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(m: BaseChatMesh<G, C, M, A>) -> i64 {
+pub fn BaseChatMesh.get_total_contact_slots<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(m: BaseChatMesh<G, C, M, A, P>) -> i64 {
     m.num_contacts
 }
 
 // int BaseChatMesh::getNumContacts() const { return num_contacts - MAX_ANON_CONTACTS; }
-pub fn BaseChatMesh.get_num_contacts<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(m: BaseChatMesh<G, C, M, A>) -> i64 {
+pub fn BaseChatMesh.get_num_contacts<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(m: BaseChatMesh<G, C, M, A, P>) -> i64 {
     m.num_contacts - MAX_ANON_CONTACTS.to_i64()
 }
 
@@ -320,11 +412,9 @@ pub fn BaseChatMesh.get_num_contacts<G: Rng, C: MillisecondClock, M: PacketManag
 // Returns the slot index, or -1 for upstream's NULL. Exact upstream tie rules:
 // transient slots scan 0..7 for type == ADV_TYPE_NONE with the smallest lastmod
 // (strict <, so the first slot wins a tie) and never call onContactOverwrite;
-// permanent slots take the next free slot when num_contacts < 40, else (when
-// overwrite_when_full) the oldest non-favourite permanent slot. The victim's pub
-// key is recorded in last_overwrite (cleared on every call first).
-pub fn BaseChatMesh.allocate_contact_slot<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut m: BaseChatMesh<G, C, M, A>, transient_only: bool) -> i64 {
-    m.last_overwrite = Option.None
+// permanent slots take the next free slot when num_contacts < 40, else (if
+// the app allows it) the oldest non-favourite slot. Notify before replacing it.
+pub fn BaseChatMesh.allocate_contact_slot<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut m: BaseChatMesh<G, C, M, A, P>, transient_only: bool) -> i64 {
     let oldest_idx: i64 = -1i64
     let oldest_lastmod: u32 = 0xFFFFFFFFu32
     if transient_only {
@@ -347,7 +437,7 @@ pub fn BaseChatMesh.allocate_contact_slot<G: Rng, C: MillisecondClock, M: Packet
             let idx: i64 = m.num_contacts
             m.num_contacts = m.num_contacts + 1i64
             return idx
-        } else if m.overwrite_when_full {
+        } else if m.app.should_overwrite_when_full() {
             // Find the oldest non-favourite contact by lastmod timestamp.
             let i: u64 = MAX_ANON_CONTACTS
             while i < m.num_contacts.to_u64() {
@@ -360,8 +450,8 @@ pub fn BaseChatMesh.allocate_contact_slot<G: Rng, C: MillisecondClock, M: Packet
                 i += 1u64
             }
             if oldest_idx >= 0i64 {
-                let victim: ContactInfo = m.contacts[oldest_idx.to_u64()]
-                m.last_overwrite = Option.Some(victim.id.pub_key)
+                let key: [u8; 32] = m.contacts[oldest_idx.to_u64()].id.pub_key
+                m.app.on_contact_overwrite(key)
                 return oldest_idx
             }
         }
@@ -373,33 +463,38 @@ pub fn BaseChatMesh.allocate_contact_slot<G: Rng, C: MillisecondClock, M: Packet
 //     const AdvertDataParser& parser, uint32_t timestamp)
 // The slot is zeroed first (memset(&ci, 0, sizeof(ci))), then the advert fields
 // are copied. rtc_now caches upstream getRTCClock()->getCurrentTime().
-pub fn BaseChatMesh.populate_contact_from_advert<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut m: BaseChatMesh<G, C, M, A>, idx: u64, id: Identity,
+pub fn BaseChatMesh.populate_contact_from_advert<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut m: BaseChatMesh<G, C, M, A, P>, idx: u64, id: Identity,
     parser: AdvertDataParser, timestamp: u32) {
     let ci: ContactInfo = ContactInfo.new()
     ci.id = id
     ci.out_path_len = OUT_PATH_UNKNOWN
-    let nlen: u64 = AdvertDataParser.name_len(parser)
-    let take: u64 = if nlen > 31u64 { 31u64 } else { nlen }
+    bcm_apply_advert(mut ci, parser, timestamp, m.rtc_now)
+    m.contacts[idx] = ci
+}
+
+// StrHelper::strncpy writes one NUL and leaves the remaining name bytes alone.
+priv fn bcm_apply_advert(mut ci: ContactInfo, parser: AdvertDataParser, timestamp: u32, rtc_now: u32) {
+    let n: u64 = parser.name_len()
     let k: u64 = 0u64
-    while k < take {
-        ci.name[k] = AdvertDataParser.name_byte(parser, k)
+    while k < n && k < 31u64 && parser.name_byte(k) != 0u8 {
+        ci.name[k] = parser.name_byte(k)
         k += 1u64
     }
-    ci.typ = AdvertDataParser.get_type(parser)
-    if AdvertDataParser.has_lat_lon(parser) {
-        ci.gps_lat = AdvertDataParser.get_int_lat(parser)
-        ci.gps_lon = AdvertDataParser.get_int_lon(parser)
+    ci.name[k] = 0u8
+    ci.typ = parser.get_type()
+    if parser.has_lat_lon() {
+        ci.gps_lat = parser.get_int_lat()
+        ci.gps_lon = parser.get_int_lon()
     }
     ci.last_advert_timestamp = timestamp
-    ci.lastmod = m.rtc_now
-    m.contacts[idx] = ci
+    ci.lastmod = rtc_now
 }
 
 // int BaseChatMesh::searchPeersByHash(const uint8_t* hash)
 // Skips empty/unconfigured anon slots (an all-zero pub_key would otherwise match
 // src_hash 0x00 as a null-key peer sink), stores matching contact indexes in
 // matching_peer_indexes and caps the result at MAX_SEARCH_RESULTS.
-pub fn BaseChatMesh.search_peers_by_hash<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut m: BaseChatMesh<G, C, M, A>, hash: [u8]) -> i64 {
+pub fn BaseChatMesh.search_peers_by_hash<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut m: BaseChatMesh<G, C, M, A, P>, hash: [u8]) -> i64 {
     let n: i64 = 0i64
     let i: u64 = 0u64
     while i < m.num_contacts.to_u64() && n.to_u64() < MAX_SEARCH_RESULTS {
@@ -416,7 +511,7 @@ pub fn BaseChatMesh.search_peers_by_hash<G: Rng, C: MillisecondClock, M: PacketM
 // void BaseChatMesh::getPeerSharedSecret(uint8_t* dest_secret, int peer_idx)
 // `peer_idx` indexes matching_peer_indexes. Out-of-range indexes leave dest_secret
 // untouched. The contact's cached shared_secret_valid flag/secret are persisted.
-pub fn BaseChatMesh.get_peer_shared_secret<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut m: BaseChatMesh<G, C, M, A>, mut dest_secret: [u8], peer_idx: i64) {
+pub fn BaseChatMesh.get_peer_shared_secret<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut m: BaseChatMesh<G, C, M, A, P>, mut dest_secret: [u8], peer_idx: i64) {
     if peer_idx < 0i64 || peer_idx >= MAX_SEARCH_RESULTS.to_i64() {
         return
     }
@@ -437,7 +532,7 @@ pub fn BaseChatMesh.get_peer_shared_secret<G: Rng, C: MillisecondClock, M: Packe
 }
 
 // void BaseChatMesh::resetPathTo(ContactInfo& recipient)
-pub fn BaseChatMesh.reset_path_to<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut m: BaseChatMesh<G, C, M, A>, idx: u64) {
+pub fn BaseChatMesh.reset_path_to<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut m: BaseChatMesh<G, C, M, A, P>, idx: u64) {
     let c: ContactInfo = m.contacts[idx]
     c.out_path_len = OUT_PATH_UNKNOWN
     m.contacts[idx] = c
@@ -447,7 +542,7 @@ pub fn BaseChatMesh.reset_path_to<G: Rng, C: MillisecondClock, M: PacketManager,
 // by descending last_advert_timestamp. Upstream's qsort is unstable for ties; ties
 // break by ascending index here (the insertion below only shifts strictly older
 // entries, so equal timestamps keep their ascending-index order).
-pub fn BaseChatMesh.recent_contact_indexes<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(m: BaseChatMesh<G, C, M, A>) -> Vec<u64> {
+pub fn BaseChatMesh.recent_contact_indexes<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(m: BaseChatMesh<G, C, M, A, P>) -> Vec<u64> {
     let out: Vec<u64> = []
     let n: u64 = m.num_contacts.to_u64()
     let i: u64 = 0u64
@@ -479,7 +574,7 @@ pub fn BaseChatMesh.recent_contact_indexes<G: Rng, C: MillisecondClock, M: Packe
 // ContactInfo* BaseChatMesh::searchContactsByPrefix(const char* name_prefix)
 // Skips empty slots and contacts with an empty name; compares `name_prefix.len()`
 // bytes of the NUL-padded name field against the prefix (upstream memcmp).
-pub fn BaseChatMesh.search_contacts_by_prefix<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(m: BaseChatMesh<G, C, M, A>, name_prefix: str) -> i64 {
+pub fn BaseChatMesh.search_contacts_by_prefix<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(m: BaseChatMesh<G, C, M, A, P>, name_prefix: str) -> i64 {
     let plen: u64 = name_prefix.len()
     let i: u64 = 0u64
     while i < m.num_contacts.to_u64() {
@@ -508,7 +603,7 @@ pub fn BaseChatMesh.search_contacts_by_prefix<G: Rng, C: MillisecondClock, M: Pa
 
 // ContactInfo* BaseChatMesh::lookupContactByPubKey(const uint8_t* pub_key, int prefix_len)
 // Skips empty slots; compares the first prefix_len bytes of the public key.
-pub fn BaseChatMesh.lookup_contact_by_pub_key<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(m: BaseChatMesh<G, C, M, A>, pub_key: [u8], prefix_len: i64) -> i64 {
+pub fn BaseChatMesh.lookup_contact_by_pub_key<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(m: BaseChatMesh<G, C, M, A, P>, pub_key: [u8], prefix_len: i64) -> i64 {
     if prefix_len < 0i64 {
         return -1i64
     }
@@ -539,7 +634,7 @@ pub fn BaseChatMesh.lookup_contact_by_pub_key<G: Rng, C: MillisecondClock, M: Pa
 // bool BaseChatMesh::addContact(const ContactInfo& contact)
 // A transient contact (type ADV_TYPE_NONE) is allocated from the anon slots; the
 // copy always clears shared_secret_valid so the secret is recomputed.
-pub fn BaseChatMesh.add_contact<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut m: BaseChatMesh<G, C, M, A>, contact: ContactInfo) -> bool {
+pub fn BaseChatMesh.add_contact<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut m: BaseChatMesh<G, C, M, A, P>, contact: ContactInfo) -> bool {
     let idx: i64 = allocate_contact_slot(mut m, contact.typ == ADV_TYPE_NONE)
     if idx < 0i64 {
         return false
@@ -554,7 +649,7 @@ pub fn BaseChatMesh.add_contact<G: Rng, C: MillisecondClock, M: PacketManager, A
 // Finds the first non-empty slot whose identity matches, then shifts the following
 // entries down and decrements num_contacts (the vacated tail slot is left as-is,
 // as upstream). Note: also matches the transient anon slots, as upstream does.
-pub fn BaseChatMesh.remove_contact<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut m: BaseChatMesh<G, C, M, A>, contact: ContactInfo) -> bool {
+pub fn BaseChatMesh.remove_contact<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut m: BaseChatMesh<G, C, M, A, P>, contact: ContactInfo) -> bool {
     let idx: i64 = 0i64
     let found: bool = false
     while idx < m.num_contacts && !found {
@@ -579,7 +674,7 @@ pub fn BaseChatMesh.remove_contact<G: Rng, C: MillisecondClock, M: PacketManager
 }
 
 // bool BaseChatMesh::getContactByIdx(uint32_t idx, ContactInfo& contact)
-pub fn BaseChatMesh.get_contact_by_idx<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(m: BaseChatMesh<G, C, M, A>, idx: u32, mut contact: ContactInfo) -> bool {
+pub fn BaseChatMesh.get_contact_by_idx<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(m: BaseChatMesh<G, C, M, A, P>, idx: u32, mut contact: ContactInfo) -> bool {
     if idx.to_u64() >= m.num_contacts.to_u64() {
         return false
     }
@@ -592,7 +687,7 @@ pub fn BaseChatMesh.get_contact_by_idx<G: Rng, C: MillisecondClock, M: PacketMan
 // Returns 0 when no contact has a non-zero lastmod (upstream then leaves the RTC
 // alone), else latest + 1 for the role to set. Upstream's `latest + 1` wraps on
 // uint32_t, kept with wrapping_add.
-pub fn BaseChatMesh.bootstrap_rtc_time<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(m: BaseChatMesh<G, C, M, A>) -> u32 {
+pub fn BaseChatMesh.bootstrap_rtc_time<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(m: BaseChatMesh<G, C, M, A, P>) -> u32 {
     let latest: u32 = 0u32
     let i: u64 = 0u64
     while i < m.num_contacts.to_u64() {
@@ -609,13 +704,13 @@ pub fn BaseChatMesh.bootstrap_rtc_time<G: Rng, C: MillisecondClock, M: PacketMan
 }
 
 // ContactsIterator BaseChatMesh::startContactsIterator(): starts after the anon slots.
-pub fn BaseChatMesh.start_contacts_iterator<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(m: BaseChatMesh<G, C, M, A>) -> ContactsIterator {
+pub fn BaseChatMesh.start_contacts_iterator<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(m: BaseChatMesh<G, C, M, A, P>) -> ContactsIterator {
     ContactsIterator { next_idx: MAX_ANON_CONTACTS.to_i64() }
 }
 
 // bool ContactsIterator::hasNext(const BaseChatMesh* mesh, ContactInfo& dest):
 // advance while next_idx < getTotalContactSlots().
-pub fn has_next<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut it: ContactsIterator, m: BaseChatMesh<G, C, M, A>, mut dest: ContactInfo) -> bool {
+pub fn has_next<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut it: ContactsIterator, m: BaseChatMesh<G, C, M, A, P>, mut dest: ContactInfo) -> bool {
     if it.next_idx >= m.num_contacts {
         return false
     }
@@ -627,7 +722,7 @@ pub fn has_next<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimat
 
 // ── MeshHooks implementation ─────────────────────────────────────────────────
 
-impl<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator> MeshHooks for BaseChatMesh<G, C, M, A> {
+impl<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp> MeshHooks for BaseChatMesh<G, C, M, A, P> {
     // Upstream Mesh::allowPacketForward default: false.
     fn allow_packet_forward(h: Self, pkt: Packet) -> bool {
         false
@@ -662,27 +757,26 @@ impl<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator> MeshHoo
         meshblood.core.BaseChatMesh.get_peer_shared_secret(mut h, mut dest_secret, peer_idx)
     }
 
-    // Placeholder until slice 12c: count the call only.
     fn on_peer_data_recv(mut h: Self, mut pkt: Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8]) {
         h.peer_data_calls += 1u64
+        meshblood.core.BaseChatMesh.on_peer_data_recv(mut h, mut pkt, typ, sender_idx, secret, data)
     }
 
     // Upstream Mesh::onTraceRecv default: empty.
     fn on_trace_recv(mut h: Self, mut pkt: Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8) {
     }
 
-    // Placeholder until slice 12c: count the call and return false.
     fn on_peer_path_recv(mut h: Self, mut pkt: Packet, sender_idx: i64, secret: [u8], path: [u8], path_len: u8, extra_type: u8, extra: [u8]) -> bool {
         h.peer_path_calls += 1u64
-        false
+        meshblood.core.BaseChatMesh.on_peer_path_recv(mut h, mut pkt, sender_idx, secret, path, path_len, extra_type, extra)
     }
 
-    // Placeholder until slice 12c: count the call only.
     fn on_advert_recv(mut h: Self, mut pkt: Packet, id: Identity, timestamp: u32, app_data: [u8]) {
         h.advert_calls += 1u64
+        meshblood.core.BaseChatMesh.on_advert_recv(mut h, mut pkt, id, timestamp, app_data)
     }
 
-    // Upstream Mesh::onAnonDataRecv default: empty.
+    // BaseChatMesh inherits Mesh::onAnonDataRecv: no base ANON_REQ handler.
     fn on_anon_data_recv(mut h: Self, mut pkt: Packet, secret: [u8], sender: Identity, data: [u8]) {
     }
 
@@ -714,20 +808,20 @@ impl<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator> MeshHoo
         n.to_i64()
     }
 
-    // Placeholder until slice 12c: count the call only.
     fn on_group_data_recv(mut h: Self, mut pkt: Packet, typ: u8, channel: GroupChannel, data: [u8]) {
         h.group_data_calls += 1u64
+        meshblood.core.BaseChatMesh.on_group_data_recv(mut h, mut pkt, typ, channel, data)
     }
 
-    // Placeholder until slice 12c: count the call only.
     fn on_ack_recv(mut h: Self, mut pkt: Packet, ack_crc: u32) {
         h.ack_calls += 1u64
+        meshblood.core.BaseChatMesh.on_ack_recv(mut h, mut pkt, ack_crc)
     }
 }
 
 // ── Platform services ────────────────────────────────────────────────────────
 
-impl<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator> HostServices for BaseChatMesh<G, C, M, A> {
+impl<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp> HostServices for BaseChatMesh<G, C, M, A, P> {
     fn now_ms(mut s: Self) -> u64 {
         s.clock.get_millis()
     }
@@ -771,12 +865,12 @@ impl<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator> HostSer
 
 // ── RTC and outbound routing ─────────────────────────────────────────────────
 
-pub fn BaseChatMesh.sync_rtc<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, K: RtcClock>(mut b: BaseChatMesh<G, C, M, A>, mut rtc: K) {
+pub fn BaseChatMesh.sync_rtc<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, K: RtcClock>(mut b: BaseChatMesh<G, C, M, A, P>, mut rtc: K) {
     b.rtc_now = rtc.get_current_time()
 }
 
 // MeshCore.h:119–125. A repeated or backwards sample advances the unique clock.
-pub fn BaseChatMesh.get_current_time_unique<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut b: BaseChatMesh<G, C, M, A>) -> u32 {
+pub fn BaseChatMesh.get_current_time_unique<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut b: BaseChatMesh<G, C, M, A, P>) -> u32 {
     b.last_unique_ts = if b.rtc_now <= b.last_unique_ts {
         b.last_unique_ts.wrapping_add(1u32)
     } else {
@@ -785,34 +879,44 @@ pub fn BaseChatMesh.get_current_time_unique<G: Rng, C: MillisecondClock, M: Pack
     b.last_unique_ts
 }
 
-pub fn BaseChatMesh.calc_flood_timeout_millis_for<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(
-    b: BaseChatMesh<G, C, M, A>, pkt_airtime_millis: u32) -> u32 {
-    b.send_timeouts.base_millis.wrapping_add(pkt_airtime_millis.wrapping_mul(b.send_timeouts.flood_factor))
+pub fn BaseChatMesh.calc_flood_timeout_millis_for<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    b: BaseChatMesh<G, C, M, A, P>, pkt_airtime_millis: u32) -> u32 {
+    b.app.calc_flood_timeout_millis_for(pkt_airtime_millis)
 }
 
-pub fn BaseChatMesh.calc_direct_timeout_millis_for<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(
-    b: BaseChatMesh<G, C, M, A>, pkt_airtime_millis: u32, path_len: u8) -> u32 {
-    let hops: u32 = (path_len & 63u8).to_u32() + 1u32
-    let per_hop: u32 = pkt_airtime_millis.wrapping_mul(b.send_timeouts.direct_per_hop_factor)
-        .wrapping_add(b.send_timeouts.direct_per_hop_extra_millis)
-    b.send_timeouts.base_millis.wrapping_add(per_hop.wrapping_mul(hops))
+pub fn BaseChatMesh.calc_direct_timeout_millis_for<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    b: BaseChatMesh<G, C, M, A, P>, pkt_airtime_millis: u32, path_len: u8) -> u32 {
+    b.app.calc_direct_timeout_millis_for(pkt_airtime_millis, path_len)
 }
 
-// BaseChatMesh.cpp:15–20. These are the upstream default scope hooks, not
-// the companion overrides (which select region and path-hash mode).
-pub fn BaseChatMesh.send_flood_scoped<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64,
+priv fn bcm_send_scoped<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher,
+    scope: ChatFloodScope, move pkt: Packet, delay_millis: u32) {
+    if scope.hash_size == 0u8 || scope.hash_size > 3u8 {
+        Dispatcher.release_packet(mut d, mut b, move pkt)
+        return
+    }
+    match scope.codes {
+        .Some(codes) => { Mesh.send_flood_codes(mut m, mut b, mut d, move pkt, codes, delay_millis, scope.hash_size) },
+        .None => { Mesh.send_flood(mut m, mut b, mut d, move pkt, delay_millis, scope.hash_size) }
+    }
+}
+
+pub fn BaseChatMesh.send_flood_scoped<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64,
     move pkt: Packet, delay_millis: u32) {
-    Mesh.send_flood(mut m, mut b, mut d, move pkt, delay_millis, 1u8)
+    let scope: ChatFloodScope = b.app.send_flood_scoped(recipient_idx, mut pkt, delay_millis)
+    bcm_send_scoped(mut b, mut m, mut d, scope, move pkt, delay_millis)
 }
 
-pub fn BaseChatMesh.send_flood_scoped_channel<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher, channel: GroupChannel,
+pub fn BaseChatMesh.send_flood_scoped_channel<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, channel: GroupChannel,
     move pkt: Packet, delay_millis: u32) {
-    Mesh.send_flood(mut m, mut b, mut d, move pkt, delay_millis, 1u8)
+    let scope: ChatFloodScope = b.app.send_flood_scoped_channel(channel, mut pkt, delay_millis)
+    bcm_send_scoped(mut b, mut m, mut d, scope, move pkt, delay_millis)
 }
 
-priv fn bcm_valid_contact<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(b: BaseChatMesh<G, C, M, A>, idx: i64) -> bool {
+priv fn bcm_valid_contact<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(b: BaseChatMesh<G, C, M, A, P>, idx: i64) -> bool {
     idx >= 0i64 && idx < b.num_contacts && !b.contacts[idx.to_u64()].is_empty_slot()
 }
 
@@ -834,8 +938,8 @@ priv fn bcm_copy_text(mut buf: [u8], off: u64, text: str, len: u64) {
 
 // Shared by the text and request entry points. The remit of this helper is
 // just queueing and route-based estimation; it does not set txt_send_timeout.
-priv fn bcm_queue_contact<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64,
+priv fn bcm_queue_contact<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64,
     move pkt: Packet) -> (i32, u32) {
     let idx: u64 = recipient_idx.to_u64()
     // Upstream reads the length before routing changes the header or path.
@@ -850,38 +954,38 @@ priv fn bcm_queue_contact<G: Rng, C: MillisecondClock, M: PacketManager, A: Airt
     (MSG_SEND_SENT_DIRECT, b.calc_direct_timeout_millis_for(air, path_len))
 }
 
-priv fn bcm_contact_secret<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut b: BaseChatMesh<G, C, M, A>, idx: u64) -> [u8; 32] {
+priv fn bcm_contact_secret<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut b: BaseChatMesh<G, C, M, A, P>, idx: u64) -> [u8; 32] {
     let c: ContactInfo = b.contacts[idx]
     let secret: [u8; 32] = c.get_shared_secret(b.self_id)
     b.contacts[idx] = c
     secret
 }
 
-priv fn bcm_create_contact_datagram<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, m: Mesh<T>, mut d: Dispatcher, idx: u64,
+priv fn bcm_create_contact_datagram<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, m: Mesh<T>, mut d: Dispatcher, idx: u64,
     typ: u8, data: [u8]) -> Option<Packet> {
     let dest: Identity = b.contacts[idx].id
     let secret: [u8; 32] = bcm_contact_secret(mut b, idx)
     Mesh.create_datagram(m, mut b, mut d, typ, dest, secret, data)
 }
 
-priv fn bcm_create_anon_req<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, m: Mesh<T>, mut d: Dispatcher, idx: u64, data: [u8]) -> Option<Packet> {
+priv fn bcm_create_anon_req<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, m: Mesh<T>, mut d: Dispatcher, idx: u64, data: [u8]) -> Option<Packet> {
     let sender: LocalIdentity = LocalIdentity { pub_key: b.self_id.pub_key, prv_key: b.self_id.prv_key }
     let dest: Identity = b.contacts[idx].id
     let secret: [u8; 32] = bcm_contact_secret(mut b, idx)
     Mesh.create_anon_datagram(m, mut b, mut d, PAYLOAD_TYPE_ANON_REQ, sender, dest, secret, data)
 }
 
-priv fn bcm_expected_ack<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(b: BaseChatMesh<G, C, M, A>, data: [u8]) -> u32 {
+priv fn bcm_expected_ack<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(b: BaseChatMesh<G, C, M, A, P>, data: [u8]) -> u32 {
     let hash: [u8; 4] = [0u8; 4]
     sha256_two(mut hash, data, b.self_id.pub_key)
     mesh_read_u32_le(hash, 0u64)
 }
 
 // BaseChatMesh.cpp:22–42. Mesh builds and signs the advert with current RTC time.
-priv fn bcm_encode_self_advert<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables, K: RtcClock>(
-    mut b: BaseChatMesh<G, C, M, A>, m: Mesh<T>, mut d: Dispatcher, mut rtc: K, builder: AdvertDataBuilder) -> Option<Packet> {
+priv fn bcm_encode_self_advert<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables, K: RtcClock>(
+    mut b: BaseChatMesh<G, C, M, A, P>, m: Mesh<T>, mut d: Dispatcher, mut rtc: K, builder: AdvertDataBuilder) -> Option<Packet> {
     let app: [u8; 32] = [0u8; 32]
     let n: u8 = builder.encode_to(mut app)
     if n.to_u64() > app.len() { return Option.None }
@@ -889,16 +993,16 @@ priv fn bcm_encode_self_advert<G: Rng, C: MillisecondClock, M: PacketManager, A:
     Mesh.create_advert(m, mut b, mut d, mut rtc, id, app[0u64..n.to_u64()])
 }
 
-pub fn BaseChatMesh.create_self_advert<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables, K: RtcClock>(
-    mut b: BaseChatMesh<G, C, M, A>, m: Mesh<T>, mut d: Dispatcher, mut rtc: K, name: str) -> Option<Packet> {
+pub fn BaseChatMesh.create_self_advert<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables, K: RtcClock>(
+    mut b: BaseChatMesh<G, C, M, A, P>, m: Mesh<T>, mut d: Dispatcher, mut rtc: K, name: str) -> Option<Packet> {
     let builder: AdvertDataBuilder = AdvertDataBuilder.new(ADV_TYPE_CHAT)
     let nm: str = name[0u64..bcm_c_strlen(name)].clone()
     builder.set_name(nm)
     bcm_encode_self_advert(mut b, m, mut d, mut rtc, builder)
 }
 
-pub fn BaseChatMesh.create_self_advert_at<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables, K: RtcClock>(
-    mut b: BaseChatMesh<G, C, M, A>, m: Mesh<T>, mut d: Dispatcher, mut rtc: K, name: str, lat: f64, lon: f64) -> Option<Packet> {
+pub fn BaseChatMesh.create_self_advert_at<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables, K: RtcClock>(
+    mut b: BaseChatMesh<G, C, M, A, P>, m: Mesh<T>, mut d: Dispatcher, mut rtc: K, name: str, lat: f64, lon: f64) -> Option<Packet> {
     let builder: AdvertDataBuilder = AdvertDataBuilder.new(ADV_TYPE_CHAT)
     let nm: str = name[0u64..bcm_c_strlen(name)].clone()
     builder.set_name(nm)
@@ -908,8 +1012,8 @@ pub fn BaseChatMesh.create_self_advert_at<G: Rng, C: MillisecondClock, M: Packet
 
 // BaseChatMesh.cpp:44–59. Default count is 0, but keep the upstream direct
 // multipart-first branch to make the extra-ACK order unambiguous.
-pub fn BaseChatMesh.send_ack_to<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, ack_hash: [u8]) {
+pub fn BaseChatMesh.send_ack_to<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, ack_hash: [u8]) {
     if !bcm_valid_contact(b, recipient_idx) || ack_hash.len() > MAX_PACKET_PAYLOAD { return }
     let idx: u64 = recipient_idx.to_u64()
     let path_len: u8 = b.contacts[idx].out_path_len
@@ -939,8 +1043,8 @@ pub fn BaseChatMesh.send_ack_to<G: Rng, C: MillisecondClock, M: PacketManager, A
 }
 
 // BaseChatMesh.cpp:463–483. The expected ACK excludes the extended attempt.
-pub fn BaseChatMesh.compose_msg_packet<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64,
+pub fn BaseChatMesh.compose_msg_packet<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64,
     timestamp: u32, attempt: u8, text: str) -> (Option<Packet>, u32) {
     if !bcm_valid_contact(b, recipient_idx) { return (Option.None, 0u32) }
     let n: u64 = bcm_c_strlen(text)
@@ -962,8 +1066,8 @@ pub fn BaseChatMesh.compose_msg_packet<G: Rng, C: MillisecondClock, M: PacketMan
     (pkt, expected_ack)
 }
 
-pub fn BaseChatMesh.send_message<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64,
+pub fn BaseChatMesh.send_message<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64,
     timestamp: u32, attempt: u8, text: str) -> (i32, u32, u32) {
     let (pkt, expected_ack) = BaseChatMesh.compose_msg_packet(mut b, m, mut d, recipient_idx, timestamp, attempt, text)
     match pkt {
@@ -979,8 +1083,8 @@ pub fn BaseChatMesh.send_message<G: Rng, C: MillisecondClock, M: PacketManager, 
 
 // BaseChatMesh.cpp:504–528. CLI command data has no expected ACK, but the
 // upstream implementation still schedules the text send timeout.
-pub fn BaseChatMesh.send_command_data<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64,
+pub fn BaseChatMesh.send_command_data<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64,
     timestamp: u32, attempt: u8, txt_type: u8, text: str) -> (i32, u32) {
     if !bcm_valid_contact(b, recipient_idx) { return (MSG_SEND_FAILED, 0u32) }
     let n: u64 = bcm_c_strlen(text)
@@ -1002,8 +1106,8 @@ pub fn BaseChatMesh.send_command_data<G: Rng, C: MillisecondClock, M: PacketMana
 }
 
 // BaseChatMesh.cpp:530–554. A slice replaces upstream text + text_len.
-pub fn BaseChatMesh.send_group_message<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher, timestamp: u32,
+pub fn BaseChatMesh.send_group_message<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, timestamp: u32,
     channel: GroupChannel, sender_name: str, text: [u8]) -> bool {
     let name_len: u64 = bcm_c_strlen(sender_name)
     if name_len > MAX_TEXT_LEN - 2u64 { return false }
@@ -1028,8 +1132,8 @@ pub fn BaseChatMesh.send_group_message<G: Rng, C: MillisecondClock, M: PacketMan
 }
 
 // BaseChatMesh.cpp:556–585. path_len is an encoded hash size/count byte.
-pub fn BaseChatMesh.send_group_data<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher, channel: GroupChannel,
+pub fn BaseChatMesh.send_group_data<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, channel: GroupChannel,
     path: [u8], path_len: u8, data_type: u16, data: [u8]) -> bool {
     if data.len() > MAX_GROUP_DATA_LENGTH { return false }
     if path_len != OUT_PATH_UNKNOWN {
@@ -1059,8 +1163,8 @@ pub fn BaseChatMesh.send_group_data<G: Rng, C: MillisecondClock, M: PacketManage
 // ── Contact advert storage and import ────────────────────────────────────────
 
 // BaseChatMesh.cpp:601–603. Export is a byte-for-byte copy from advert storage.
-pub fn BaseChatMesh.export_contact<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, S: AdvertBlobStore>(
-    b: BaseChatMesh<G, C, M, A>, contact_idx: i64, mut storage: S, mut dest: [u8]) -> u8 {
+pub fn BaseChatMesh.export_contact<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, S: AdvertBlobStore>(
+    b: BaseChatMesh<G, C, M, A, P>, contact_idx: i64, mut storage: S, mut dest: [u8]) -> u8 {
     if !bcm_valid_contact(b, contact_idx) { return 0u8 }
     let key: [u8; 32] = b.contacts[contact_idx.to_u64()].id.pub_key
     let n: u8 = storage.get_blob_by_key(key, mut dest)
@@ -1070,18 +1174,14 @@ pub fn BaseChatMesh.export_contact<G: Rng, C: MillisecondClock, M: PacketManager
 
 // BaseChatMesh.cpp:587–599. The stored advert keeps its original signature but
 // the outbound packet is transport-direct, zero codes, zero hops.
-pub fn BaseChatMesh.share_contact_zero_hop<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables, S: AdvertBlobStore>(
-    mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher, contact_idx: i64, mut storage: S) -> bool {
+pub fn BaseChatMesh.share_contact_zero_hop<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables, S: AdvertBlobStore>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, contact_idx: i64, mut storage: S) -> bool {
     let raw: [u8; 255] = [0u8; 255]
     let len: u8 = BaseChatMesh.export_contact(b, contact_idx, mut storage, mut raw)
     if len == 0u8 { return false }
-    let pkt: Option<Packet> = Dispatcher.obtain_new_packet(mut d, mut b)
+    let pkt: Option<Packet> = bcm_restore_advert(mut b, mut d, raw[0u64..len.to_u64()])
     match pkt {
         .Some(p) => {
-            if !p.read_from(raw[0u64..len.to_u64()]) || p.payload_type() != PAYLOAD_TYPE_ADVERT {
-                Dispatcher.release_packet(mut d, mut b, move p)
-                return false
-            }
             Mesh.send_zero_hop_codes(mut m, mut b, mut d, move p, [0u16; 2], 0u32)
             true
         },
@@ -1092,8 +1192,8 @@ pub fn BaseChatMesh.share_contact_zero_hop<G: Rng, C: MillisecondClock, M: Packe
 // BaseChatMesh.cpp:605–618 up to the loopback handoff. The caller owns the
 // returned packet until loopback is consumed/released. Advert authentication and
 // contact insertion go through the receive path (slice 12c), not this function.
-pub fn BaseChatMesh.import_contact<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher, src: [u8]) -> Option<Packet> {
+pub fn BaseChatMesh.import_contact<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, src: [u8]) -> Option<Packet> {
     let pkt: Option<Packet> = Dispatcher.obtain_new_packet(mut d, mut b)
     match pkt {
         .Some(p) => {
@@ -1114,8 +1214,8 @@ pub fn BaseChatMesh.import_contact<G: Rng, C: MillisecondClock, M: PacketManager
 
 // BaseChatMesh.cpp:620–653. The companion matches the login response by public
 // key prefix, not by text/keep-alive ACK. Return that key on successful queueing.
-pub fn BaseChatMesh.send_login<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, password: str) -> (i32, u32, u32) {
+pub fn BaseChatMesh.send_login<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, password: str) -> (i32, u32, u32) {
     if !bcm_valid_contact(b, recipient_idx) { return (MSG_SEND_FAILED, 0u32, 0u32) }
     let idx: u64 = recipient_idx.to_u64()
     let data: [u8; 24] = [0u8; 24]
@@ -1141,8 +1241,8 @@ pub fn BaseChatMesh.send_login<G: Rng, C: MillisecondClock, M: PacketManager, A:
 }
 
 // Preserve the tag written before allocation even if the pool is exhausted.
-priv fn bcm_queue_request<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64,
+priv fn bcm_queue_request<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64,
     tag: u32, move pkt: Option<Packet>) -> (i32, u32, u32) {
     match pkt {
         .Some(p) => {
@@ -1154,8 +1254,8 @@ priv fn bcm_queue_request<G: Rng, C: MillisecondClock, M: PacketManager, A: Airt
 }
 
 // BaseChatMesh.cpp:655–678.
-pub fn BaseChatMesh.send_anon_req<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, data: [u8]) -> (i32, u32, u32) {
+pub fn BaseChatMesh.send_anon_req<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, data: [u8]) -> (i32, u32, u32) {
     if !bcm_valid_contact(b, recipient_idx) || data.len() > MAX_PACKET_PAYLOAD - 4u64 {
         return (MSG_SEND_FAILED, 0u32, 0u32)
     }
@@ -1168,8 +1268,8 @@ pub fn BaseChatMesh.send_anon_req<G: Rng, C: MillisecondClock, M: PacketManager,
 }
 
 // BaseChatMesh.cpp:680–705: application supplies the request body.
-pub fn BaseChatMesh.send_request_data<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, req_data: [u8]) -> (i32, u32, u32) {
+pub fn BaseChatMesh.send_request_data<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, req_data: [u8]) -> (i32, u32, u32) {
     if !bcm_valid_contact(b, recipient_idx) || req_data.len() > MAX_PACKET_PAYLOAD - 16u64 {
         return (MSG_SEND_FAILED, 0u32, 0u32)
     }
@@ -1182,8 +1282,8 @@ pub fn BaseChatMesh.send_request_data<G: Rng, C: MillisecondClock, M: PacketMana
 }
 
 // BaseChatMesh.cpp:707–732: generated type, reserved bytes and random salt.
-pub fn BaseChatMesh.send_request<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(
-    mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, req_type: u8) -> (i32, u32, u32) {
+pub fn BaseChatMesh.send_request<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, recipient_idx: i64, req_type: u8) -> (i32, u32, u32) {
     if !bcm_valid_contact(b, recipient_idx) { return (MSG_SEND_FAILED, 0u32, 0u32) }
     let temp: [u8; 13] = [0u8; 13]
     let tag: u32 = b.get_current_time_unique()
@@ -1198,8 +1298,8 @@ pub fn BaseChatMesh.send_request<G: Rng, C: MillisecondClock, M: PacketManager, 
 
 // BaseChatMesh.cpp:734–753. Updating an active match takes precedence over the
 // last free slot. A zero keep-alive interval leaves the resulting slot inactive.
-pub fn BaseChatMesh.start_connection<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(
-    mut b: BaseChatMesh<G, C, M, A>, d: Dispatcher, contact_idx: i64, keep_alive_secs: u16) -> bool {
+pub fn BaseChatMesh.start_connection<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, d: Dispatcher, contact_idx: i64, keep_alive_secs: u16) -> bool {
     if !bcm_valid_contact(b, contact_idx) { return false }
     let id: Identity = b.contacts[contact_idx.to_u64()].id
     let use_idx: i64 = -1i64
@@ -1232,7 +1332,7 @@ priv fn bcm_clear_connection(mut entry: ConnectionInfo) {
     entry.last_activity = 0u32
 }
 
-pub fn BaseChatMesh.stop_connection<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut b: BaseChatMesh<G, C, M, A>, pub_key: [u8; 32]) {
+pub fn BaseChatMesh.stop_connection<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut b: BaseChatMesh<G, C, M, A, P>, pub_key: [u8; 32]) {
     let i: u64 = 0u64
     while i < MAX_CONNECTIONS {
         if b.connections[i].server_id.matches_pub_key(pub_key) {
@@ -1243,7 +1343,7 @@ pub fn BaseChatMesh.stop_connection<G: Rng, C: MillisecondClock, M: PacketManage
     }
 }
 
-priv fn bcm_find_active_connection<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(b: BaseChatMesh<G, C, M, A>, pub_key: [u8; 32]) -> i64 {
+priv fn bcm_find_active_connection<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(b: BaseChatMesh<G, C, M, A, P>, pub_key: [u8; 32]) -> i64 {
     let i: u64 = 0u64
     while i < MAX_CONNECTIONS {
         let entry: ConnectionInfo = b.connections[i]
@@ -1255,17 +1355,17 @@ priv fn bcm_find_active_connection<G: Rng, C: MillisecondClock, M: PacketManager
     -1i64
 }
 
-pub fn BaseChatMesh.has_connection_to<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(b: BaseChatMesh<G, C, M, A>, pub_key: [u8; 32]) -> bool {
+pub fn BaseChatMesh.has_connection_to<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(b: BaseChatMesh<G, C, M, A, P>, pub_key: [u8; 32]) -> bool {
     bcm_find_active_connection(b, pub_key) >= 0i64
 }
 
-priv fn bcm_reschedule_connection<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut b: BaseChatMesh<G, C, M, A>, d: Dispatcher, slot: u64) {
+priv fn bcm_reschedule_connection<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut b: BaseChatMesh<G, C, M, A, P>, d: Dispatcher, slot: u64) {
     let interval: u32 = b.connections[slot].keep_alive_millis
     let next_ping: u64 = Dispatcher.future_millis(d, mut b, interval.to_i64())
     b.connections[slot].next_ping = next_ping
 }
 
-pub fn BaseChatMesh.mark_connection_active<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut b: BaseChatMesh<G, C, M, A>, d: Dispatcher, contact_idx: i64) {
+pub fn BaseChatMesh.mark_connection_active<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut b: BaseChatMesh<G, C, M, A, P>, d: Dispatcher, contact_idx: i64) {
     if !bcm_valid_contact(b, contact_idx) { return }
     let key: [u8; 32] = b.contacts[contact_idx.to_u64()].id.pub_key
     let idx: i64 = bcm_find_active_connection(b, key)
@@ -1277,7 +1377,7 @@ pub fn BaseChatMesh.mark_connection_active<G: Rng, C: MillisecondClock, M: Packe
 
 // BaseChatMesh.cpp:786–801. Return the contact index or -1 even if a connection
 // was updated (the contact may have been removed from the contact table).
-pub fn BaseChatMesh.check_connections_ack<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut b: BaseChatMesh<G, C, M, A>, d: Dispatcher, data: [u8]) -> i64 {
+pub fn BaseChatMesh.check_connections_ack<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut b: BaseChatMesh<G, C, M, A, P>, d: Dispatcher, data: [u8]) -> i64 {
     if data.len() < 4u64 { return -1i64 }
     let ack: u32 = mesh_read_u32_le(data, 0u64)
     let i: u64 = 0u64
@@ -1296,7 +1396,7 @@ pub fn BaseChatMesh.check_connections_ack<G: Rng, C: MillisecondClock, M: Packet
 
 // BaseChatMesh.cpp:803–849. Send only once a direct path is known. Do not
 // reschedule a ping skipped because we lack a contact or a path.
-pub fn BaseChatMesh.check_connections<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, T: MeshTables>(mut b: BaseChatMesh<G, C, M, A>, mut m: Mesh<T>, mut d: Dispatcher) {
+pub fn BaseChatMesh.check_connections<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher) {
     let i: u64 = 0u64
     while i < MAX_CONNECTIONS {
         let slot: u64 = i
@@ -1335,7 +1435,7 @@ pub fn BaseChatMesh.check_connections<G: Rng, C: MillisecondClock, M: PacketMana
 
 // BaseChatMesh.cpp:930–944. Strict std Base64 decoding rejects malformed
 // input without changing the stored slot. 128-bit secrets are zero-padded.
-pub fn BaseChatMesh.add_channel<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut b: BaseChatMesh<G, C, M, A>, name: str, psk_base64: str) -> i64 {
+pub fn BaseChatMesh.add_channel<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut b: BaseChatMesh<G, C, M, A, P>, name: str, psk_base64: str) -> i64 {
     let idx: i64 = b.num_channels
     if idx < 0i64 || idx.to_u64() >= b.channels.len() { return -1i64 }
     let dest: ChannelDetails = ChannelDetails.new()
@@ -1350,14 +1450,14 @@ pub fn BaseChatMesh.add_channel<G: Rng, C: MillisecondClock, M: PacketManager, A
     idx
 }
 
-pub fn BaseChatMesh.get_channel<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(b: BaseChatMesh<G, C, M, A>, idx: i64, mut dest: ChannelDetails) -> bool {
+pub fn BaseChatMesh.get_channel<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(b: BaseChatMesh<G, C, M, A, P>, idx: i64, mut dest: ChannelDetails) -> bool {
     if idx < 0i64 || idx.to_u64() >= b.channels.len() { return false }
     let i: u64 = idx.to_u64()
     dest = ChannelDetails { channel: b.channels[i].channel, name: b.channels[i].name }
     true
 }
 
-pub fn BaseChatMesh.set_channel<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(mut b: BaseChatMesh<G, C, M, A>, idx: i64, src: ChannelDetails) -> bool {
+pub fn BaseChatMesh.set_channel<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut b: BaseChatMesh<G, C, M, A, P>, idx: i64, src: ChannelDetails) -> bool {
     if idx < 0i64 || idx.to_u64() >= b.channels.len() { return false }
     let dest: ChannelDetails = ChannelDetails { channel: src.channel, name: src.name }
     let len: u64 = if is_zeroes(src.channel.secret[16u64..32u64]) { 16u64 } else { 32u64 }
@@ -1368,11 +1468,411 @@ pub fn BaseChatMesh.set_channel<G: Rng, C: MillisecondClock, M: PacketManager, A
 
 // BaseChatMesh.cpp:966–971. Unlike the receive hash search, compare all 32 key
 // bytes and include empty slots in the search to preserve pinned behaviour.
-pub fn BaseChatMesh.find_channel_idx<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator>(b: BaseChatMesh<G, C, M, A>, ch: GroupChannel) -> i64 {
+pub fn BaseChatMesh.find_channel_idx<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(b: BaseChatMesh<G, C, M, A, P>, ch: GroupChannel) -> i64 {
     let i: u64 = 0u64
     while i < b.channels.len() {
         if identity_eq_bytes(ch.secret, b.channels[i].channel.secret) { return i.to_i64() }
         i += 1u64
     }
     -1i64
+}
+
+
+// ── Receive-side intents and the driver flush ───────────────────────────────
+
+priv fn bcm_pending_flood() -> PendingRoute {
+    PendingRoute { mode: PendingRouteMode.Flood, path: [0u8; 64], path_len: 0u8 }
+}
+
+priv fn bcm_pending_contact_route<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    b: BaseChatMesh<G, C, M, A, P>, contact_idx: i64) -> PendingRoute {
+    let i: u64 = contact_idx.to_u64()
+    let len: u8 = b.contacts[i].out_path_len
+    if len == OUT_PATH_UNKNOWN { return bcm_pending_flood() }
+    PendingRoute {
+        mode: PendingRouteMode.Direct,
+        path: b.contacts[i].out_path, path_len: len
+    }
+}
+
+priv fn bcm_owned_bytes(data: [u8]) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(data.len())
+    let i: u64 = 0u64
+    while i < data.len() {
+        bytes.push(data[i])
+        i += 1u64
+    }
+    bytes
+}
+
+priv fn bcm_pending_send(kind: PendingPacketKind, contact_idx: i64, dest: Identity, secret: [u8; 32],
+    typ: u8, data: [u8], move route: PendingRoute, delay_millis: u32) -> PendingSend {
+    PendingSend {
+        kind: kind, contact_idx: contact_idx, dest: dest, secret: secret, typ: typ,
+        data: bcm_owned_bytes(data), return_path: [0u8; 64], return_path_len: 0u8,
+        route: route, delay_millis: delay_millis
+    }
+}
+
+priv fn bcm_enqueue_path_return<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, idx: i64, secret: [u8; 32], path: [u8],
+    path_len: u8, extra_type: u8, extra: [u8], move route: PendingRoute, delay: u32) {
+    let dest: Identity = b.contacts[idx.to_u64()].id
+    let intent = bcm_pending_send(PendingPacketKind.PathReturn, idx, dest, secret, extra_type, extra, move route, delay)
+    intent.return_path_len = Packet.copy_path(mut intent.return_path, path, path_len)
+    b.pending_sends.push(move intent)
+}
+
+priv fn bcm_enqueue_datagram<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, idx: i64, secret: [u8; 32], typ: u8, data: [u8], delay: u32) {
+    let route = bcm_pending_contact_route(b, idx)
+    let dest: Identity = b.contacts[idx.to_u64()].id
+    b.pending_sends.push(bcm_pending_send(PendingPacketKind.Datagram, idx, dest, secret, typ, data, move route, delay))
+}
+
+priv fn bcm_enqueue_ack<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, idx: i64, ack: [u8]) {
+    let i: u64 = idx.to_u64()
+    let dest: Identity = b.contacts[i].id
+    let delay: u32 = TXT_ACK_DELAY
+    let unused: [u8; 32] = [0u8; 32]
+    if b.contacts[i].out_path_len != OUT_PATH_UNKNOWN && b.get_extra_ack_transmit_count() > 0u8 {
+        let extra_route = bcm_pending_contact_route(b, idx)
+        b.pending_sends.push(bcm_pending_send(PendingPacketKind.MultiAck, idx, dest, unused, 0u8, ack, move extra_route, delay))
+        delay += 300u32
+    }
+    let route = bcm_pending_contact_route(b, idx)
+    b.pending_sends.push(bcm_pending_send(PendingPacketKind.Ack, idx, dest, unused, 0u8, ack, move route, delay))
+}
+
+// App-backed counterparts to the explicit-storage helpers retained from 12b.
+pub fn BaseChatMesh.export_contact_from_app<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, contact_idx: i64, mut dest: [u8]) -> u8 {
+    if !bcm_valid_contact(b, contact_idx) { return 0u8 }
+    let key: [u8; 32] = b.contacts[contact_idx.to_u64()].id.pub_key
+    let len: u8 = b.app.get_blob_by_key(key, mut dest)
+    if len.to_u64() > dest.len() { return 0u8 }
+    len
+}
+
+// No pinned base receive branch calls shareContactZeroHop. A driver/app can
+// enqueue this intent after a callback, or use the synchronous 12b helper.
+// True means staged; validation and packet allocation take place at flush.
+pub fn BaseChatMesh.queue_share_contact_zero_hop<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, contact_idx: i64) -> bool {
+    let raw: [u8; 255] = [0u8; 255]
+    let len: u8 = b.export_contact_from_app(contact_idx, mut raw)
+    if len == 0u8 { return false }
+    let dest: Identity = b.contacts[contact_idx.to_u64()].id
+    let route = PendingRoute {
+        mode: PendingRouteMode.ZeroHopCodes,
+        path: [0u8; 64], path_len: 0u8
+    }
+    b.pending_sends.push(bcm_pending_send(PendingPacketKind.StoredAdvert, contact_idx, dest, [0u8; 32],
+        PAYLOAD_TYPE_ADVERT, raw[0u64..len.to_u64()], move route, 0u32))
+    true
+}
+
+priv fn bcm_restore_advert<H: HostServices>(mut h: H, mut d: Dispatcher, raw: [u8]) -> Option<Packet> {
+    let pkt: Option<Packet> = Dispatcher.obtain_new_packet(mut d, mut h)
+    match pkt {
+        .Some(p) => {
+            if !p.read_from(raw) || p.payload_type() != PAYLOAD_TYPE_ADVERT {
+                Dispatcher.release_packet(mut d, mut h, move p)
+                Option.None
+            } else {
+                Option.Some(p)
+            }
+        },
+        .None => Option.None
+    }
+}
+
+priv fn bcm_build_pending<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, m: Mesh<T>, mut d: Dispatcher, s: PendingSend) -> Option<Packet> {
+    match s.kind {
+        .PathReturn => Mesh.create_path_return(m, mut b, mut d, s.dest, s.secret, s.return_path, s.return_path_len, s.typ, s.data),
+        .Datagram => Mesh.create_datagram(m, mut b, mut d, s.typ, s.dest, s.secret, s.data),
+        .Ack => {
+            if s.data.len() > MAX_PACKET_PAYLOAD { return Option.None }
+            Mesh.create_ack(m, mut b, mut d, s.data)
+        },
+        .MultiAck => Mesh.create_multi_ack(m, mut b, mut d, s.data, 1u8),
+        .StoredAdvert => bcm_restore_advert(mut b, mut d, s.data)
+    }
+}
+
+priv fn bcm_send_pending<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher, s: PendingSend, move pkt: Packet) {
+    match s.route.mode {
+        .Flood => { BaseChatMesh.send_flood_scoped(mut b, mut m, mut d, s.contact_idx, move pkt, s.delay_millis) },
+        .Direct => { Mesh.send_direct(mut m, mut b, mut d, move pkt, s.route.path, s.route.path_len, s.delay_millis) },
+        .ZeroHopCodes => { Mesh.send_zero_hop_codes(mut m, mut b, mut d, move pkt, [0u16; 2], s.delay_millis) }
+    }
+}
+
+// Call just after the receive step. Detach the queue before borrowing b as the
+// host. Preserve insertion order; a rejected build is consumed, not retried.
+pub fn BaseChatMesh.flush_pending<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp, T: MeshTables>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut m: Mesh<T>, mut d: Dispatcher) {
+    if b.pending_sends.len() == 0u64 { return }
+    let pending: Vec<PendingSend> = std.mem.take(mut b.pending_sends)
+    let i: u64 = 0u64
+    while i < pending.len() {
+        let pkt: Option<Packet> = bcm_build_pending(mut b, m, mut d, pending[i])
+        match pkt {
+            .Some(p) => { bcm_send_pending(mut b, mut m, mut d, pending[i], move p) },
+            .None => {}
+        }
+        i += 1u64
+    }
+}
+
+// ── Receive callbacks (BaseChatMesh.cpp:123–462) ─────────────────────────────
+
+priv fn bcm_path_bytes(path_len: u8) -> u64 {
+    (path_len & 63u8).to_u64() * ((path_len >> 6u8).to_u64() + 1u64)
+}
+
+priv fn bcm_valid_path(path: [u8], path_len: u8) -> bool {
+    Packet.is_valid_path_len(path_len) && bcm_path_bytes(path_len) <= path.len()
+}
+
+priv fn bcm_c_byte_len(data: [u8]) -> u64 {
+    let i: u64 = 0u64
+    while i < data.len() && data[i] != 0u8 { i += 1u64 }
+    i
+}
+
+pub fn BaseChatMesh.on_advert_recv<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut pkt: Packet, id: Identity, timestamp: u32, app_data: [u8]) {
+    if app_data.len() > MAX_ADVERT_DATA_SIZE { return }
+    let parser = AdvertDataParser.new(app_data, app_data.len().to_u8())
+    if !parser.is_valid() || !parser.has_name() { return }
+
+    let idx: i64 = b.lookup_contact_by_pub_key(id.pub_key, 32i64)
+    if idx >= 0i64 && timestamp <= b.contacts[idx.to_u64()].last_advert_timestamp { return }
+    let path_len: u8 = pkt.path_len.to_u8()
+    let path_bytes: u64 = bcm_path_bytes(path_len)
+    if !bcm_valid_path(pkt.path, path_len) { return }
+
+    let raw: [u8; 255] = [0u8; 255]
+    let header: u8 = pkt.header
+    pkt.header = (header & 0xFCu8) | ROUTE_TYPE_FLOOD
+    let raw_len: u8 = pkt.write_to(mut raw)
+    pkt.header = header
+
+    if idx >= 0i64 && b.contacts[idx.to_u64()].typ == ADV_TYPE_NONE {
+        b.contacts[idx.to_u64()] = ContactInfo.new()
+        idx = -1i64
+    }
+    // isAutoAddEnabled is exposed to the app but is not called by this upstream flow.
+    if idx < 0i64 {
+        let full: bool = false
+        if b.app.should_auto_add_contact_type(parser.get_type()) {
+            let max_hops: u8 = b.app.get_auto_add_max_hops()
+            if max_hops == 0u8 || pkt.path_hash_count() < max_hops {
+                idx = b.allocate_contact_slot(false)
+                full = idx < 0i64
+            }
+        }
+        if idx < 0i64 {
+            let found = ContactInfo.new()
+            found.id = id
+            found.out_path_len = OUT_PATH_UNKNOWN
+            bcm_apply_advert(mut found, parser, timestamp, b.rtc_now)
+            b.app.on_discovered_contact(-1i64, mut found, true, path_len, pkt.path[0u64..path_bytes])
+            if full { b.app.on_contacts_full() }
+            return
+        }
+        b.populate_contact_from_advert(idx.to_u64(), id, parser, timestamp)
+    }
+
+    let _ = b.app.put_blob_by_key(id.pub_key, raw[0u64..raw_len.to_u64()])
+    let contact: ContactInfo = b.contacts[idx.to_u64()]
+    bcm_apply_advert(mut contact, parser, timestamp, b.rtc_now)
+    // Upstream is_new is false on this branch, even for a newly allocated slot.
+    b.app.on_discovered_contact(idx, mut contact, false, path_len, pkt.path[0u64..path_bytes])
+    b.contacts[idx.to_u64()] = contact
+}
+
+priv fn bcm_peer_contact<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    b: BaseChatMesh<G, C, M, A, P>, sender_idx: i64) -> i64 {
+    if sender_idx < 0i64 || sender_idx >= MAX_SEARCH_RESULTS.to_i64() { return -1i64 }
+    let idx: i64 = b.matching_peer_indexes[sender_idx.to_u64()]
+    if !bcm_valid_contact(b, idx) { return -1i64 }
+    idx
+}
+
+priv fn bcm_reply_to_peer<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, pkt: Packet, idx: i64, secret: [u8; 32],
+    typ: u8, data: [u8], delay: u32) {
+    if pkt.is_route_flood() {
+        let len: u8 = pkt.path_len.to_u8()
+        if !bcm_valid_path(pkt.path, len) { return }
+        let route = bcm_pending_flood()
+        bcm_enqueue_path_return(mut b, idx, secret, pkt.path, len, typ, data, move route, delay)
+    } else if typ == PAYLOAD_TYPE_ACK {
+        bcm_enqueue_ack(mut b, idx, data)
+    } else {
+        bcm_enqueue_datagram(mut b, idx, secret, typ, data, delay)
+    }
+}
+
+priv fn bcm_recv_text<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut pkt: Packet, idx: i64, secret: [u8; 32], data: [u8]) {
+    let timestamp: u32 = mesh_read_u32_le(data, 0u64)
+    let typ: u8 = data[4u64] >> 2u8
+    let off: u64 = if typ == TXT_TYPE_SIGNED_PLAIN { 9u64 } else { 5u64 }
+    let len: u64 = data.len()
+    if len < off || !is_valid_utf8_text_and_padding(data[off..len]) { return }
+    let end: u64 = off + bcm_c_byte_len(data[off..len])
+    let i: u64 = idx.to_u64()
+
+    if typ == TXT_TYPE_PLAIN {
+        b.contacts[i].lastmod = b.rtc_now
+        b.app.on_message_recv(idx, mut pkt, timestamp, data[off..end])
+        let ack: [u8; 6] = [0u8; 6]
+        sha256_two(mut ack[0u64..4u64], data[0u64..end], b.contacts[i].id.pub_key)
+        // Upstream reads one byte past the terminator, possibly beyond the
+        // logical plaintext. A missing extended-attempt byte is zero here.
+        if end + 1u64 < len { ack[4u64] = data[end + 1u64] }
+        b.rng_random(mut ack[5u64..6u64])
+        bcm_reply_to_peer(mut b, pkt, idx, secret, PAYLOAD_TYPE_ACK, ack, TXT_ACK_DELAY)
+    } else if typ == TXT_TYPE_CLI_DATA {
+        b.app.on_command_data_recv(idx, mut pkt, timestamp, data[off..end])
+    } else if typ == TXT_TYPE_CLI_COMMAND {
+        let tmp: [u8; 169] = [0u8; 169]
+        // Upstream reserves one NUL after the maximum 163-byte reply text.
+        let n: u64 = b.app.on_cli_command_recv(idx, mut pkt, timestamp, data[off..end], mut tmp[5u64..168u64])
+        if n == 0u64 || n > 163u64 { return }
+        let reply_len: u64 = bcm_c_byte_len(tmp[5u64..5u64 + n])
+        if reply_len == 0u64 { return }
+        let reply_ts: u32 = b.get_current_time_unique()
+        if reply_ts == timestamp { reply_ts = reply_ts.wrapping_add(1u32) }
+        mesh_write_u32_le(mut tmp, 0u64, reply_ts)
+        tmp[4u64] = TXT_TYPE_CLI_DATA << 2u8
+        bcm_enqueue_datagram(mut b, idx, secret, PAYLOAD_TYPE_TXT_MSG, tmp[0u64..5u64 + reply_len], CLI_REPLY_DELAY_MILLIS)
+    } else if typ == TXT_TYPE_SIGNED_PLAIN {
+        if timestamp > b.contacts[i].sync_since { b.contacts[i].sync_since = timestamp }
+        b.contacts[i].lastmod = b.rtc_now
+        b.app.on_signed_message_recv(idx, mut pkt, timestamp, data[5u64..9u64], data[off..end])
+        let ack: [u8; 4] = [0u8; 4]
+        sha256_two(mut ack, data[0u64..end], b.self_id.pub_key)
+        bcm_reply_to_peer(mut b, pkt, idx, secret, PAYLOAD_TYPE_ACK, ack, TXT_ACK_DELAY)
+    }
+}
+
+pub fn BaseChatMesh.on_peer_data_recv<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut pkt: Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8]) {
+    let idx: i64 = bcm_peer_contact(b, sender_idx)
+    if idx < 0i64 || secret.len() != 32u64 { return }
+    let key: [u8; 32] = [0u8; 32]
+    mesh_copy_into(mut key, 0u64, secret, 32u64)
+    let len: u64 = data.len()
+    if typ == PAYLOAD_TYPE_TXT_MSG && len > 5u64 {
+        bcm_recv_text(mut b, mut pkt, idx, key, data)
+    } else if typ == PAYLOAD_TYPE_REQ && len > 4u64 {
+        let reply: [u8; 255] = [0u8; 255]
+        let timestamp: u32 = mesh_read_u32_le(data, 0u64)
+        let n: u8 = b.app.on_contact_request(idx, timestamp, data[4u64..len], mut reply)
+        if n > 0u8 {
+            bcm_reply_to_peer(mut b, pkt, idx, key, PAYLOAD_TYPE_RESPONSE, reply[0u64..n.to_u64()], SERVER_RESPONSE_DELAY)
+        }
+    } else if typ == PAYLOAD_TYPE_RESPONSE && len > 0u64 {
+        b.app.on_contact_response(idx, data)
+        if pkt.is_route_flood() && b.contacts[idx.to_u64()].out_path_len != OUT_PATH_UNKNOWN {
+            b.handle_return_path_retry(idx, pkt.path, pkt.path_len.to_u8())
+        }
+    }
+}
+
+pub fn BaseChatMesh.on_peer_path_recv<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut pkt: Packet, sender_idx: i64, secret: [u8], path: [u8],
+    path_len: u8, extra_type: u8, extra: [u8]) -> bool {
+    let idx: i64 = bcm_peer_contact(b, sender_idx)
+    if idx < 0i64 { return false }
+    // Mesh already owns the reciprocal send associated with this bool.
+    b.on_contact_path_recv(idx, pkt.path, pkt.path_len.to_u8(), path, path_len, extra_type, extra)
+}
+
+pub fn BaseChatMesh.on_contact_path_recv<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, idx: i64, in_path: [u8], in_path_len: u8,
+    out_path: [u8], out_path_len: u8, extra_type: u8, extra: [u8]) -> bool {
+    if !bcm_valid_contact(b, idx) || !bcm_valid_path(in_path, in_path_len) || !bcm_valid_path(out_path, out_path_len) {
+        return false
+    }
+    let override_result: Option<bool> = b.app.on_contact_path_recv(idx, in_path[0u64..bcm_path_bytes(in_path_len)], in_path_len,
+        out_path[0u64..bcm_path_bytes(out_path_len)], out_path_len, extra_type, extra)
+    match override_result {
+        .Some(decision) => { return decision },
+        .None => {}
+    }
+    let i: u64 = idx.to_u64()
+    let path_len: u8 = Packet.copy_path(mut b.contacts[i].out_path, out_path, out_path_len)
+    b.contacts[i].out_path_len = path_len
+    b.contacts[i].lastmod = b.rtc_now
+    b.app.on_contact_path_updated(idx)
+    if extra_type == PAYLOAD_TYPE_ACK && extra.len() >= 4u64 {
+        let matched: i64 = b.app.process_ack(extra)
+        if bcm_valid_contact(b, matched) { b.txt_send_timeout = 0u64 }
+    } else if extra_type == PAYLOAD_TYPE_RESPONSE && extra.len() > 0u64 {
+        b.app.on_contact_response(idx, extra)
+    }
+    true
+}
+
+pub fn BaseChatMesh.on_ack_recv<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut pkt: Packet, ack_crc: u32) {
+    let hash: [u8; 4] = [0u8; 4]
+    mesh_write_u32_le(mut hash, 0u64, ack_crc)
+    let idx: i64 = b.app.process_ack(hash)
+    if !bcm_valid_contact(b, idx) { return }
+    b.txt_send_timeout = 0u64
+    if pkt.is_route_flood() && b.contacts[idx.to_u64()].out_path_len != OUT_PATH_UNKNOWN {
+        b.handle_return_path_retry(idx, pkt.path, pkt.path_len.to_u8())
+    }
+    // This overwrites the header, so the flood test belongs above it.
+    pkt.mark_do_not_retransmit()
+}
+
+pub fn BaseChatMesh.handle_return_path_retry<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, idx: i64, path: [u8], path_len: u8) {
+    if !bcm_valid_contact(b, idx) || !bcm_valid_path(path, path_len) { return }
+    let i: u64 = idx.to_u64()
+    if b.app.handle_return_path_retry(idx, path[0u64..bcm_path_bytes(path_len)], path_len) { return }
+    if b.contacts[i].out_path_len == OUT_PATH_UNKNOWN { return }
+    let route = bcm_pending_contact_route(b, idx)
+    let secret: [u8; 32] = bcm_contact_secret(mut b, i)
+    bcm_enqueue_path_return(mut b, idx, secret, path, path_len, 0u8, path[0u64..0u64], move route, 3000u32)
+}
+
+pub fn BaseChatMesh.on_group_data_recv<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, mut pkt: Packet, typ: u8, channel: GroupChannel, data: [u8]) {
+    let len: u64 = data.len()
+    if typ == PAYLOAD_TYPE_GRP_TXT {
+        if len < 5u64 || (data[4u64] >> 2u8) != TXT_TYPE_PLAIN { return }
+        let timestamp: u32 = mesh_read_u32_le(data, 0u64)
+        let end: u64 = 5u64 + bcm_c_byte_len(data[5u64..len])
+        b.app.on_channel_message_recv(channel, mut pkt, timestamp, data[5u64..end])
+    } else if typ == PAYLOAD_TYPE_GRP_DATA {
+        if len < 3u64 { return }
+        let data_type: u16 = data[0u64].to_u16() | (data[1u64].to_u16() << 8u16)
+        let n: u64 = data[2u64].to_u64()
+        if n > len - 3u64 { return }
+        b.app.on_channel_data_recv(channel, mut pkt, data_type, data[3u64..3u64 + n])
+    }
+}
+
+// Only the role part of BaseChatMesh::loop. The driver runs MeshNode.r#loop,
+// flushes pending sends, and routes/releases the optional import loopback.
+pub fn BaseChatMesh.check_loop<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>) {
+    let deadline: u32 = b.txt_send_timeout.to_u32()
+    if deadline == 0u32 { return }
+    let now: u32 = b.clock.get_millis().to_u32()
+    if now.wrapping_sub(deadline).to_i32() > 0i32 {
+        b.app.on_send_timeout()
+        b.txt_send_timeout = 0u64
+    }
 }

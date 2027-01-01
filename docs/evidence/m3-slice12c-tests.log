@@ -1,0 +1,14 @@
+# M3 slice 12c test record (controller run): BaseChatMesh receive path, ChatMeshApp callbacks, pending-send intents + flush_pending, check_loop
+# date: 2027-01-01T21:03:03Z
+# compiler: /tmp/blood-cb, BLOOD_NO_VERDICT_CACHE=1
+# ---
+# tests/unit/base_chat_mesh_tests.blood (41 = 27 from 11/12b + 14 new):
+ok listed=0 picked=41 executed=41 passed=41 failed=0 skipped=0 refused=0
+# whole unit+golden suite excluding the in-flight slice-13 config serializer files:
+ok listed=0 picked=266 executed=266 passed=266 failed=0 skipped=0 refused=0
+# ---
+# check: ok on src/core/base_chat_mesh.blood
+# lint: 0 findings
+# controller fixes: none required (worker output compiled and passed first run)
+# two tests drive real MeshNode receive end to end: signed advert through contact storage/zero-hop sharing; encrypted flood text through message delivery and a flushed PATH ACK; other 12 call role methods directly
+# API change vs 12b: every role type gains P: ChatMeshApp; constructors take move app; overwrite policy and timeout calculation moved to the app (should_overwrite_when_full, calc_*_timeout) and send_timeouts out of the role; ChatFloodScope callback lets an app choose plain/transport flood and path-hash width; AdvertBlobStore explicit APIs stay

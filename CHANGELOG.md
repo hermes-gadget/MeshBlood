@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.20 — 2027-01-01 (M2 slice 4: AES-128 + Utils crypto)
+
+- `src/core/aes128.blood`: pure-Blood FIPS-197 AES-128 (key expansion, encrypt_block,
+  decrypt_block) — std.crypto only exposes AES via AEAD, while MeshCore uses raw AES-128-ECB.
+- `src/core/utils.blood`: `sha256`, `sha256_two`, `encrypt`, `decrypt`, `encrypt_then_mac`,
+  `mac_then_decrypt` (AES-128-ECB + HMAC-SHA256 truncated to 2 bytes, upstream semantics).
+- `tools/oracle/crypto_kat.py`: deterministic KAT generator (cryptography AES-128-ECB +
+  HMAC-SHA256); `tests/golden/crypto_kat_vectors.blood` holds its 22 vectors and
+  `tests/unit/utils_crypto_golden_tests.blood` replays them all. 11/11 crypto tests pass.
+- Evidence: `docs/evidence/m2-slice4-tests.log`; check + lint clean. Ledger `CORE-0010`/`CORE-0011`
+  remain partial (printHex Stream sink + RNG platform seam outstanding).
+
 ## 0.0.19 — 2027-01-01 (M2 slice 3: Dispatcher)
 
 - `src/core/dispatcher.blood`: full `Dispatcher.cpp` translation — begin/loop, tx-budget duty-cycle

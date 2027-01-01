@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T23:17:18Z",
+  "generated_at": "2027-01-01T23:59:43Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T23:17:18Z"
+    "latest_observed_checked_at": "2027-01-01T23:59:43Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -133,8 +133,8 @@
     "entries": 988,
     "lines": 128411,
     "by_status": {
-      "inventoried": 937,
-      "host verified": 51
+      "inventoried": 935,
+      "host verified": 53
     },
     "by_subsystem": {
       "arch:esp32": {
@@ -10163,16 +10163,33 @@
       "status": "inventoried",
       "requirement": null,
       "behaviour": null,
-      "destination": null,
+      "destination": "src/roles/secure_chat.blood",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.secure_chat: a matching ACK prints the round trip and resets, but never cancels the text timeout",
+        "meshblood.tests.secure_chat: advert sends a zero-hop self advert, card prints its hex and import loops it back",
+        "meshblood.tests.secure_chat: adverts print, auto-add every type, save /contacts, ignore replays and update in place",
+        "meshblood.tests.secure_chat: begin prompts for ENTER, retries the reserved key prefix, and reloads identity, prefs and channel",
+        "meshblood.tests.secure_chat: defaults, relative time, UTC clock text, numeric prefixes and the prefs image",
+        "meshblood.tests.secure_chat: help, ver, clock and time produce the upstream terminal text",
+        "meshblood.tests.secure_chat: list prints contacts by most recent advert with relative times and honours N",
+        "meshblood.tests.secure_chat: node begin adopts its identity, host airtime policy follows prefs, radio advert becomes a contact",
+        "meshblood.tests.secure_chat: public sends a group datagram with the name prefix, and received group text prints",
+        "meshblood.tests.secure_chat: received peer text prints the staged sender, ACKs and clock sync sets the RTC",
+        "meshblood.tests.secure_chat: reset path persists, contacts reload zeroed, and an identity name trailer fills node_name",
+        "meshblood.tests.secure_chat: serial lines need CR, ignore LF, echo every byte and cap at 520 characters",
+        "meshblood.tests.secure_chat: set commands parse like atof/atoi, reject unknown config and persist /node_prefs",
+        "meshblood.tests.secure_chat: to/send flood and direct, computed ACK, timeout scheduling and recipient errors"
+      ],
+      "evidence": [
+        "docs/evidence/m4-slice22-23-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "267738123a0acb9ec47acb33affeac8a2b6f5365",
+      "notes": "Role logic of examples/simple_secure_chat/main.cpp host-tested in src/roles/secure_chat.blood (14 tests): SecureChatMesh ChatMeshApp, SecureChatRole BaseChatMesh hooks, SecureChatNode driver, commands, contacts codec, timeouts. Deferred: Arduino board/Serial/RTC/File bindings, watchdog, boot advert (M5).",
       "upstream_blob": "2e6ba7126d34d3366d0a33131b80971e1818260d"
     },
     {
@@ -10186,16 +10203,37 @@
       "status": "inventoried",
       "requirement": null,
       "behaviour": null,
-      "destination": null,
+      "destination": "src/roles/sensor_mesh.blood",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.sensor: REQ GET_ACCESS_LIST returns admin-only 6-byte prefixes",
+        "meshblood.tests.sensor: REQ GET_AVG_MIN_MAX aggregates the registered series and gates on role",
+        "meshblood.tests.sensor: REQ GET_TELEMETRY_DATA builds voltage, sensors and temperature in order",
+        "meshblood.tests.sensor: REQ SUBSCRIBE and UNSUBSCRIBE manage subscriber state and the scope name",
+        "meshblood.tests.sensor: TimeSeriesData ring buffer records per interval and wraps",
+        "meshblood.tests.sensor: admin CLI over the air replies, echo and UTF-8 checks, plain text ignored",
+        "meshblood.tests.sensor: alerts arm, send, ACK-advance and cancel",
+        "meshblood.tests.sensor: anonymous admin login creates an admin client and queues a path return",
+        "meshblood.tests.sensor: constructor defaults and ver/role/board CLI",
+        "meshblood.tests.sensor: control DISCOVER_REQ answers with a zero-hop sensor response",
+        "meshblood.tests.sensor: forwarding policy, peer search cap, path storage and delays",
+        "meshblood.tests.sensor: login password mapping (read-only, guest, blank ACL member)",
+        "meshblood.tests.sensor: loop pushes telemetry deltas to subscribers and strips GPS for shared logins",
+        "meshblood.tests.sensor: loop timers \u2014 advert, temp radio, lazy ACL save, poll interval",
+        "meshblood.tests.sensor: peer REQ telemetry is served inline and records the reply send",
+        "meshblood.tests.sensor: prefs and identity persist across begin",
+        "meshblood.tests.sensor: self advert carries the sensor type, name and prefs coordinates",
+        "meshblood.tests.sensor: setperm, get acl, io, erase, region commands and custom commands"
+      ],
+      "evidence": [
+        "docs/evidence/m4-slice22-23-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "267738123a0acb9ec47acb33affeac8a2b6f5365",
+      "notes": "Core SensorMesh role host-tested (18 tests). Deferred/guarded: ENV_INCLUDE_GPS applyGpsPrefs, attachDynamicPrefs, admin PLAIN handleIncomingMsg returns false (dropped, no ACK), platform File branches, debug prints; main.cpp is M5.",
       "upstream_blob": "706ca030b9a00ecd24da6e6e4a7d0c3c6fa6b575"
     },
     {
@@ -10209,16 +10247,37 @@
       "status": "inventoried",
       "requirement": null,
       "behaviour": null,
-      "destination": null,
+      "destination": "src/roles/sensor_mesh.blood",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.sensor: REQ GET_ACCESS_LIST returns admin-only 6-byte prefixes",
+        "meshblood.tests.sensor: REQ GET_AVG_MIN_MAX aggregates the registered series and gates on role",
+        "meshblood.tests.sensor: REQ GET_TELEMETRY_DATA builds voltage, sensors and temperature in order",
+        "meshblood.tests.sensor: REQ SUBSCRIBE and UNSUBSCRIBE manage subscriber state and the scope name",
+        "meshblood.tests.sensor: TimeSeriesData ring buffer records per interval and wraps",
+        "meshblood.tests.sensor: admin CLI over the air replies, echo and UTF-8 checks, plain text ignored",
+        "meshblood.tests.sensor: alerts arm, send, ACK-advance and cancel",
+        "meshblood.tests.sensor: anonymous admin login creates an admin client and queues a path return",
+        "meshblood.tests.sensor: constructor defaults and ver/role/board CLI",
+        "meshblood.tests.sensor: control DISCOVER_REQ answers with a zero-hop sensor response",
+        "meshblood.tests.sensor: forwarding policy, peer search cap, path storage and delays",
+        "meshblood.tests.sensor: login password mapping (read-only, guest, blank ACL member)",
+        "meshblood.tests.sensor: loop pushes telemetry deltas to subscribers and strips GPS for shared logins",
+        "meshblood.tests.sensor: loop timers \u2014 advert, temp radio, lazy ACL save, poll interval",
+        "meshblood.tests.sensor: peer REQ telemetry is served inline and records the reply send",
+        "meshblood.tests.sensor: prefs and identity persist across begin",
+        "meshblood.tests.sensor: self advert carries the sensor type, name and prefs coordinates",
+        "meshblood.tests.sensor: setperm, get acl, io, erase, region commands and custom commands"
+      ],
+      "evidence": [
+        "docs/evidence/m4-slice22-23-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "267738123a0acb9ec47acb33affeac8a2b6f5365",
+      "notes": "Header translated alongside ROLE-SENSOR-0001; same deferred list.",
       "upstream_blob": "667ea61487808711dc694a09b631b2030b900667"
     },
     {
@@ -10229,19 +10288,40 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 45,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
+      "behaviour": "Host-verified TimeSeriesData/MinMaxAvg at 2677381 inside sensor_mesh.blood.",
+      "destination": "src/roles/sensor_mesh.blood",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.sensor: REQ GET_ACCESS_LIST returns admin-only 6-byte prefixes",
+        "meshblood.tests.sensor: REQ GET_AVG_MIN_MAX aggregates the registered series and gates on role",
+        "meshblood.tests.sensor: REQ GET_TELEMETRY_DATA builds voltage, sensors and temperature in order",
+        "meshblood.tests.sensor: REQ SUBSCRIBE and UNSUBSCRIBE manage subscriber state and the scope name",
+        "meshblood.tests.sensor: TimeSeriesData ring buffer records per interval and wraps",
+        "meshblood.tests.sensor: admin CLI over the air replies, echo and UTF-8 checks, plain text ignored",
+        "meshblood.tests.sensor: alerts arm, send, ACK-advance and cancel",
+        "meshblood.tests.sensor: anonymous admin login creates an admin client and queues a path return",
+        "meshblood.tests.sensor: constructor defaults and ver/role/board CLI",
+        "meshblood.tests.sensor: control DISCOVER_REQ answers with a zero-hop sensor response",
+        "meshblood.tests.sensor: forwarding policy, peer search cap, path storage and delays",
+        "meshblood.tests.sensor: login password mapping (read-only, guest, blank ACL member)",
+        "meshblood.tests.sensor: loop pushes telemetry deltas to subscribers and strips GPS for shared logins",
+        "meshblood.tests.sensor: loop timers \u2014 advert, temp radio, lazy ACL save, poll interval",
+        "meshblood.tests.sensor: peer REQ telemetry is served inline and records the reply send",
+        "meshblood.tests.sensor: prefs and identity persist across begin",
+        "meshblood.tests.sensor: self advert carries the sensor type, name and prefs coordinates",
+        "meshblood.tests.sensor: setperm, get acl, io, erase, region commands and custom commands"
+      ],
+      "evidence": [
+        "docs/evidence/m4-slice22-23-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "267738123a0acb9ec47acb33affeac8a2b6f5365",
+      "notes": "Host-verified TimeSeriesData translation (ring buffer record_data + calc_min_max_avg with min/max/avg output).",
       "upstream_blob": "f6157f9afc746ff14561ce21fed42e7b994e7a32"
     },
     {
@@ -10252,19 +10332,40 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 29,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
+      "behaviour": "Host-verified TimeSeriesData/MinMaxAvg at 2677381 inside sensor_mesh.blood.",
+      "destination": "src/roles/sensor_mesh.blood",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.sensor: REQ GET_ACCESS_LIST returns admin-only 6-byte prefixes",
+        "meshblood.tests.sensor: REQ GET_AVG_MIN_MAX aggregates the registered series and gates on role",
+        "meshblood.tests.sensor: REQ GET_TELEMETRY_DATA builds voltage, sensors and temperature in order",
+        "meshblood.tests.sensor: REQ SUBSCRIBE and UNSUBSCRIBE manage subscriber state and the scope name",
+        "meshblood.tests.sensor: TimeSeriesData ring buffer records per interval and wraps",
+        "meshblood.tests.sensor: admin CLI over the air replies, echo and UTF-8 checks, plain text ignored",
+        "meshblood.tests.sensor: alerts arm, send, ACK-advance and cancel",
+        "meshblood.tests.sensor: anonymous admin login creates an admin client and queues a path return",
+        "meshblood.tests.sensor: constructor defaults and ver/role/board CLI",
+        "meshblood.tests.sensor: control DISCOVER_REQ answers with a zero-hop sensor response",
+        "meshblood.tests.sensor: forwarding policy, peer search cap, path storage and delays",
+        "meshblood.tests.sensor: login password mapping (read-only, guest, blank ACL member)",
+        "meshblood.tests.sensor: loop pushes telemetry deltas to subscribers and strips GPS for shared logins",
+        "meshblood.tests.sensor: loop timers \u2014 advert, temp radio, lazy ACL save, poll interval",
+        "meshblood.tests.sensor: peer REQ telemetry is served inline and records the reply send",
+        "meshblood.tests.sensor: prefs and identity persist across begin",
+        "meshblood.tests.sensor: self advert carries the sensor type, name and prefs coordinates",
+        "meshblood.tests.sensor: setperm, get acl, io, erase, region commands and custom commands"
+      ],
+      "evidence": [
+        "docs/evidence/m4-slice22-23-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "267738123a0acb9ec47acb33affeac8a2b6f5365",
+      "notes": "Header translated alongside ROLE-SENSOR-0003.",
       "upstream_blob": "6efa7834ad0225ab590b618d83c25d8b7ea9de93"
     },
     {
@@ -10287,7 +10388,7 @@
       "evidence": [],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "Not translated: examples/simple_sensor/main.cpp board binding is M5 (identity boot, sensors begin/loop, serial, RTC tick, display).",
       "upstream_blob": "5a99dcbf5f055ef38520bd77e4bb4d97d55f2b6e"
     },
     {

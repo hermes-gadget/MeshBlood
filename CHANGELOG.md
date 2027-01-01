@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.10 — 2027-01-01 (cold power-on boot evidence; pin 5c24cb984)
+
+- Pinned Blood-ESP32 `5c24cb984`: cold power-on boot recorded on the Heltec V4 (ESP_RST_POWERON in
+  NVS after a hand unplug/replug) and the first heap attempt's trap documented.
+- docs/toolchain-feasibility.md: cold-boot and heap rows.
+
 ## 0.0.9 — 2027-01-01 (Blood-ESP32 Phase D pin)
 
 - Pinned Blood-ESP32 `ecd949451` (Phase D): non-trivial `@export` functions compile, link into an

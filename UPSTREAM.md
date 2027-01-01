@@ -61,8 +61,8 @@ trees, and `examples/` holds the six roles: `companion_radio`, `simple_repeater`
   was run with this binary; a local study copy of the v0.0.25 tree on a private Forge branch (not an
   upstream commit) was read alongside it. Neither is an upstream baseline for pinning.
 
-MeshBlood pins **Blood-ESP32** commit `ecd949451` (Phase D; a development pin, not a release),
-after `04de073` (Phase C) and the documentation-only commits between them.
+MeshBlood pins **Blood-ESP32** commit `5c24cb984` (Phase D compiler `ecd949451` plus documentation
+and cold-boot evidence commits after it; a development pin, not a release).
 
 ## Toolchain (to pin in M1)
 
@@ -115,4 +115,4 @@ public heads of MeshCore `main`, Blood `dev` and Blood-ESP32 `main` through the 
 exits non-zero when a newer head is observed. It never fetches into the tree or moves a pin.
 
 Latest run (2027-01-01): MeshCore `main` is the pin; Blood `dev` has a newer head
-`3399ca87435428073cce844229d14c20bdd4ac9c` (observed only — the pin stays at `f7d9eb3e`); Blood-ESP32 `main` is the pinned `ecd949451`.
+`3399ca87435428073cce844229d14c20bdd4ac9c` (observed only — the pin stays at `f7d9eb3e`); Blood-ESP32 `main` is the pinned `5c24cb984`.

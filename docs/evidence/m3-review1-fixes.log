@@ -1,0 +1,11 @@
+# M3 review 1 fixes (B1, B2, B3) controller run at the revision under re-review
+# date: 2027-01-01T22:13:15Z
+# compiler: /tmp/blood-cb, BLOOD_NO_VERDICT_CACHE=1
+ok listed=0 picked=343 executed=343 passed=343 failed=0 skipped=0 refused=0
+# node_prefs_tests.blood: 16 (added: custom key access falls back to the real radio FEM gains; loading a legacy custom FEM key updates the radio and drops it from custom)
+# interfaces_tests.blood: 3 (added: MeshEventListener mutable arguments reach the caller)
+# lint: ok 0 lint findings on the four changed sources/tests
+# fixes: B1 NodePrefs.custom is DynamicConfigSerializer<RadioPrefsFallback>; the radio is custom.fallback.values; radio serialized via def_sub(radio, h.custom.fallback); is_dirty/clear_dirty use fallback values; get_radio/set_radio accessors; node_prefs tests moved p.radio.* to p.custom.fallback.values.*
+# B2 MeshEventListener on_channel_message_recv/on_discovered_contact take mut channel_details/mut contact (upstream non-const refs)
+# B3 docs/crypto-assurance.md added; docs/gates/M3.md wording 'vetted crypto use' -> 'cryptographic conformance'; SECURITY.md cryptography section; README crypto-assurance link
+# bookkeeping: mac_then_decrypt name corrected in docs/gates/M3.md; README test snapshot 200 -> 343

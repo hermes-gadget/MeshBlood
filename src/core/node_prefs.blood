@@ -24,7 +24,7 @@
 //    shape slice 13 uses for DynamicConfigSerializer;
 //  * NodePrefs holds `radio`, `gps`, `repeat`, `companion`, `custom`, `wifi`, `ui` as
 //    fields and its structure() def_subs them in upstream's key order, so the text and the
-//    key names are upstream's. NodePrefs has no `freq` of its own: it is `p.radio.freq`
+//    key names are upstream's. NodePrefs has no `freq` of its own: it is `p.custom.fallback.values.freq`
 //    (upstream `p.freq` was the storage the nested object pointed at).
 //
 // The structure() bodies, key names, order, defaults and the dirty-flag overrides are
@@ -436,6 +436,36 @@ impl meshblood.core.CommonRadioPrefs for RadioPrefs {
     }
 }
 
+// Upstream `NodePrefs() : ... custom(&radio)`: the companion's dynamic config serializer
+// has the radio as its KeyValueStore fallback, so setByKey/getByKey of `fem_rxgain` and
+// `fem_txgain` read/write the real RadioPrefs (CommonRadioPrefs::getByKey/setByKey) and
+// are NOT written into the custom config text. `values` is the shared RadioPrefs value:
+// NodePrefs owns the radio and this wrapper is a copy, so a NodePrefs caller binds the
+// fallback to the live radio through `NodePrefs.attach_custom_radio()` before use (and
+// `NodePrefs.set_custom_radio` stays the single source of truth for the radio fields).
+@derive(Copy)
+pub struct RadioPrefsFallback {
+    pub values: RadioPrefs,
+}
+
+pub fn RadioPrefsFallback.new() -> RadioPrefsFallback { RadioPrefsFallback { values: RadioPrefs.new() } }
+
+impl meshblood.core.ConfigSerializerHooks for RadioPrefsFallback {
+    fn structure(mut h: Self, mut c: ConfigContext) { h.values.structure(mut c) }
+    fn is_dirty(h: Self) -> bool { h.values.dirty }
+    fn clear_dirty(mut h: Self) { h.values.dirty = false }
+    fn mark_dirty(mut h: Self) { h.values.dirty = true }
+}
+
+impl meshblood.core.KeyValueStore for RadioPrefsFallback {
+    fn set_by_key(mut h: Self, key: str, value: str) -> bool {
+        common_radio_set_by_key(mut h.values, key, value)
+    }
+    fn get_by_key(mut h: Self, key: str, mut value: [u8]) -> bool {
+        common_radio_get_by_key(h.values, key, mut value)
+    }
+}
+
 // ── GpsPrefs (upstream NodePrefs::GPSPrefs) ──────────────────────────────────
 
 // Upstream `class GPSPrefs : public CommonGpsPrefs` defs the NodePrefs GPS/advert fields
@@ -790,11 +820,10 @@ pub struct NodePrefs {
     pub node_name: [u8; 32],              // "name"
     pub node_lat: f64,                    // "lat"
     pub node_lon: f64,                    // "lon"
-    pub radio: RadioPrefs,                // "radio"
     pub gps: GpsPrefs,                    // "gps"
     pub repeat: RepeatPrefs,              // "repeat"
     pub companion: CompanionPrefs,        // "comp"
-    pub custom: DynamicConfigSerializer<NoFallback>,  // "custom"
+    pub custom: DynamicConfigSerializer<RadioPrefsFallback>,  // "custom" + its fallback holds the "radio" object
     pub wifi: WifiPrefs,                  // "wifi"
     pub ui: UiPrefs,                      // "ui"
     pub client_repeat: u8,                // upstream `_client_repeat` (DEPRECATED, not serialised)
@@ -806,17 +835,23 @@ pub fn NodePrefs.new() -> NodePrefs {
         node_name: [0u8; 32],
         node_lat: 0.0f64,
         node_lon: 0.0f64,
-        radio: RadioPrefs.new(),
         gps: GpsPrefs.new(),
         repeat: RepeatPrefs.new(),
         companion: CompanionPrefs.new(),
-        custom: DynamicConfigSerializer.new(NoFallback.new()),
+        custom: DynamicConfigSerializer.new(RadioPrefsFallback.new()),
         wifi: WifiPrefs.new(),
         ui: UiPrefs.new(),
         client_repeat: 0u8,
         dirty: false,
     }
 }
+
+// Upstream `CommonRadioPrefs* getRadioPrefs() { return &radio; }` and the shared
+// `custom(&radio)` relationship: the radio IS `custom.fallback.values`. These helpers
+// copy it out / replace it whole (Blood has no interior pointers).
+pub fn NodePrefs.get_radio(p: NodePrefs) -> RadioPrefs { p.custom.fallback.values }
+
+pub fn NodePrefs.set_radio(mut p: NodePrefs, r: RadioPrefs) { p.custom.fallback.values = r }
 
 impl meshblood.core.ConfigSerializerHooks for NodePrefs {
     // Upstream NodePrefs::structure(): name, lat, lon, then the nested objects in this
@@ -826,7 +861,7 @@ impl meshblood.core.ConfigSerializerHooks for NodePrefs {
         c.def_str("name", mut h.node_name)
         c.def_f64("lat", mut h.node_lat)
         c.def_f64("lon", mut h.node_lon)
-        c.def_sub("radio", mut h.radio)
+        c.def_sub("radio", mut h.custom.fallback)
         c.def_sub("gps", mut h.gps)
         c.def_sub("repeat", mut h.repeat)
         c.def_sub("comp", mut h.companion)
@@ -839,13 +874,13 @@ impl meshblood.core.ConfigSerializerHooks for NodePrefs {
     // || radio.isDirty() || gps.isDirty() || custom.isDirty(); }`: repeat, companion, wifi
     // and ui are NOT in the override.
     fn is_dirty(h: Self) -> bool {
-        h.dirty || h.radio.dirty || h.gps.dirty || h.custom.dirty
+        h.dirty || h.custom.fallback.values.dirty || h.gps.dirty || h.custom.dirty
     }
 
     // Upstream `void NodePrefs::clearDirty() override`: base + radio + gps + custom.
     fn clear_dirty(mut h: Self) {
         h.dirty = false
-        h.radio.dirty = false
+        h.custom.fallback.values.dirty = false
         h.gps.dirty = false
         h.custom.dirty = false
     }

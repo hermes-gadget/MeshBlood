@@ -123,20 +123,20 @@ test "node_prefs: default values match upstream initialisers" {
     assert !p.dirty
 
     // RadioPrefs: every field defaults to 0
-    assert p.radio.freq == 0.0f32 && p.radio.bw == 0.0f32
-    assert p.radio.sf == 0u8 && p.radio.cr == 0u8
-    assert p.radio.cad_enabled == 0u8
-    assert p.radio.interference_threshold == 0u8
-    assert p.radio.rx_boosted_gain == 0u8
-    assert p.radio.radio_fem_rxgain == 0u8 && p.radio.radio_fem_txgain == 0u8
-    assert p.radio.tx_power_dbm == 0i8
-    assert p.radio.airtime_factor == 0.0f32
-    assert p.radio.rx_delay_base == 0.0f32
-    assert p.radio.tx_delay_factor == 0.0f32
-    assert p.radio.direct_tx_delay_factor == 0.0f32
-    assert p.radio.agc_reset_interval == 0u8
-    assert p.radio.path_hash_mode == 0u8 && p.radio.multi_acks == 0u8
-    assert !p.radio.dirty
+    assert p.custom.fallback.values.freq == 0.0f32 && p.custom.fallback.values.bw == 0.0f32
+    assert p.custom.fallback.values.sf == 0u8 && p.custom.fallback.values.cr == 0u8
+    assert p.custom.fallback.values.cad_enabled == 0u8
+    assert p.custom.fallback.values.interference_threshold == 0u8
+    assert p.custom.fallback.values.rx_boosted_gain == 0u8
+    assert p.custom.fallback.values.radio_fem_rxgain == 0u8 && p.custom.fallback.values.radio_fem_txgain == 0u8
+    assert p.custom.fallback.values.tx_power_dbm == 0i8
+    assert p.custom.fallback.values.airtime_factor == 0.0f32
+    assert p.custom.fallback.values.rx_delay_base == 0.0f32
+    assert p.custom.fallback.values.tx_delay_factor == 0.0f32
+    assert p.custom.fallback.values.direct_tx_delay_factor == 0.0f32
+    assert p.custom.fallback.values.agc_reset_interval == 0u8
+    assert p.custom.fallback.values.path_hash_mode == 0u8 && p.custom.fallback.values.multi_acks == 0u8
+    assert !p.custom.fallback.values.dirty
 
     // GpsPrefs: first-fix timeout and fence are -1 ("build default"), guard is on (1)
     assert p.gps.gps_enabled == 0u8
@@ -226,23 +226,23 @@ test "node_prefs: load_serial of a full config sets every field" {
     assert s.hooks.node_lat == 51.5f64
     assert s.hooks.node_lon == -0.12f64
 
-    assert s.hooks.radio.freq == 869.5f32
-    assert s.hooks.radio.bw == 125.0f32
-    assert s.hooks.radio.sf == 11u8
-    assert s.hooks.radio.cr == 5u8
-    assert s.hooks.radio.cad_enabled == 1u8
-    assert s.hooks.radio.interference_threshold == 7u8
-    assert s.hooks.radio.rx_boosted_gain == 1u8
-    assert s.hooks.radio.radio_fem_rxgain == 2u8
-    assert s.hooks.radio.radio_fem_txgain == 1u8
-    assert s.hooks.radio.tx_power_dbm == 14i8
-    assert s.hooks.radio.airtime_factor == 1.5f32
-    assert s.hooks.radio.rx_delay_base == 2.5f32
-    assert s.hooks.radio.tx_delay_factor == 0.5f32
-    assert s.hooks.radio.direct_tx_delay_factor == 1.25f32
-    assert s.hooks.radio.agc_reset_interval == 4u8
-    assert s.hooks.radio.path_hash_mode == 1u8
-    assert s.hooks.radio.multi_acks == 2u8
+    assert s.hooks.custom.fallback.values.freq == 869.5f32
+    assert s.hooks.custom.fallback.values.bw == 125.0f32
+    assert s.hooks.custom.fallback.values.sf == 11u8
+    assert s.hooks.custom.fallback.values.cr == 5u8
+    assert s.hooks.custom.fallback.values.cad_enabled == 1u8
+    assert s.hooks.custom.fallback.values.interference_threshold == 7u8
+    assert s.hooks.custom.fallback.values.rx_boosted_gain == 1u8
+    assert s.hooks.custom.fallback.values.radio_fem_rxgain == 2u8
+    assert s.hooks.custom.fallback.values.radio_fem_txgain == 1u8
+    assert s.hooks.custom.fallback.values.tx_power_dbm == 14i8
+    assert s.hooks.custom.fallback.values.airtime_factor == 1.5f32
+    assert s.hooks.custom.fallback.values.rx_delay_base == 2.5f32
+    assert s.hooks.custom.fallback.values.tx_delay_factor == 0.5f32
+    assert s.hooks.custom.fallback.values.direct_tx_delay_factor == 1.25f32
+    assert s.hooks.custom.fallback.values.agc_reset_interval == 4u8
+    assert s.hooks.custom.fallback.values.path_hash_mode == 1u8
+    assert s.hooks.custom.fallback.values.multi_acks == 2u8
 
     assert s.hooks.gps.gps_enabled == 1u8
     assert s.hooks.gps.gps_interval == 30u32
@@ -317,7 +317,7 @@ test "node_prefs: save -> load -> save is byte-identical" {
     assert np_bytes_eq(o1.output.view_of(), o2.output.view_of())
 
     // the second load restored the same values
-    assert s2.hooks.radio.freq == 869.5f32
+    assert s2.hooks.custom.fallback.values.freq == 869.5f32
     assert s2.hooks.gps.gps_fence == 500i32
     assert s2.hooks.companion.ble_pin == 123456u32
     assert s2.hooks.ui.ui_gps_action == 1u8
@@ -331,11 +331,11 @@ test "node_prefs: load_serial ignores unknown keys at both depths" {
     assert meshblood.core.ConfigSerializer.load_serial(mut s, mut r)
 
     assert np_str_is(s.hooks.node_name, "x")
-    assert s.hooks.radio.freq == 1.0f32
-    assert s.hooks.radio.sf == 7u8
+    assert s.hooks.custom.fallback.values.freq == 1.0f32
+    assert s.hooks.custom.fallback.values.sf == 7u8
     // the unknown keys change nothing: the untouched fields keep their defaults
-    assert s.hooks.radio.bw == 0.0f32
-    assert s.hooks.radio.cr == 0u8
+    assert s.hooks.custom.fallback.values.bw == 0.0f32
+    assert s.hooks.custom.fallback.values.cr == 0u8
     assert s.hooks.gps.gps_enabled == 1u8
     assert s.hooks.gps.gps_period == 0u32
     assert s.hooks.gps.gps_guard == 1u8
@@ -349,13 +349,13 @@ test "node_prefs: load_serial restores only the nested objects present" {
 
     assert meshblood.core.ConfigSerializer.load_serial(mut s, mut r)
 
-    assert s.hooks.radio.freq == 915.0f32
-    assert s.hooks.radio.bw == 250.0f32
-    assert s.hooks.radio.sf == 9u8
-    assert s.hooks.radio.cr == 7u8
-    assert s.hooks.radio.tx_power_dbm == 20i8
-    assert s.hooks.radio.multi_acks == 0u8
-    assert s.hooks.radio.airtime_factor == 0.0f32
+    assert s.hooks.custom.fallback.values.freq == 915.0f32
+    assert s.hooks.custom.fallback.values.bw == 250.0f32
+    assert s.hooks.custom.fallback.values.sf == 9u8
+    assert s.hooks.custom.fallback.values.cr == 7u8
+    assert s.hooks.custom.fallback.values.tx_power_dbm == 20i8
+    assert s.hooks.custom.fallback.values.multi_acks == 0u8
+    assert s.hooks.custom.fallback.values.airtime_factor == 0.0f32
 
     assert s.hooks.gps.gps_enabled == 1u8
     assert s.hooks.gps.gps_period == 300u32
@@ -418,13 +418,13 @@ test "node_prefs: dirty flag ORs radio, gps and custom only" {
     assert !meshblood.core.ConfigSerializer.is_dirty(s)
 
     // radio's flag is
-    s.hooks.radio.dirty = true
+    s.hooks.custom.fallback.values.dirty = true
     assert meshblood.core.ConfigSerializer.is_dirty(s)
 
     // clearDirty clears the base, radio, gps and custom flags, not repeat's
     s.hooks.dirty = true
     meshblood.core.ConfigSerializer.clear_dirty(mut s)
-    assert !s.hooks.dirty && !s.hooks.radio.dirty && !s.hooks.gps.dirty && !s.hooks.custom.dirty
+    assert !s.hooks.dirty && !s.hooks.custom.fallback.values.dirty && !s.hooks.gps.dirty && !s.hooks.custom.dirty
     assert !meshblood.core.ConfigSerializer.is_dirty(s)
     assert s.hooks.repeat.dirty
 
@@ -494,9 +494,9 @@ test "node_prefs: radio accessors write the parent fields and mark dirty" {
     // inside its `#if 0`): rx_boosted_gain, radio_fem_rxgain and radio_fem_txgain are
     // independent settings and round trip under rxgain / fem_rxgain / fem_txgain.
     let s: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
-    s.hooks.radio.rx_boosted_gain = 0u8
-    s.hooks.radio.radio_fem_rxgain = 1u8
-    s.hooks.radio.radio_fem_txgain = 0u8
+    s.hooks.custom.fallback.values.rx_boosted_gain = 0u8
+    s.hooks.custom.fallback.values.radio_fem_rxgain = 1u8
+    s.hooks.custom.fallback.values.radio_fem_txgain = 0u8
     let o: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
     assert meshblood.core.ConfigSerializer.save_serial(mut s, mut o)
     assert np_contains(o.output.view_of(), "rxgain:0")
@@ -505,13 +505,13 @@ test "node_prefs: radio accessors write the parent fields and mark dirty" {
 
     let r2: meshblood.core.MemoryStream = np_reader("{radio:{rxgain:1,fem_rxgain:0,fem_txgain:1}}")
     let s2: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
-    s2.hooks.radio.rx_boosted_gain = 0u8
-    s2.hooks.radio.radio_fem_rxgain = 1u8
-    s2.hooks.radio.radio_fem_txgain = 0u8
+    s2.hooks.custom.fallback.values.rx_boosted_gain = 0u8
+    s2.hooks.custom.fallback.values.radio_fem_rxgain = 1u8
+    s2.hooks.custom.fallback.values.radio_fem_txgain = 0u8
     assert meshblood.core.ConfigSerializer.load_serial(mut s2, mut r2)
-    assert s2.hooks.radio.rx_boosted_gain == 1u8
-    assert s2.hooks.radio.radio_fem_rxgain == 0u8
-    assert s2.hooks.radio.radio_fem_txgain == 1u8
+    assert s2.hooks.custom.fallback.values.rx_boosted_gain == 1u8
+    assert s2.hooks.custom.fallback.values.radio_fem_rxgain == 0u8
+    assert s2.hooks.custom.fallback.values.radio_fem_txgain == 1u8
 }
 
 test "node_prefs: gps accessors report unset values as none" {
@@ -622,3 +622,51 @@ test "node_prefs: strings truncate at the upstream buffer sizes" {
     assert w.get_wifi_ssid() == "test"
     assert meshblood.core.WifiPrefs.get_wifi_ssid(w) == "test"
 }
+
+// ── custom(&radio) fallback (M3 review 1 finding B1) ─────────────────────────
+
+test "node_prefs: custom key access falls back to the real radio FEM gains" {
+    let p: meshblood.core.NodePrefs = meshblood.core.NodePrefs.new()
+    // setByKey of the two FEM keys goes to CommonRadioPrefs::setByKey on the live radio.
+    assert p.custom.set_by_key("fem_rxgain", "2")
+    assert p.custom.set_by_key("fem_txgain", "3")
+    assert p.get_radio().radio_fem_rxgain == 2u8
+    assert p.get_radio().radio_fem_txgain == 3u8
+    assert p.custom.fallback.values.dirty
+    assert meshblood.core.ConfigSerializerHooks.is_dirty(p)
+    // getByKey reads them back from the radio, not from the custom text.
+    let buf: [u8; 16] = [0u8; 16]
+    assert p.custom.get_by_key("fem_rxgain", mut buf) && np_str_is(buf, "2")
+    let buf2: [u8; 16] = [0u8; 16]
+    assert p.custom.get_by_key("fem_txgain", mut buf2) && np_str_is(buf2, "3")
+    // unknown keys stay in the custom config text
+    assert p.custom.set_by_key("foo", "bar")
+    assert p.custom.dirty
+    // ... and save through the radio / custom sections, not both
+    let out: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    let s: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = meshblood.core.ConfigSerializer { hooks: p }
+    assert meshblood.core.ConfigSerializer.save_serial(mut s, mut out)
+    let txt: [u8] = out.output.view_of()
+    assert np_contains(txt, "fem_rxgain:2") && np_contains(txt, "fem_txgain:3")
+    assert np_contains(txt, "custom:{foo:\"bar\"}") && !np_contains(txt, "fem_rxgain:\"2\"")
+}
+
+test "node_prefs: loading a legacy custom FEM key updates the radio and drops it from custom" {
+    // A file written when custom was a plain blob: fem_rxgain lives inside the custom section.
+    let text: str = "{name:\"n\",lat:0.0,lon:0.0,radio:{freq:869.5,bw:125.0,sf:11,cr:5,cad:0,int_thr:0,rxgain:0,fem_rxgain:0,fem_txgain:0,tx:14,af:1.0,rxdelay:0.0,f_txdelay:0.0,d_txdelay:0.0,agc_int:0,hash_mode:0,multi_ack:0},gps:{en:0,int:0,period:0,adv_loc:0,ffix:-1,fence:-1,guard:1},repeat:{disable:1},comp:{auto_max:0,defs_nm:\"\",defs_key:\"\",pin:0,ble_name:\"\",buzz_q:0,vibe_q:0,auto_add:0,man_add:0,tel_base:0,tel_loc:0,tel_env:0,tz_offset:0.0,adc_mult:0.0},custom:{fem_rxgain:\"6\",keep:\"me\"},wifi:{ssid:\"\",pwd:\"\",enabled:1},ui:{show_clock:0,auto_off:15000,bl_dly:5,bl_keys:1,bl_msgs:0,max_partial:0,off_blank:0,off_keep_msgs:1,nd_name:1,gps_act:0}}"
+    let r: meshblood.core.MemoryStream = np_reader(text)
+    let s: meshblood.core.ConfigSerializer<meshblood.core.NodePrefs> = np_serializer()
+    assert meshblood.core.ConfigSerializer.load_serial(mut s, mut r)
+    assert s.hooks.get_radio().radio_fem_rxgain == 6u8
+    assert s.hooks.custom.fallback.values.dirty
+    let buf: [u8; 16] = [0u8; 16]
+    assert s.hooks.custom.get_by_key("keep", mut buf) && np_str_is(buf, "me")
+    // re-save: fem_rxgain appears once, in the radio section; keep stays in custom
+    let out: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    assert meshblood.core.ConfigSerializer.save_serial(mut s, mut out)
+    let txt: [u8] = out.output.view_of()
+    assert np_contains(txt, "fem_rxgain:6")
+    assert np_contains(txt, "custom:{keep:\"me\"}")
+    assert !np_contains(txt, "fem_rxgain:\"6\"")
+}
+

@@ -1,0 +1,18 @@
+# M2 slice 2 test record (controller run)
+# date: 2027-01-01T17:13:29Z
+# compiler: /tmp/blood-cb (Blood-ESP32 6cad219c3-derived, pinned in UPSTREAM.md)
+# command: BLOOD_STD_STORE=/tmp/stdstore-cb blood test tests/unit/routing_policy_tests.blood tests/unit/utf8_helpers_tests.blood
+# ---
+ok listed=0 picked=30 executed=30 passed=30 failed=0 skipped=0 refused=0
+# ---
+# controller oracle: unmodified upstream src/helpers/RoutingPolicy.h + src/Packet.cpp
+#   g++ -std=c++17 -I meshcore-upstream/src -I tools/oracle tools/oracle/routing_policy_oracle.cpp meshcore-upstream/src/Packet.cpp
+unscoped0=1
+scoped_h0=0 scoped_h1=0 scoped_h2=0 scoped_h3=0 
+up2=0 up3=1
+route=0,0,1,2,3 scope=0,2,1,2
+# controller oracle: unmodified upstream src/helpers/UTF8Helpers.h
+#   g++ -std=c++17 -I meshcore-upstream/src tools/oracle/utf8_oracle.cpp
+len=24 p24=24 p23=20
+1 1 1 1 1
+pad_ok=1 pad_zeros=1 pad_ext=1 pad_2ext=0 pad_ctrl=0 pad_surrogate=1

@@ -1,0 +1,212 @@
+// Unit tests for meshblood.core.UTF8Helpers: upstream src/helpers/UTF8Helpers.h and
+// test/test_utf8_helpers/test_utf8_helpers.cpp
+// (pinned at 0ec908371c9e3e6c9244edff323990cfcf794a88).
+//
+// Contract: docs/core-translation.md, "src/core/utf8_helpers.blood".
+// Upstream passes NUL-terminated C strings and sizeof(array) (which includes the trailing
+// NUL); the byte buffers below are the string content only, because a Blood slice is
+// bounded by its length and the contract drops the terminator.
+// Authored against the contract; not compiled or run by the author.
+namespace meshblood.tests;
+
+// ---------------------------------------------------------------------------
+// is_utf8_continuation
+// ---------------------------------------------------------------------------
+
+test "is_utf8_continuation accepts 0x80..=0xBF only" {
+    let b: u64 = 0x80u64
+    while b <= 0xBFu64 {
+        assert meshblood.core.is_utf8_continuation(b.to_u8())
+        b += 1u64
+    }
+    assert !meshblood.core.is_utf8_continuation(0xC0u8)
+    assert !meshblood.core.is_utf8_continuation(0xC1u8)
+    assert !meshblood.core.is_utf8_continuation(0x7Fu8)
+    assert !meshblood.core.is_utf8_continuation(0x00u8)
+    assert !meshblood.core.is_utf8_continuation(0xFFu8)
+}
+
+// ---------------------------------------------------------------------------
+// valid_utf8_prefix_length: upstream test_utf8_helpers.cpp cases
+// ---------------------------------------------------------------------------
+
+test "valid_utf8_prefix_length keeps complete name within limit (KeepsCompleteNameWithinLimit)" {
+    // "Example RPT " = 12 ASCII bytes, then U+1F50B (F0 9F 94 8B),
+    // U+1F1F5 (F0 9F 87 B5), U+1F1F1 (F0 9F 87 B1); 24 bytes, no terminator.
+    let name: [u8] = [0x45u8, 0x78u8, 0x61u8, 0x6Du8, 0x70u8, 0x6Cu8, 0x65u8, 0x20u8, 0x52u8, 0x50u8, 0x54u8, 0x20u8, 0xF0u8, 0x9Fu8, 0x94u8, 0x8Bu8, 0xF0u8, 0x9Fu8, 0x87u8, 0xB5u8, 0xF0u8, 0x9Fu8, 0x87u8, 0xB1u8]
+    assert name.len() == 24u64
+    assert meshblood.core.valid_utf8_prefix_length(name, 24u64) == 24u64
+}
+
+test "valid_utf8_prefix_length stops before code point crossing limit (StopsBeforeCodePointCrossingLimit)" {
+    // Same 24-byte content as KeepsCompleteNameWithinLimit; max_bytes 23 cuts inside the
+    // final 4-byte sequence, so the prefix ends at byte 20.
+    let name: [u8] = [0x45u8, 0x78u8, 0x61u8, 0x6Du8, 0x70u8, 0x6Cu8, 0x65u8, 0x20u8, 0x52u8, 0x50u8, 0x54u8, 0x20u8, 0xF0u8, 0x9Fu8, 0x94u8, 0x8Bu8, 0xF0u8, 0x9Fu8, 0x87u8, 0xB5u8, 0xF0u8, 0x9Fu8, 0x87u8, 0xB1u8]
+    assert meshblood.core.valid_utf8_prefix_length(name, 23u64) == 20u64
+}
+
+test "valid_utf8_prefix_length rejects malformed and truncated sequences (RejectsMalformedAndTruncatedSequences)" {
+    // Overlong lead 0xC0: the leading 'A' is the whole valid prefix.
+    let overlong: [u8] = [0x41u8, 0xC0u8, 0xAFu8]
+    assert meshblood.core.valid_utf8_prefix_length(overlong, 3u64) == 1u64
+
+    // UTF-16 surrogate ED A0 80: second byte 0xA0 > 0x9F rejects the sequence.
+    let surrogate: [u8] = [0x41u8, 0xEDu8, 0xA0u8, 0x80u8]
+    assert meshblood.core.valid_utf8_prefix_length(surrogate, 4u64) == 1u64
+
+    // Above U+10FFFF: F4 90 80 80, second byte 0x90 > 0x8F rejects the sequence.
+    let out_of_range: [u8] = [0x41u8, 0xF4u8, 0x90u8, 0x80u8, 0x80u8]
+    assert meshblood.core.valid_utf8_prefix_length(out_of_range, 5u64) == 1u64
+
+    // 4-byte sequence cut short by the end of the buffer.
+    let truncated: [u8] = [0x41u8, 0xF0u8, 0x9Fu8]
+    assert meshblood.core.valid_utf8_prefix_length(truncated, 3u64) == 1u64
+}
+
+test "valid_utf8_prefix_length rejects an unexpected continuation byte (RejectsUnexpectedContinuationByte)" {
+    let invalid: [u8] = [0x41u8, 0x80u8, 0x42u8]
+    assert meshblood.core.valid_utf8_prefix_length(invalid, 3u64) == 1u64
+}
+
+test "valid_utf8_prefix_length stops at empty input, max_bytes, NUL and other lead bytes" {
+    let empty: [u8] = []
+    assert meshblood.core.valid_utf8_prefix_length(empty, 24u64) == 0u64
+
+    let ascii: [u8] = [0x61u8, 0x62u8, 0x63u8]
+    assert meshblood.core.valid_utf8_prefix_length(ascii, 0u64) == 0u64
+    assert meshblood.core.valid_utf8_prefix_length(ascii, 2u64) == 2u64
+    // The slice is shorter than max_bytes: the slice length is the bound.
+    assert meshblood.core.valid_utf8_prefix_length(ascii, 24u64) == 3u64
+
+    // A NUL inside the slice stops the scan exactly like upstream's terminator.
+    let nul_mid: [u8] = [0x61u8, 0x62u8, 0x00u8, 0x63u8]
+    assert meshblood.core.valid_utf8_prefix_length(nul_mid, 4u64) == 2u64
+
+    // A NUL in a continuation position fails the sequence.
+    let nul_in_sequence: [u8] = [0x41u8, 0xC2u8, 0x00u8, 0x41u8]
+    assert meshblood.core.valid_utf8_prefix_length(nul_in_sequence, 4u64) == 1u64
+
+    // Unsupported lead bytes: a bare continuation byte, and 0xF5 above the table.
+    let lone_continuation: [u8] = [0x41u8, 0x80u8]
+    assert meshblood.core.valid_utf8_prefix_length(lone_continuation, 2u64) == 1u64
+    let too_high: [u8] = [0x41u8, 0xF5u8, 0x80u8, 0x80u8, 0x80u8]
+    assert meshblood.core.valid_utf8_prefix_length(too_high, 5u64) == 1u64
+
+    // 3- and 4-byte overlong second-byte rejections: E0 80 80 and F0 80 80 80.
+    let e0_overlong: [u8] = [0x41u8, 0xE0u8, 0x80u8, 0x80u8]
+    assert meshblood.core.valid_utf8_prefix_length(e0_overlong, 4u64) == 1u64
+    let f0_overlong: [u8] = [0x41u8, 0xF0u8, 0x80u8, 0x80u8, 0x80u8]
+    assert meshblood.core.valid_utf8_prefix_length(f0_overlong, 5u64) == 1u64
+}
+
+// ---------------------------------------------------------------------------
+// is_valid_utf8_text_and_padding
+// ---------------------------------------------------------------------------
+
+test "is_valid_utf8_text_and_padding accepts plain ASCII text" {
+    let text: [u8] = [0x48u8, 0x65u8, 0x6Cu8, 0x6Cu8, 0x6Fu8, 0x20u8, 0x52u8, 0x50u8, 0x54u8]
+    assert meshblood.core.is_valid_utf8_text_and_padding(text)
+    let empty: [u8] = []
+    assert meshblood.core.is_valid_utf8_text_and_padding(empty)
+}
+
+test "is_valid_utf8_text_and_padding accepts a NUL followed by zero padding" {
+    let padded: [u8] = [0x41u8, 0x42u8, 0x00u8, 0x00u8, 0x00u8]
+    assert meshblood.core.is_valid_utf8_text_and_padding(padded)
+    // A lone NUL, and a buffer that is all padding.
+    let only_nul: [u8] = [0x00u8]
+    assert meshblood.core.is_valid_utf8_text_and_padding(only_nul)
+    let all_zero: [u8] = [0x00u8, 0x00u8, 0x00u8]
+    assert meshblood.core.is_valid_utf8_text_and_padding(all_zero)
+    // Ending right after the NUL (no padding bytes) is valid too.
+    let no_padding: [u8] = [0x41u8, 0x00u8]
+    assert meshblood.core.is_valid_utf8_text_and_padding(no_padding)
+}
+
+test "is_valid_utf8_text_and_padding allows one extended attempt byte right after the NUL" {
+    // The byte at null_pos + 1 may be 0x04..=0xFE (first >= 4 && first != 0xFF).
+    let min_attempt: [u8] = [0x41u8, 0x00u8, 0x04u8]
+    assert meshblood.core.is_valid_utf8_text_and_padding(min_attempt)
+    let max_attempt: [u8] = [0x41u8, 0x00u8, 0xFEu8]
+    assert meshblood.core.is_valid_utf8_text_and_padding(max_attempt)
+    // 0x80 is accepted here: the byte is range-checked as an attempt byte, not decoded.
+    let continuation_like: [u8] = [0x41u8, 0x00u8, 0x80u8]
+    assert meshblood.core.is_valid_utf8_text_and_padding(continuation_like)
+
+    // 0xFF is never accepted.
+    let ff: [u8] = [0x41u8, 0x00u8, 0xFFu8]
+    assert !meshblood.core.is_valid_utf8_text_and_padding(ff)
+    // Values below 4 are not attempt bytes.
+    let too_low: [u8] = [0x41u8, 0x00u8, 0x03u8]
+    assert !meshblood.core.is_valid_utf8_text_and_padding(too_low)
+
+    // Only ONE attempt byte: a second non-zero byte after the NUL is rejected.
+    let two: [u8] = [0x41u8, 0x00u8, 0x04u8, 0x04u8]
+    assert !meshblood.core.is_valid_utf8_text_and_padding(two)
+    // The attempt byte must sit at null_pos + 1; after a zero padding byte it is rejected.
+    let late: [u8] = [0x41u8, 0x00u8, 0x00u8, 0x04u8]
+    assert !meshblood.core.is_valid_utf8_text_and_padding(late)
+}
+
+test "is_valid_utf8_text_and_padding rejects a non-zero byte later in the padding" {
+    let bad: [u8] = [0x41u8, 0x42u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8]
+    assert !meshblood.core.is_valid_utf8_text_and_padding(bad)
+    let bad_ascii: [u8] = [0x41u8, 0x00u8, 0x00u8, 0x41u8]
+    assert !meshblood.core.is_valid_utf8_text_and_padding(bad_ascii)
+}
+
+test "is_valid_utf8_text_and_padding rejects control characters except tab, LF and CR" {
+    let soh: [u8] = [0x41u8, 0x01u8, 0x42u8]
+    assert !meshblood.core.is_valid_utf8_text_and_padding(soh)
+    let us: [u8] = [0x1Fu8]
+    assert !meshblood.core.is_valid_utf8_text_and_padding(us)
+    // 0x7F is not below 0x20, so upstream accepts it.
+    let del_byte: [u8] = [0x41u8, 0x7Fu8]
+    assert meshblood.core.is_valid_utf8_text_and_padding(del_byte)
+
+    let tab: [u8] = [0x41u8, 0x09u8, 0x42u8]
+    assert meshblood.core.is_valid_utf8_text_and_padding(tab)
+    let lf: [u8] = [0x41u8, 0x0Au8, 0x42u8]
+    assert meshblood.core.is_valid_utf8_text_and_padding(lf)
+    let cr: [u8] = [0x41u8, 0x0Du8, 0x42u8]
+    assert meshblood.core.is_valid_utf8_text_and_padding(cr)
+}
+
+test "is_valid_utf8_text_and_padding rejects invalid continuation bytes and lead bytes" {
+    // 0xC2 expects a continuation; 0x41 ('A') is not one.
+    let bad_cont: [u8] = [0xC2u8, 0x41u8]
+    assert !meshblood.core.is_valid_utf8_text_and_padding(bad_cont)
+    // A continuation byte in lead position is an unsupported encoding.
+    let lone: [u8] = [0x80u8]
+    assert !meshblood.core.is_valid_utf8_text_and_padding(lone)
+    // 0xF5 and 0xC0 are outside the accepted lead-byte table.
+    let f5: [u8] = [0xF5u8, 0x80u8, 0x80u8, 0x80u8]
+    assert !meshblood.core.is_valid_utf8_text_and_padding(f5)
+    let c0: [u8] = [0xC0u8, 0xAFu8]
+    assert !meshblood.core.is_valid_utf8_text_and_padding(c0)
+}
+
+test "is_valid_utf8_text_and_padding rejects truncated multi-byte sequences" {
+    let two_byte: [u8] = [0x41u8, 0xC2u8]
+    assert !meshblood.core.is_valid_utf8_text_and_padding(two_byte)
+    let three_byte: [u8] = [0x41u8, 0xE2u8, 0x82u8]
+    assert !meshblood.core.is_valid_utf8_text_and_padding(three_byte)
+    let four_byte: [u8] = [0x41u8, 0xF0u8, 0x9Fu8, 0x94u8]
+    assert !meshblood.core.is_valid_utf8_text_and_padding(four_byte)
+}
+
+test "is_valid_utf8_text_and_padding accepts the surrogate ED A0 80 (no surrogate check upstream)" {
+    // Upstream isValidUtf8TextAndPadding applies the lead-byte table and continuation
+    // rules only; the overlong/surrogate second-byte checks live in validUtf8PrefixLength.
+    // This test documents the upstream behaviour, preserved deliberately.
+    let surrogate: [u8] = [0xEDu8, 0xA0u8, 0x80u8]
+    assert meshblood.core.is_valid_utf8_text_and_padding(surrogate)
+    let overlong: [u8] = [0xE0u8, 0x80u8, 0x80u8]
+    assert meshblood.core.is_valid_utf8_text_and_padding(overlong)
+}
+
+test "is_valid_utf8_text_and_padding accepts valid multi-byte UTF-8 text" {
+    // U+00E9 (2 bytes), U+20AC (3 bytes), U+1F50B (4 bytes), then NUL padding.
+    let text: [u8] = [0xC3u8, 0xA9u8, 0xE2u8, 0x82u8, 0xACu8, 0xF0u8, 0x9Fu8, 0x94u8, 0x8Bu8, 0x00u8, 0x00u8]
+    assert meshblood.core.is_valid_utf8_text_and_padding(text)
+}

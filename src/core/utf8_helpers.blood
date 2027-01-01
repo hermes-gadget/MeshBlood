@@ -1,0 +1,164 @@
+// MeshBlood translation of upstream src/helpers/UTF8Helpers.h
+// (pinned at 0ec908371c9e3e6c9244edff323990cfcf794a88).
+//
+// Contract: docs/core-translation.md, "src/core/utf8_helpers.blood".
+//
+// Upstream works on NUL-terminated `const char*` / `const uint8_t*` buffers plus a byte
+// length. Blood slices carry no terminator, so the slice length is the byte bound and the
+// NUL checks stay as data checks: a zero byte still stops the prefix scan, and still
+// starts the padding region / fails a sequence in is_valid_utf8_text_and_padding exactly
+// as upstream treats it.
+// Authored against the contract; not compiled or run by the author.
+namespace meshblood.core;
+
+// Upstream isUtf8Continuation(): true for the bytes 10xxxxxx (0x80..=0xBF).
+pub fn is_utf8_continuation(byte: u8) -> bool {
+    (byte & 0xC0u8) == 0x80u8
+}
+
+// Upstream validUtf8PrefixLength(text, max_bytes): the byte length of the longest valid
+// UTF-8 prefix of `text` whose end does not pass `max_bytes`.
+//
+// Difference from upstream: `text` is a slice, so the scan stops at text.len() as well as
+// at the first zero byte. With the string content (terminator excluded) this matches
+// upstream; a NUL inside the slice still stops the scan as upstream's terminator does.
+//
+// Lead-byte table: <= 0x7F -> 1; 0xC2..=0xDF -> 2; 0xE0..=0xEF -> 3; 0xF0..=0xF4 -> 4;
+// any other lead byte stops the scan. A sequence must fit within max_bytes, every
+// continuation byte must exist, be non-zero and satisfy is_utf8_continuation, and the
+// second byte of a 3- or 4-byte sequence rejects overlongs and surrogates:
+//   E0 < 0xA0, ED > 0x9F, F0 < 0x90, F4 > 0x8F.
+pub fn valid_utf8_prefix_length(text: [u8], max_bytes: u64) -> u64 {
+    let n: u64 = text.len()
+    let offset: u64 = 0u64
+    while offset < n && text[offset] != 0u8 {
+        let first: u8 = text[offset]
+        let sequence_length: u64 = 0u64
+
+        if first <= 0x7Fu8 {
+            sequence_length = 1u64
+        } else if first >= 0xC2u8 && first <= 0xDFu8 {
+            sequence_length = 2u64
+        } else if first >= 0xE0u8 && first <= 0xEFu8 {
+            sequence_length = 3u64
+        } else if first >= 0xF0u8 && first <= 0xF4u8 {
+            sequence_length = 4u64
+        } else {
+            break
+        }
+
+        if offset + sequence_length > max_bytes {
+            break
+        }
+
+        let complete: bool = true
+        let i: u64 = 1u64
+        while i < sequence_length {
+            if offset + i >= n {
+                complete = false
+                break
+            }
+            let b: u8 = text[offset + i]
+            if b == 0u8 || !is_utf8_continuation(b) {
+                complete = false
+                break
+            }
+            i += 1u64
+        }
+        if !complete {
+            break
+        }
+
+        if sequence_length == 3u64 {
+            let second: u8 = text[offset + 1u64]
+            if first == 0xE0u8 && second < 0xA0u8 {
+                break
+            }
+            if first == 0xEDu8 && second > 0x9Fu8 {
+                break
+            }
+        } else if sequence_length == 4u64 {
+            let second: u8 = text[offset + 1u64]
+            if first == 0xF0u8 && second < 0x90u8 {
+                break
+            }
+            if first == 0xF4u8 && second > 0x8Fu8 {
+                break
+            }
+        }
+
+        offset += sequence_length
+    }
+    offset
+}
+
+// Upstream isValidUtf8TextAndPadding(data, len): validates the text up to the first NUL
+// and then the padding region after it.
+//
+// Before the first NUL: reject control characters below 0x20 except tab (0x09), LF
+// (0x0A) and CR (0x0D); decode with the same lead-byte table as
+// valid_utf8_prefix_length but with no overlong/surrogate second-byte checks (upstream
+// has none here); reject truncated sequences and non-continuation bytes.
+// After the first NUL: zero bytes are padding; only the byte at null_pos + 1 may instead
+// be a single "extended attempt byte" (offset == null_pos + 1 && first >= 4 &&
+// first != 0xFF); any other non-zero byte is rejected.
+pub fn is_valid_utf8_text_and_padding(data: [u8]) -> bool {
+    let n: u64 = data.len()
+    let offset: u64 = 0u64
+    let seen_null: bool = false
+    let null_pos: u64 = 0u64
+
+    while offset < n {
+        let first: u8 = data[offset]
+        if seen_null {
+            if first == 0u8 {
+                // OK, zero padding.
+                offset += 1u64
+            } else if offset == null_pos + 1u64 && first >= 4u8 && first != 0xFFu8 {
+                // OK, single extended attempt byte (see composeMsgPacket upstream).
+                offset += 1u64
+            } else {
+                // Error, non-zero padding encountered.
+                return false
+            }
+        } else {
+            if first == 0u8 {
+                seen_null = true
+                null_pos = offset
+                offset += 1u64
+            } else {
+                let sequence_length: u64 = 0u64
+                if first < 0x20u8 && first != 0x09u8 && first != 0x0Au8 && first != 0x0Du8 {
+                    // Control character.
+                    return false
+                } else if first <= 0x7Fu8 {
+                    sequence_length = 1u64
+                } else if first >= 0xC2u8 && first <= 0xDFu8 {
+                    sequence_length = 2u64
+                } else if first >= 0xE0u8 && first <= 0xEFu8 {
+                    sequence_length = 3u64
+                } else if first >= 0xF0u8 && first <= 0xF4u8 {
+                    sequence_length = 4u64
+                } else {
+                    // Unsupported UTF-8 encoding.
+                    return false
+                }
+
+                if offset + sequence_length > n {
+                    // Truncated sequence.
+                    return false
+                }
+                let i: u64 = 1u64
+                while i < sequence_length {
+                    if !is_utf8_continuation(data[offset + i]) {
+                        // Invalid UTF-8 encoding.
+                        return false
+                    }
+                    i += 1u64
+                }
+                offset += sequence_length
+            }
+        }
+    }
+    true
+}

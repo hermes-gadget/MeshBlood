@@ -1,0 +1,125 @@
+// Unit tests for meshblood.routing routing policy helpers, ported from upstream
+// test/test_routing_policy/test_routing_policy.cpp (pinned at
+// 0ec908371c9e3e6c9244edff323990cfcf794a88), plus a case for the upstream
+// "scope 0 counts as unscoped" rule with transport_codes[0] == 0.
+// Authored against the contract; not compiled or run by the author.
+namespace meshblood.tests;
+
+// Mirror of upstream makeFlood(): a transport flood packet gets transport_codes[0] = 1
+// because the scope-0 rule treats a zero code as unscoped.
+priv fn make_flood(route_type: u8, payload_type: u8, hops: u8) -> meshblood.core.Packet {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.header = route_type | (payload_type << meshblood.core.PH_TYPE_SHIFT)
+    p.set_path_hash_size_and_count(1u8, hops)
+    p.payload_len = 1u16
+    if route_type == meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD {
+        p.transport_codes[0u64] = 1u16
+    }
+    p
+}
+
+// ── FloodHopLimit ────────────────────────────────────────────────────────────
+
+test "unscoped flood is dropped at first hop when max unscoped is zero" {
+    let pkt: meshblood.core.Packet = make_flood(meshblood.core.ROUTE_TYPE_FLOOD, meshblood.core.PAYLOAD_TYPE_RESPONSE, 0u8)
+    assert meshblood.routing.is_flood_hop_limit_exceeded(pkt, 64u8, 0u8, 8u8)
+}
+
+test "scoped flood is forwarded when max unscoped is zero" {
+    for hops in 0u64..4u64 {
+        let pkt: meshblood.core.Packet = make_flood(meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD, meshblood.core.PAYLOAD_TYPE_RESPONSE, hops.to_u8())
+        assert !meshblood.routing.is_flood_hop_limit_exceeded(pkt, 64u8, 0u8, 8u8)
+    }
+}
+
+test "unscoped flood survives up to max unscoped hops" {
+    // matches the reported workaround: raising flood.max.unscoped to the expected hop count
+    let ok: meshblood.core.Packet = make_flood(meshblood.core.ROUTE_TYPE_FLOOD, meshblood.core.PAYLOAD_TYPE_RESPONSE, 2u8)
+    assert !meshblood.routing.is_flood_hop_limit_exceeded(ok, 64u8, 3u8, 8u8)
+
+    let too_far: meshblood.core.Packet = make_flood(meshblood.core.ROUTE_TYPE_FLOOD, meshblood.core.PAYLOAD_TYPE_RESPONSE, 3u8)
+    assert meshblood.routing.is_flood_hop_limit_exceeded(too_far, 64u8, 3u8, 8u8)
+}
+
+test "scoped flood still honours flood max and advert max" {
+    let beyond_max: meshblood.core.Packet = make_flood(meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD, meshblood.core.PAYLOAD_TYPE_RESPONSE, 5u8)
+    assert meshblood.routing.is_flood_hop_limit_exceeded(beyond_max, 5u8, 64u8, 8u8)
+
+    let advert: meshblood.core.Packet = make_flood(meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD, meshblood.core.PAYLOAD_TYPE_ADVERT, 8u8)
+    assert meshblood.routing.is_flood_hop_limit_exceeded(advert, 64u8, 64u8, 8u8)
+}
+
+// flood.max.unscoped=0 hits adverts too, well before flood_max_advert applies: a node
+// still advertising un-scoped is invisible past its immediate neighbours
+test "unscoped advert is also dropped at hop zero" {
+    let advert: meshblood.core.Packet = make_flood(meshblood.core.ROUTE_TYPE_FLOOD, meshblood.core.PAYLOAD_TYPE_ADVERT, 0u8)
+    assert meshblood.routing.is_flood_hop_limit_exceeded(advert, 64u8, 0u8, 8u8)
+
+    let scoped: meshblood.core.Packet = make_flood(meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD, meshblood.core.PAYLOAD_TYPE_ADVERT, 0u8)
+    assert !meshblood.routing.is_flood_hop_limit_exceeded(scoped, 64u8, 0u8, 8u8)
+}
+
+// Upstream's scope-0 rule: a TRANSPORT_FLOOD packet whose transport_codes[0] is zero is
+// treated as unscoped, so max_unscoped applies to it like any ROUTE_TYPE_FLOOD packet.
+test "transport flood with scope 0 counts as unscoped" {
+    let at_hop0: meshblood.core.Packet = make_flood(meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD, meshblood.core.PAYLOAD_TYPE_RESPONSE, 0u8)
+    at_hop0.transport_codes[0u64] = 0u16
+    assert meshblood.routing.is_flood_hop_limit_exceeded(at_hop0, 64u8, 0u8, 8u8)
+
+    let ok: meshblood.core.Packet = make_flood(meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD, meshblood.core.PAYLOAD_TYPE_RESPONSE, 2u8)
+    ok.transport_codes[0u64] = 0u16
+    assert !meshblood.routing.is_flood_hop_limit_exceeded(ok, 64u8, 3u8, 8u8)
+
+    let too_far: meshblood.core.Packet = make_flood(meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD, meshblood.core.PAYLOAD_TYPE_RESPONSE, 3u8)
+    too_far.transport_codes[0u64] = 0u16
+    assert meshblood.routing.is_flood_hop_limit_exceeded(too_far, 64u8, 3u8, 8u8)
+}
+
+// ── ReplyRoute ───────────────────────────────────────────────────────────────
+
+test "flood request gets a path return" {
+    assert meshblood.routing.choose_reply_route(true, false, false) == meshblood.routing.ReplyRoute.PathReturn
+    assert meshblood.routing.choose_reply_route(true, false, true) == meshblood.routing.ReplyRoute.PathReturn
+}
+
+test "direct request with supplied path replies direct" {
+    assert meshblood.routing.choose_reply_route(false, true, false) == meshblood.routing.ReplyRoute.DirectSupplied
+}
+
+// the reported bug: a DIRECT login (app already has a path) was answered by flooding, even
+// with an out_path stored. Under flood.max.unscoped=0 that reply never arrives.
+test "direct request with known out path replies direct" {
+    assert meshblood.routing.choose_reply_route(false, false, true) == meshblood.routing.ReplyRoute.DirectOutPath
+}
+
+test "supplied path wins over stored out path" {
+    assert meshblood.routing.choose_reply_route(false, true, true) == meshblood.routing.ReplyRoute.DirectSupplied
+}
+
+test "direct request with no return path falls back to flood" {
+    assert meshblood.routing.choose_reply_route(false, false, false) == meshblood.routing.ReplyRoute.Flood
+}
+
+// ── ReplyScope ───────────────────────────────────────────────────────────────
+
+test "mirrors the request scope when known" {
+    assert meshblood.routing.choose_reply_scope(true, false, false) == meshblood.routing.ReplyScope.Request
+    assert meshblood.routing.choose_reply_scope(true, false, true) == meshblood.routing.ReplyScope.Request
+}
+
+// un-scoped is itself a known scope, so mirror it. Replying scoped would change a path that
+// works today, and repeaters not holding our default Region would drop it anyway.
+test "replies unscoped to an unscoped flood even when a default scope exists" {
+    assert meshblood.routing.choose_reply_scope(false, true, true) == meshblood.routing.ReplyScope.None
+}
+
+// second half of the bug: a DIRECT request carries no transport codes, so recv_pkt_region is
+// always NULL. Un-scoped is dropped under flood.max.unscoped=0, and floods the mesh otherwise.
+test "falls back to default scope when request scope unknown" {
+    assert meshblood.routing.choose_reply_scope(false, false, true) == meshblood.routing.ReplyScope.Default
+}
+
+test "sends unscoped only when no scope is available at all" {
+    assert meshblood.routing.choose_reply_scope(false, false, false) == meshblood.routing.ReplyScope.None
+    assert meshblood.routing.choose_reply_scope(false, true, false) == meshblood.routing.ReplyScope.None
+}

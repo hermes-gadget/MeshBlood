@@ -174,3 +174,54 @@ Raw log: `docs/evidence/m2-slice1-tests.log`. Summary:
 
 `blood check` passes on all four modules; `blood lint` leaves two advice-level `manual_for_else`
 notes in `simple_mesh_tables.blood` (no errors).
+
+## Slice 2 modules
+
+### `src/routing/routing_policy.blood` — `helpers/RoutingPolicy.h`
+
+`NAMESPACE meshblood.routing`
+
+Enums (upstream variant names in parentheses; C++ scoped-style constants become enum variants):
+
+    pub enum ReplyRoute { PathReturn, DirectSupplied, DirectOutPath, Flood }
+    // REPLY_ROUTE_PATH_RETURN, REPLY_ROUTE_DIRECT_SUPPLIED, REPLY_ROUTE_DIRECT_OUT_PATH, REPLY_ROUTE_FLOOD
+    pub enum ReplyScope { Request, Default, None }
+    // REPLY_SCOPE_REQUEST, REPLY_SCOPE_DEFAULT, REPLY_SCOPE_NONE
+
+Functions (`pub`):
+
+- `is_flood_hop_limit_exceeded(p: meshblood.core.Packet, flood_max: u8, flood_max_unscoped: u8, flood_max_advert: u8) -> bool`
+  — exact upstream order of checks: `hops = path_hash_count`; `hops >= flood_max` -> true;
+  `route_type == FLOOD && hops >= flood_max_unscoped` -> true;
+  `route_type == TRANSPORT_FLOOD && transport_codes[0] == 0 && hops >= flood_max_unscoped` -> true
+  (scope 0 counts as unscoped); `payload_type == ADVERT && hops >= flood_max_advert` -> true; else
+  false. (Caller has already checked `is_route_flood()` upstream; the function itself does not.)
+- `choose_reply_route(inbound_is_flood: bool, have_supplied_path: bool, have_out_path: bool) -> ReplyRoute`
+  — flood -> PathReturn; supplied path -> DirectSupplied; stored out path -> DirectOutPath; else Flood.
+- `choose_reply_scope(request_scope_known: bool, request_was_unscoped_flood: bool, default_scope_known: bool) -> ReplyScope`
+  — known -> Request; unscoped flood -> None; default known -> Default; else None.
+
+### `src/core/utf8_helpers.blood` — `helpers/UTF8Helpers.h`
+
+`NAMESPACE meshblood.core`
+
+Upstream takes `const char*`/`const uint8_t*` plus a length. Blood takes slices and uses the slice
+length as the byte length; the C `' '` checks stay (a NUL byte inside the slice still terminates or
+fails a sequence exactly as upstream treats it).
+
+- `is_utf8_continuation(byte: u8) -> bool` — `(byte & 0xC0) == 0x80`.
+- `valid_utf8_prefix_length(text: [u8], max_bytes: u64) -> u64` — upstream `validUtf8PrefixLength`:
+  scan from 0 while `offset < text.len()` and `text[offset] != 0`; lead byte sets sequence length
+  (<=0x7F -> 1; 0xC2..=0xDF -> 2; 0xE0..=0xEF -> 3; 0xF0..=0xF4 -> 4; else break); break when
+  `offset + seq > max_bytes`; every continuation byte must exist (`offset + i < text.len()`), be
+  non-zero and satisfy `is_utf8_continuation`, else break; for length 3 reject overlongs
+  `E0 A0` and surrogates `ED > 9F`; for length 4 reject `F0 < 90` and `F4 > 8F`; else advance.
+  Returns the byte length of the valid prefix. (A slice shorter than `max_bytes` is bounded by its
+  length; upstream reads until its NUL, which is the same when the slice is the string content and
+  the NUL was excluded.)
+- `is_valid_utf8_text_and_padding(data: [u8]) -> bool` — upstream `isValidUtf8TextAndPadding`:
+  before the first NUL byte: reject control chars `< 0x20` except `\t`, `\n`, `\r`; decode with
+  the same lead-byte table (no overlong/surrogate second-byte checks here — upstream has none);
+  reject truncated sequences and bad continuation bytes. After the first NUL: zero bytes are
+  padding; the single byte immediately after the NUL may be an "extended attempt byte"
+  (`offset == null_pos + 1 && first >= 4 && first != 0xFF`); any other non-zero byte is false.

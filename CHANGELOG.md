@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.12 — 2027-01-01 (trap evidence; pin 6cad219c3)
+
+- Pinned Blood-ESP32 `6cad219c3`: overflow and bounds traps recorded on the Heltec V4.
+- docs/toolchain-feasibility.md: error-path row.
+
 ## 0.0.11 — 2027-01-01 (Phase F pin 5466e3cf6; heap works on the board)
 
 - Pinned Blood-ESP32 `5466e3cf6` (Phase F): Xtensa units/runtime emit `frame-pointer=none`

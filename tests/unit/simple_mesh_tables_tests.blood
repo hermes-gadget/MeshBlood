@@ -1,0 +1,158 @@
+// Unit tests for meshblood.routing.SimpleMeshTables, ported from upstream
+// test/test_mesh_tables/test_simple_mesh_tables.cpp (pinned at
+// 0ec908371c9e3e6c9244edff323990cfcf794a88), with extra cases for reset_stats, the ring
+// wrap at MAX_PACKET_HASHES and duplicate counter accumulation.
+// Authored against the contract; not compiled or run by the author.
+namespace meshblood.tests;
+
+// Build a packet that calculate_packet_hash() distinguishes by payload content.
+// header selects ROUTE_TYPE_FLOOD so is_route_direct() returns false.
+priv fn make_flood_packet(seed: u8) -> meshblood.core.Packet {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.header = meshblood.core.ROUTE_TYPE_FLOOD | (meshblood.core.PAYLOAD_TYPE_ACK << meshblood.core.PH_TYPE_SHIFT)
+    p.payload[0] = seed
+    p.payload_len = 1u16
+    p.path_len = 0u16
+    p
+}
+
+// header selects ROUTE_TYPE_DIRECT so is_route_direct() returns true.
+priv fn make_direct_packet(seed: u8) -> meshblood.core.Packet {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.header = meshblood.core.ROUTE_TYPE_DIRECT | (meshblood.core.PAYLOAD_TYPE_ACK << meshblood.core.PH_TYPE_SHIFT)
+    p.payload[0] = seed
+    p.payload_len = 1u16
+    p.path_len = 0u16
+    p
+}
+
+// ── was_seen: pure query ───────────────────────────────────────────────────────
+
+test "was_seen returns false for an unseen packet" {
+    let t: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let p: meshblood.core.Packet = make_flood_packet(0x01u8)
+    assert !t.was_seen(p)
+}
+
+test "was_seen is a pure query that does not insert" {
+    let t: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let p: meshblood.core.Packet = make_flood_packet(0x01u8)
+    assert !t.was_seen(p)
+    assert !t.was_seen(p)
+    assert t.num_flood_dups() == 0u32
+    assert t.num_direct_dups() == 0u32
+}
+
+// ── mark_seen + was_seen ───────────────────────────────────────────────────────
+
+test "mark_seen makes was_seen return true" {
+    let t: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let p: meshblood.core.Packet = make_flood_packet(0x01u8)
+    t.mark_seen(p)
+    assert t.was_seen(p)
+}
+
+test "mark_seen does not affect another packet" {
+    let t: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let p1: meshblood.core.Packet = make_flood_packet(0x01u8)
+    let p2: meshblood.core.Packet = make_flood_packet(0x02u8)
+    t.mark_seen(p1)
+    assert !t.was_seen(p2)
+}
+
+// Canonical pattern used at every onRecvPacket call site:
+//   if (!wasSeen(pkt)) { markSeen(pkt); process(pkt); }
+test "query then mark works correctly" {
+    let t: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let p: meshblood.core.Packet = make_flood_packet(0x01u8)
+    assert !t.was_seen(p)
+    t.mark_seen(p)
+    assert t.was_seen(p)
+}
+
+// ── dup stats ────────────────────────────────────────────────────────────────
+
+test "was_seen increments the flood duplicate stat" {
+    let t: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let p: meshblood.core.Packet = make_flood_packet(0x01u8)
+    t.mark_seen(p)
+    assert t.was_seen(p)
+    assert t.num_flood_dups() == 1u32
+    assert t.num_direct_dups() == 0u32
+}
+
+test "was_seen increments the direct duplicate stat" {
+    let t: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let p: meshblood.core.Packet = make_direct_packet(0x01u8)
+    t.mark_seen(p)
+    assert t.was_seen(p)
+    assert t.num_flood_dups() == 0u32
+    assert t.num_direct_dups() == 1u32
+}
+
+test "duplicate stats accumulate across repeated was_seen calls" {
+    let t: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let p: meshblood.core.Packet = make_flood_packet(0x01u8)
+    t.mark_seen(p)
+    assert t.was_seen(p)
+    assert t.was_seen(p)
+    assert t.was_seen(p)
+    assert t.num_flood_dups() == 3u32
+    assert t.num_direct_dups() == 0u32
+}
+
+test "reset_stats zeroes both duplicate counters" {
+    let t: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let flood: meshblood.core.Packet = make_flood_packet(0x01u8)
+    let direct: meshblood.core.Packet = make_direct_packet(0x02u8)
+    t.mark_seen(flood)
+    t.mark_seen(direct)
+    assert t.was_seen(flood)
+    assert t.was_seen(direct)
+    assert t.num_flood_dups() == 1u32
+    assert t.num_direct_dups() == 1u32
+
+    t.reset_stats()
+    assert t.num_flood_dups() == 0u32
+    assert t.num_direct_dups() == 0u32
+
+    // reset_stats clears only the counters: the recorded hashes and ring position stay.
+    assert t.was_seen(flood)
+    assert t.num_flood_dups() == 1u32
+    assert t.num_direct_dups() == 0u32
+}
+
+// ── clear ────────────────────────────────────────────────────────────────────
+
+test "clear removes the seen packet" {
+    let t: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let p: meshblood.core.Packet = make_flood_packet(0x01u8)
+    t.mark_seen(p)
+    assert t.was_seen(p)
+    t.clear(p)
+    assert !t.was_seen(p)
+}
+
+// ── ring wrap ────────────────────────────────────────────────────────────────
+
+test "ring wraps after max packet hashes" {
+    let t: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    assert meshblood.routing.MAX_PACKET_HASHES == 160u64
+
+    // 161 distinct packets: slot 0 is reused by the 161st mark, evicting the first packet.
+    for i in 0u64..161u64 {
+        let p: meshblood.core.Packet = make_flood_packet(i.to_u8())
+        t.mark_seen(p)
+    }
+
+    let oldest: meshblood.core.Packet = make_flood_packet(0u8)
+    assert !t.was_seen(oldest)
+
+    // The most recent 160 packets are all still present.
+    for i in 1u64..161u64 {
+        let p: meshblood.core.Packet = make_flood_packet(i.to_u8())
+        assert t.was_seen(p)
+    }
+    assert t.num_flood_dups() == 160u32
+    assert t.num_direct_dups() == 0u32
+}

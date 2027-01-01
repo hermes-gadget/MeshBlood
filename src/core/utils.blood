@@ -1,0 +1,116 @@
+// Utils.h / Utils.cpp non-crypto helpers for MeshBlood.
+// Upstream: src/Utils.h and src/Utils.cpp at 0ec908371c9e3e6c9244edff323990cfcf794a88.
+// Crypto (sha256, encrypt, decrypt, encryptThenMAC, MACThenDecrypt) is the M3 crypto
+// slice and RNG is a platform service seam (M5); only the hex/text helpers live here.
+namespace meshblood.core;
+
+// Upstream hexVal(char): 'A'..'F' -> 10..15, 'a'..'f' -> 10..15, '0'..'9' -> 0..9,
+// every other byte -> 0. It never rejects; callers rely on that quirk.
+priv fn hex_val(c: u8) -> u8 {
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10u8 }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10u8 }
+    if c >= '0' && c <= '9' { return c - '0' }
+    0u8
+}
+
+// Upstream isHexChar: `c == '0' || hexVal(c) > 0`. The special case for '0' is
+// upstream's (hexVal('0') is 0), so '0' is the only digit that would otherwise fail.
+pub fn is_hex_char(c: u8) -> bool {
+    c == '0' || hex_val(c) > 0u8
+}
+
+// Uppercase hex of `src`, exactly 2*src.len() characters.
+//
+// Difference from upstream: toHex writes into a caller buffer and NUL-terminates there;
+// Blood returns an owned `str` with no terminator, and the empty input gives "".
+//
+// Builder choice: the result is appended in place to a `str` with str.push_byte
+// (std.text.push_byte), which stores one ASCII byte from the std ASCII table with no
+// per-nibble heap allocation (the string grows geometrically). This mirrors
+// std/sys/fs.blood's push_vkey_escape, the std hex-writer pattern: a local
+// "0123456789abcdef" table, `(b >> 4u8).to_u64()` / `(b & 15u8).to_u64()` indices, and
+// `& 127u8` on the table byte to discharge push_byte's `requires b < 128` precondition.
+// That avoids both alternatives the contract sketched: a Vec<str> + std.text.join
+// route needs an owned one-character str per nibble (Vec<str> cannot hold views), and
+// std.text.from_utf8 needs a Vec<u8> plus a `fails { std.Malformed }` clause.
+pub fn to_hex(src: [u8]) -> str {
+    // Upstream `static const char hex_chars[] = "0123456789ABCDEF"`.
+    let hex: str = "0123456789ABCDEF"
+    let out: str = ""
+    let n: u64 = src.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = src[i]
+        let hi: u64 = (b >> 4u8).to_u64()
+        let lo: u64 = (b & 15u8).to_u64()
+        out.push_byte(hex.byte(hi) & 127u8)
+        out.push_byte(hex.byte(lo) & 127u8)
+        i += 1u64
+    }
+    out
+}
+
+// Upstream fromHex: false unless src_hex is exactly dest.len()*2 bytes (strlen in the
+// upstream, so embedded NULs are not possible); otherwise fills `dest` with
+// (hex_val(hi) << 4) | hex_val(lo). Any non-hex character maps to nibble 0 through
+// hex_val and is not rejected (upstream quirk preserved). On a length mismatch `dest`
+// is left untouched, as upstream returns before writing.
+pub fn from_hex(mut dest: [u8], src_hex: str) -> bool {
+    if src_hex.len() != dest.len() * 2u64 { return false }
+    let n: u64 = dest.len()
+    let i: u64 = 0u64
+    while i < n {
+        let hi: u8 = hex_val(src_hex.byte(i * 2u64))
+        let lo: u8 = hex_val(src_hex.byte(i * 2u64 + 1u64))
+        dest[i] = (hi << 4u8) | lo
+        i += 1u64
+    }
+    true
+}
+
+// Upstream isZeroes: true when every byte of the buffer is 0; an empty buffer is true.
+pub fn is_zeroes(buf: [u8]) -> bool {
+    let n: u64 = buf.len()
+    let i: u64 = 0u64
+    while i < n {
+        if buf[i] != 0u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+// Upstream parseTextParts mutates `text` in place: it writes NUL over up to max_num
+// separators and returns the number of part pointers, each NUL-terminated.
+//
+// Difference from upstream: `text` is not modified. Blood's Vec<str> holds owned text
+// only (Vec<view str> is the borrowed form, and the contract fixes the result type as
+// Vec<str>), so each part is an owned copy of the slice (str[start..end].clone()) and
+// stays valid after the caller drops `text`.
+//
+// Part boundaries match upstream exactly:
+//  - empty text -> no parts; max_num == 0 -> no parts.
+//  - each separator ends the current part and starts the next one; empty fields between
+//    adjacent separators are kept ("a,,b" -> ["a", "", "b"]).
+//  - at most max_num parts; everything after the max_num-th part's separator is dropped.
+//  - the scan stops at the end of the text, so a trailing separator does not start
+//    another empty part ("a," -> ["a"]) and a lone separator makes one empty part
+//    ("," -> [""]) - matching upstream's `while (*sp)` loop condition.
+// The separator is expected to be an ASCII byte (',' or '=' etc.); slicing a str at a
+// byte that is not a UTF-8 scalar boundary would trap, unlike upstream's byte scan.
+pub fn parse_text_parts(text: str, max_num: u64, separator: u8) -> Vec<str> {
+    let parts: Vec<str> = []
+    let n: u64 = text.len()
+    if max_num == 0u64 || n == 0u64 { return parts }
+    let sp: u64 = 0u64
+    let num: u64 = 0u64
+    while sp < n && num < max_num {
+        let start: u64 = sp
+        while sp < n && text.byte(sp) != separator {
+            sp += 1u64
+        }
+        parts.push(text[start..sp].clone())
+        num += 1u64
+        if sp < n { sp += 1u64 }
+    }
+    parts
+}

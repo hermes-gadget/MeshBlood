@@ -1,0 +1,216 @@
+// Unit tests for meshblood.core: MeshCore.h constants and the Utils hex/text helpers.
+// Ports upstream test/test_utils/test_tohex.cpp and the quirk/boundary cases fixed in
+// docs/core-translation.md (is_hex_char, from_hex length/invalid-char quirks,
+// is_zeroes, parse_text_parts limits and separators).
+// Authored against the contract; not compiled or run by the author.
+namespace meshblood.tests;
+
+// ---------------------------------------------------------------------------
+// MeshCore.h constants
+// ---------------------------------------------------------------------------
+
+test "meshcore constants match MeshCore.h" {
+    assert meshblood.core.MAX_HASH_SIZE == 8u64
+    assert meshblood.core.PUB_KEY_SIZE == 32u64
+    assert meshblood.core.PRV_KEY_SIZE == 64u64
+    assert meshblood.core.SEED_SIZE == 32u64
+    assert meshblood.core.SIGNATURE_SIZE == 64u64
+    assert meshblood.core.MAX_ADVERT_DATA_SIZE == 32u64
+    assert meshblood.core.CIPHER_KEY_SIZE == 16u64
+    assert meshblood.core.CIPHER_BLOCK_SIZE == 16u64
+    assert meshblood.core.CIPHER_MAC_SIZE == 2u64
+    assert meshblood.core.PATH_HASH_SIZE == 1u64
+    assert meshblood.core.MAX_PACKET_PAYLOAD == 184u64
+    assert meshblood.core.MAX_GROUP_DATA_LENGTH == 165u64
+    assert meshblood.core.MAX_PATH_SIZE == 64u64
+    assert meshblood.core.MAX_TRANS_UNIT == 255u64
+    assert meshblood.core.BD_STARTUP_NORMAL == 0u8
+    assert meshblood.core.BD_STARTUP_RX_PACKET == 1u8
+    assert meshblood.core.MAX_GROUP_DATA_LENGTH == meshblood.core.MAX_PACKET_PAYLOAD - meshblood.core.CIPHER_BLOCK_SIZE - 3u64
+}
+
+// ---------------------------------------------------------------------------
+// to_hex: upstream test_tohex.cpp cases
+// ---------------------------------------------------------------------------
+
+test "to_hex converts a single byte to AB" {
+    let input: [u8] = [0xABu8]
+    assert meshblood.core.to_hex(input) == "AB"
+}
+
+test "to_hex converts eight bytes to 0123456789ABCDEF" {
+    let input: [u8] = [0x01u8, 0x23u8, 0x45u8, 0x67u8, 0x89u8, 0xABu8, 0xCDu8, 0xEFu8]
+    assert meshblood.core.to_hex(input) == "0123456789ABCDEF"
+}
+
+test "to_hex converts a zero byte to 00" {
+    let input: [u8] = [0x00u8]
+    assert meshblood.core.to_hex(input) == "00"
+}
+
+test "to_hex converts 0xFF to FF" {
+    let input: [u8] = [0xFFu8]
+    assert meshblood.core.to_hex(input) == "FF"
+}
+
+test "to_hex of empty input is the empty str" {
+    // Upstream's NullTerminatesOnEmptyInput test writes a NUL into the caller's buffer
+    // at position 0. Blood returns an owned str with no terminator, so the result is ""
+    // with length 0 (and it must not be a one-character "\0" string).
+    let input: [u8] = []
+    let out: str = meshblood.core.to_hex(input)
+    assert out.len() == 0u64
+    assert out == ""
+}
+
+// ---------------------------------------------------------------------------
+// from_hex
+// ---------------------------------------------------------------------------
+
+test "from_hex round trips to_hex output" {
+    let original: [u8] = [0x01u8, 0x23u8, 0x45u8, 0x67u8, 0x89u8, 0xABu8, 0xCDu8, 0xEFu8]
+    let text: str = meshblood.core.to_hex(original)
+    let dest: [u8; 8] = [0u8; 8]
+    let ok: bool = meshblood.core.from_hex(mut dest, text)
+    assert ok
+    assert meshblood.core.to_hex(dest[0..8]) == "0123456789ABCDEF"
+}
+
+test "from_hex accepts lowercase hex digits" {
+    let dest: [u8; 4] = [0u8; 4]
+    let ok: bool = meshblood.core.from_hex(mut dest, "deadbeef")
+    assert ok
+    assert dest[0] == 0xDEu8
+    assert dest[1] == 0xADu8
+    assert dest[2] == 0xBEu8
+    assert dest[3] == 0xEFu8
+}
+
+test "from_hex returns false unless src_hex.len() == 2 * dest.len()" {
+    let dest: [u8; 2] = [0u8; 2]
+    let short: bool = meshblood.core.from_hex(mut dest, "ABC")
+    assert !short
+    let long: bool = meshblood.core.from_hex(mut dest, "ABCDE")
+    assert !long
+    let empty: bool = meshblood.core.from_hex(mut dest, "")
+    assert !empty
+    // A length mismatch returns before writing, so dest is untouched.
+    assert dest[0] == 0u8 && dest[1] == 0u8
+    // Exact length is accepted.
+    let exact: bool = meshblood.core.from_hex(mut dest, "ABCD")
+    assert exact
+    assert dest[0] == 0xABu8 && dest[1] == 0xCDu8
+}
+
+test "from_hex maps invalid characters to nibble 0 (upstream hexVal quirk)" {
+    let dest: [u8; 2] = [0xFFu8, 0xFFu8]
+    // 'G' -> 0, '1' -> 1, 'z' -> 0, 'z' -> 0.
+    let ok1: bool = meshblood.core.from_hex(mut dest, "G1zz")
+    assert ok1
+    assert dest[0] == 0x01u8
+    assert dest[1] == 0x00u8
+    // '1' -> 1, '/' -> 0, 'a' -> 10, 'b' -> 11.
+    let ok2: bool = meshblood.core.from_hex(mut dest, "1/ab")
+    assert ok2
+    assert dest[0] == 0x10u8
+    assert dest[1] == 0xABu8
+}
+
+// ---------------------------------------------------------------------------
+// is_hex_char
+// ---------------------------------------------------------------------------
+
+test "is_hex_char accepts 0-9, a-f and A-F only" {
+    assert meshblood.core.is_hex_char('0')
+    assert meshblood.core.is_hex_char('9')
+    assert meshblood.core.is_hex_char('a')
+    assert meshblood.core.is_hex_char('f')
+    assert meshblood.core.is_hex_char('A')
+    assert meshblood.core.is_hex_char('F')
+    // ':' is the byte after '9' and '@' is the byte before 'A': neither is hex.
+    assert !meshblood.core.is_hex_char('g')
+    assert !meshblood.core.is_hex_char('/')
+    assert !meshblood.core.is_hex_char(':')
+    assert !meshblood.core.is_hex_char('@')
+    assert !meshblood.core.is_hex_char('G')
+}
+
+// ---------------------------------------------------------------------------
+// is_zeroes
+// ---------------------------------------------------------------------------
+
+test "is_zeroes is true for empty and all-zero buffers" {
+    let empty: [u8] = []
+    assert meshblood.core.is_zeroes(empty)
+    let zeros: [u8] = [0u8, 0u8, 0u8, 0u8]
+    assert meshblood.core.is_zeroes(zeros)
+}
+
+test "is_zeroes is false on any non-zero byte" {
+    let first: [u8] = [1u8, 0u8, 0u8]
+    assert !meshblood.core.is_zeroes(first)
+    let middle: [u8] = [0u8, 0u8, 2u8, 0u8]
+    assert !meshblood.core.is_zeroes(middle)
+    let last: [u8] = [0u8, 0u8, 0u8, 0xFFu8]
+    assert !meshblood.core.is_zeroes(last)
+}
+
+// ---------------------------------------------------------------------------
+// parse_text_parts
+// ---------------------------------------------------------------------------
+
+test "parse_text_parts on empty text returns no parts" {
+    let parts: Vec<str> = meshblood.core.parse_text_parts("", 8u64, ',')
+    assert parts.len() == 0u64
+}
+
+test "parse_text_parts splits on comma" {
+    let parts: Vec<str> = meshblood.core.parse_text_parts("a,b,c", 8u64, ',')
+    assert parts.len() == 3u64
+    assert parts[0] == "a"
+    assert parts[1] == "b"
+    assert parts[2] == "c"
+}
+
+test "parse_text_parts honours max_num" {
+    let two: Vec<str> = meshblood.core.parse_text_parts("a,b,c", 2u64, ',')
+    assert two.len() == 2u64
+    assert two[0] == "a"
+    assert two[1] == "b"
+    let one: Vec<str> = meshblood.core.parse_text_parts("a,b", 1u64, ',')
+    assert one.len() == 1u64
+    assert one[0] == "a"
+    let none: Vec<str> = meshblood.core.parse_text_parts("a,b,c", 0u64, ',')
+    assert none.len() == 0u64
+}
+
+test "parse_text_parts keeps an empty field between adjacent separators" {
+    let parts: Vec<str> = meshblood.core.parse_text_parts("a,,b", 8u64, ',')
+    assert parts.len() == 3u64
+    assert parts[0] == "a"
+    assert parts[1] == ""
+    assert parts[2] == "b"
+}
+
+test "parse_text_parts splits on a separator other than comma" {
+    let parts: Vec<str> = meshblood.core.parse_text_parts("x=42=y", 8u64, '=')
+    assert parts.len() == 3u64
+    assert parts[0] == "x"
+    assert parts[1] == "42"
+    assert parts[2] == "y"
+    let key_only: Vec<str> = meshblood.core.parse_text_parts("k=v", 1u64, '=')
+    assert key_only.len() == 1u64
+    assert key_only[0] == "k"
+}
+
+test "parse_text_parts drops a trailing separator without adding an empty part" {
+    // Upstream's scan stops at the terminating NUL, so "a,b," yields two parts and a
+    // lone "," yields one empty part.
+    let parts: Vec<str> = meshblood.core.parse_text_parts("a,b,", 8u64, ',')
+    assert parts.len() == 2u64
+    assert parts[0] == "a"
+    assert parts[1] == "b"
+    let comma: Vec<str> = meshblood.core.parse_text_parts(",", 8u64, ',')
+    assert comma.len() == 1u64
+    assert comma[0] == ""
+}

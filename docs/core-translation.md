@@ -58,11 +58,13 @@ Constants: `PH_ROUTE_MASK = 0x03`, `PH_TYPE_SHIFT = 2`, `PH_TYPE_MASK = 0x0F`, `
 `CONTROL = 0x0B`, `RAW_CUSTOM = 0x0F`; `PAYLOAD_VER_1 = 0x00` .. `PAYLOAD_VER_4 = 0x03`.
 Each named `PAYLOAD_TYPE_<X>` and `PAYLOAD_VER_<N>` as upstream.
 
-`@derive(Copy) pub struct Packet { header: u8, payload_len: u16, path_len: u16,
-transport_codes: [u16; 2], path: [u8; MAX_PATH_SIZE = 64], payload: [u8; MAX_PACKET_PAYLOAD = 184],
-snr: i8 }` — field order as upstream. `Packet.new()` zero-fills every field (upstream's
-constructor leaves `transport_codes`, `path`, `payload`, `_snr` uninitialised; zero-fill is the
-documented difference — `read_from` overwrites the fields it uses).
+`pub struct Packet { header: u8, payload_len: u16, path_len: u16, transport_codes: [u16; 2],
+path: [u8; 64], payload: [u8; 184], snr: i8 }` — field order as upstream; fields are `pub`.
+`Packet.new()` zero-fills every field (upstream's constructor leaves `transport_codes`, `path`,
+`payload`, `_snr` uninitialised; zero-fill is the documented difference — `read_from` overwrites
+the fields it uses). No `@derive(Copy)`: the struct is 258 bytes, the `large_copy_struct` lint
+flags implicit copies above 64 bytes, and Blood parameters borrow by default, so a `Packet` is
+passed by borrow and moved explicitly where ownership transfers.
 
 Functions (all `pub`, receiver `p: Packet` unless `mut`):
 
@@ -88,8 +90,9 @@ Functions (all `pub`, receiver `p: Packet` unless `mut`):
   result). `header` is assigned first, then `transport_codes` (or zeroed), then `path_len`.
 - `calculate_packet_hash(p, mut out: [u8]) -> bool` — SHA-256 over `payload_type` byte, then (only
   when type is `PAYLOAD_TYPE_TRACE`) the two `path_len` bytes little-endian, then
-  `payload[0..payload_len]`; writes the first `out.len()` hash bytes (`MAX_HASH_SIZE` = 8).
-  Returns false if `out.len() > 32` or `out.len() == 0`. Uses `std.crypto.Sha256`.
+  `payload[0..payload_len]`; writes the **first `out.len()` bytes** of the 32-byte digest (callers
+  pass `MAX_HASH_SIZE` = 8; `out.len()` 1..=32 is accepted). Returns false when `out.len() == 0` or
+  `out.len() > 32` (leaving `out` untouched). Uses `std.crypto.Sha256`.
 
 ### `src/core/utils.blood` — `Utils.h` / `Utils.cpp` non-crypto helpers
 
@@ -148,3 +151,26 @@ in M3. `RNG` is a platform service seam (M5 slice).
 For each file above the `parity-manifest.json` entry gets `requirement`, `behaviour`,
 `destination` (Blood file + symbol), `tests` (test names) and `status` moving from `inventoried`
 to `host verified` only after the controller has run the tests and recorded the output.
+
+
+## Slice 1 result (2027-01-01)
+
+All four modules are translated and host-tested with the pinned Blood-ESP32 compiler
+(`/tmp/blood-cb`) and a compiler-matched sealed std store:
+
+    BLOOD_STD_STORE=/tmp/stdstore-cb blood test \
+      tests/unit/packet_tests.blood tests/unit/packet_golden_tests.blood \
+      tests/unit/utils_tests.blood tests/unit/simple_mesh_tables_tests.blood
+    ok listed=0 picked=47 executed=47 passed=47 failed=0 skipped=0 refused=0
+
+Raw log: `docs/evidence/m2-slice1-tests.log`. Summary:
+
+| Module | Upstream | Tests | Coverage |
+| --- | --- | --- | --- |
+| `src/core/packet.blood` | `src/Packet.h`, `src/Packet.cpp` | `tests/unit/packet_tests.blood` (16), `tests/unit/packet_golden_tests.blood` (20 vectors) | complete file |
+| `src/core/meshcore.blood` | `src/MeshCore.h` | `tests/unit/utils_tests.blood` (constant table) | constants only; `MainBoard`/`RTCClock` interfaces are platform-slice work |
+| `src/core/utils.blood` | `src/Utils.h`, `src/Utils.cpp` | `tests/unit/utils_tests.blood` (19) | hex/text helpers only; crypto and `RNG` are M3/platform-slice work |
+| `src/routing/simple_mesh_tables.blood` | `src/helpers/SimpleMeshTables.h` | `tests/unit/simple_mesh_tables_tests.blood` (11) | complete except the ESP32-only `File` `restoreFrom`/`saveTo` (storage slice) |
+
+`blood check` passes on all four modules; `blood lint` leaves two advice-level `manual_for_else`
+notes in `simple_mesh_tables.blood` (no errors).

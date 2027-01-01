@@ -1,0 +1,610 @@
+// Unit tests for meshblood.core.Packet (upstream src/Packet.h + src/Packet.cpp).
+// Contract: docs/core-translation.md, section "src/core/packet.blood".
+namespace meshblood.tests;
+
+priv fn pktn_with_header(header: u8) -> meshblood.core.Packet {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.header = header
+    p
+}
+
+priv fn pktn_same8(a: [u8; 8], b: [u8; 8]) -> bool {
+    let i: u64 = 0
+    while i < 8u64 {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+test "packet: constants match upstream Packet.h" {
+    assert meshblood.core.PH_ROUTE_MASK == 0x03u8
+    assert meshblood.core.PH_TYPE_SHIFT == 2u8
+    assert meshblood.core.PH_TYPE_MASK == 0x0Fu8
+    assert meshblood.core.PH_VER_SHIFT == 6u8
+    assert meshblood.core.PH_VER_MASK == 0x03u8
+
+    assert meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD == 0x00u8
+    assert meshblood.core.ROUTE_TYPE_FLOOD == 0x01u8
+    assert meshblood.core.ROUTE_TYPE_DIRECT == 0x02u8
+    assert meshblood.core.ROUTE_TYPE_TRANSPORT_DIRECT == 0x03u8
+
+    assert meshblood.core.PAYLOAD_TYPE_REQ == 0x00u8
+    assert meshblood.core.PAYLOAD_TYPE_RESPONSE == 0x01u8
+    assert meshblood.core.PAYLOAD_TYPE_TXT_MSG == 0x02u8
+    assert meshblood.core.PAYLOAD_TYPE_ACK == 0x03u8
+    assert meshblood.core.PAYLOAD_TYPE_ADVERT == 0x04u8
+    assert meshblood.core.PAYLOAD_TYPE_GRP_TXT == 0x05u8
+    assert meshblood.core.PAYLOAD_TYPE_GRP_DATA == 0x06u8
+    assert meshblood.core.PAYLOAD_TYPE_ANON_REQ == 0x07u8
+    assert meshblood.core.PAYLOAD_TYPE_PATH == 0x08u8
+    assert meshblood.core.PAYLOAD_TYPE_TRACE == 0x09u8
+    assert meshblood.core.PAYLOAD_TYPE_MULTIPART == 0x0Au8
+    assert meshblood.core.PAYLOAD_TYPE_CONTROL == 0x0Bu8
+    assert meshblood.core.PAYLOAD_TYPE_RAW_CUSTOM == 0x0Fu8
+
+    assert meshblood.core.PAYLOAD_VER_1 == 0x00u8
+    assert meshblood.core.PAYLOAD_VER_2 == 0x01u8
+    assert meshblood.core.PAYLOAD_VER_3 == 0x02u8
+    assert meshblood.core.PAYLOAD_VER_4 == 0x03u8
+}
+
+test "packet: new zero-fills every field" {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    assert p.header == 0u8
+    assert p.payload_len == 0u16
+    assert p.path_len == 0u16
+    assert p.transport_codes[0u64] == 0u16
+    assert p.transport_codes[1u64] == 0u16
+    assert p.snr == 0i8
+    let k: u64 = 0
+    while k < 64u64 {
+        assert p.path[k] == 0u8
+        k += 1u64
+    }
+    let j: u64 = 0
+    while j < 184u64 {
+        assert p.payload[j] == 0u8
+        j += 1u64
+    }
+}
+
+test "packet: header bit fields, route and payload predicates" {
+    // 0x11: route flood, payload type 4 (ADVERT), version 0
+    let h11: meshblood.core.Packet = pktn_with_header(0x11u8)
+    assert h11.route_type() == 1u8
+    assert h11.is_route_flood()
+    assert !h11.is_route_direct()
+    assert !h11.has_transport_codes()
+    assert h11.payload_type() == 0x04u8
+    assert h11.payload_ver() == 0u8
+
+    // 0x0e: route direct, payload type 3 (ACK), version 0
+    let h0e: meshblood.core.Packet = pktn_with_header(0x0eu8)
+    assert h0e.route_type() == 2u8
+    assert !h0e.is_route_flood()
+    assert h0e.is_route_direct()
+    assert !h0e.has_transport_codes()
+    assert h0e.payload_type() == 0x03u8
+    assert h0e.payload_ver() == 0u8
+
+    // 0x03: route transport direct, payload type 0 (REQ)
+    let h03: meshblood.core.Packet = pktn_with_header(0x03u8)
+    assert h03.route_type() == 3u8
+    assert !h03.is_route_flood()
+    assert h03.is_route_direct()
+    assert h03.has_transport_codes()
+    assert h03.payload_type() == 0x00u8
+    assert h03.payload_ver() == 0u8
+
+    // 0x18: route transport flood, payload type 6 (GRP_DATA)
+    let h18: meshblood.core.Packet = pktn_with_header(0x18u8)
+    assert h18.route_type() == 0u8
+    assert h18.is_route_flood()
+    assert !h18.is_route_direct()
+    assert h18.has_transport_codes()
+    assert h18.payload_type() == 0x06u8
+    assert h18.payload_ver() == 0u8
+
+    // 0xff: route transport direct, payload type 15, version 3
+    let hff: meshblood.core.Packet = pktn_with_header(0xffu8)
+    assert hff.route_type() == 3u8
+    assert hff.is_route_direct()
+    assert hff.has_transport_codes()
+    assert hff.payload_type() == 0x0fu8
+    assert hff.payload_ver() == 3u8
+
+    // 0x41: route flood, version 1
+    let h41: meshblood.core.Packet = pktn_with_header(0x41u8)
+    assert h41.route_type() == 1u8
+    assert h41.payload_type() == 0x00u8
+    assert h41.payload_ver() == 1u8
+
+    // 0x8a: route direct, payload type 2, version 2
+    let h8a: meshblood.core.Packet = pktn_with_header(0x8au8)
+    assert h8a.route_type() == 2u8
+    assert h8a.payload_type() == 0x02u8
+    assert h8a.payload_ver() == 2u8
+}
+
+test "packet: path_hash_size, path_hash_count and path_byte_len" {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.path_len = 0u16
+    assert p.path_hash_size() == 1u8
+    assert p.path_hash_count() == 0u8
+    assert p.path_byte_len() == 0u8
+
+    p.path_len = 0x02u16
+    assert p.path_hash_size() == 1u8
+    assert p.path_hash_count() == 2u8
+    assert p.path_byte_len() == 2u8
+
+    p.path_len = 0x40u16
+    assert p.path_hash_size() == 2u8
+    assert p.path_hash_count() == 0u8
+    assert p.path_byte_len() == 0u8
+
+    p.path_len = 0x43u16
+    assert p.path_hash_size() == 2u8
+    assert p.path_hash_count() == 3u8
+    assert p.path_byte_len() == 6u8
+
+    p.path_len = 0x95u16
+    assert p.path_hash_size() == 3u8
+    assert p.path_hash_count() == 21u8
+    assert p.path_byte_len() == 63u8
+
+    // invalid encodings still report the plain count * size product
+    p.path_len = 0xa8u16
+    assert p.path_hash_size() == 3u8
+    assert p.path_hash_count() == 40u8
+    assert p.path_byte_len() == 120u8
+
+    p.path_len = 0xc0u16
+    assert p.path_hash_size() == 4u8
+    assert p.path_hash_count() == 0u8
+    assert p.path_byte_len() == 0u8
+
+    p.path_len = 0xffu16
+    assert p.path_hash_size() == 4u8
+    assert p.path_hash_count() == 63u8
+    assert p.path_byte_len() == 252u8
+}
+
+test "packet: set_path_hash_count and set_path_hash_size_and_count" {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.path_len = 0x43u16
+    p.set_path_hash_count(5u8)
+    assert p.path_len == 0x45u16
+    p.set_path_hash_count(63u8)
+    assert p.path_len == 0x7fu16
+    p.path_len = 0x95u16
+    p.set_path_hash_count(0u8)
+    assert p.path_len == 0x80u16
+    // upstream does not mask n when only the count is set
+    p.path_len = 0x40u16
+    p.set_path_hash_count(200u8)
+    assert p.path_len == 0xc8u16
+
+    p.set_path_hash_size_and_count(1u8, 0u8)
+    assert p.path_len == 0x00u16
+    p.set_path_hash_size_and_count(2u8, 3u8)
+    assert p.path_len == 0x43u16
+    p.set_path_hash_size_and_count(3u8, 21u8)
+    assert p.path_len == 0x95u16
+    p.set_path_hash_size_and_count(4u8, 0u8)
+    assert p.path_len == 0xc0u16
+    p.set_path_hash_size_and_count(1u8, 63u8)
+    assert p.path_len == 0x3fu16
+    // n is masked with 63 here
+    p.set_path_hash_size_and_count(2u8, 70u8)
+    assert p.path_len == 0x46u16
+    p.set_path_hash_size_and_count(1u8, 0u8)
+    assert p.path_len == 0x00u16
+    p.set_path_hash_size_and_count(3u8, 21u8)
+    assert p.path_len == 0x95u16
+    // n is masked with 63: upstream setPathHashSizeAndCount(1, 64) yields path_len 0
+    p.set_path_hash_size_and_count(1u8, 63u8)
+    assert p.path_len == 0x3fu16
+    p.set_path_hash_size_and_count(1u8, 64u8)
+    assert p.path_len == 0x00u16
+}
+
+test "packet: write_path and copy_path" {
+    let src: [u8; 64] = [0u8; 64]
+    let k: u64 = 0
+    while k < 64u64 {
+        src[k] = k.to_u8()
+        k += 1u64
+    }
+
+    // hash_size 2, count 3 -> 6 bytes
+    let dest: [u8; 64] = [0xaau8; 64]
+    assert meshblood.core.Packet.write_path(mut dest, src, 0x43u8) == 6u64
+    assert dest[0] == 0u8 && dest[5] == 5u8 && dest[6] == 0xaau8
+
+    // count 0 -> 0 bytes written
+    let d0: [u8; 64] = [0xaau8; 64]
+    assert meshblood.core.Packet.write_path(mut d0, src, 0x00u8) == 0u64
+    assert d0[0] == 0xaau8
+
+    // hash_size 3, count 21 -> 63 bytes
+    let d3: [u8; 64] = [0u8; 64]
+    assert meshblood.core.Packet.write_path(mut d3, src, 0x95u8) == 63u64
+    assert d3[0] == 0u8 && d3[62] == 62u8 && d3[63] == 0u8
+
+    // count * size > MAX_PATH_SIZE -> 0 and no writes
+    let d8: [u8; 64] = [0xaau8; 64]
+    assert meshblood.core.Packet.write_path(mut d8, src, 0xa8u8) == 0u64
+    assert d8[0] == 0xaau8
+    assert meshblood.core.Packet.write_path(mut d8, src, 0x7fu8) == 0u64
+    assert d8[0] == 0xaau8
+
+    // writePath does not reject the reserved hash_size 4 encoding; only isValidPathLen does
+    let d4: [u8; 64] = [0u8; 64]
+    assert meshblood.core.Packet.write_path(mut d4, src, 0xc1u8) == 4u64
+    assert d4[0] == 0u8 && d4[3] == 3u8
+
+    // copy_path always returns path_len, even when write_path refused to copy
+    let dc: [u8; 64] = [0xaau8; 64]
+    assert meshblood.core.Packet.copy_path(mut dc, src, 0x43u8) == 0x43u8
+    assert dc[0] == 0u8 && dc[5] == 5u8
+    let de: [u8; 64] = [0xaau8; 64]
+    assert meshblood.core.Packet.copy_path(mut de, src, 0xa8u8) == 0xa8u8
+    assert de[0] == 0xaau8
+}
+
+test "packet: is_valid_path_len boundaries" {
+    // hash_size 1: any count 0..63 is valid (max 63 bytes)
+    assert meshblood.core.Packet.is_valid_path_len(0x00u8)
+    assert meshblood.core.Packet.is_valid_path_len(0x3fu8)
+    // hash_size 2: 32 * 2 = 64 is valid, 33 * 2 = 66 is not
+    assert meshblood.core.Packet.is_valid_path_len(0x40u8)
+    assert meshblood.core.Packet.is_valid_path_len(0x60u8)
+    assert !meshblood.core.Packet.is_valid_path_len(0x61u8)
+    assert !meshblood.core.Packet.is_valid_path_len(0x7fu8)
+    // hash_size 3: 21 * 3 = 63 is valid, 22 * 3 = 66 is not
+    assert meshblood.core.Packet.is_valid_path_len(0x80u8)
+    assert meshblood.core.Packet.is_valid_path_len(0x95u8)
+    assert !meshblood.core.Packet.is_valid_path_len(0x96u8)
+    assert !meshblood.core.Packet.is_valid_path_len(0xa8u8)
+    // hash_size 4 is reserved: invalid even with count 0
+    assert !meshblood.core.Packet.is_valid_path_len(0xc0u8)
+    assert !meshblood.core.Packet.is_valid_path_len(0xc1u8)
+    assert !meshblood.core.Packet.is_valid_path_len(0xd5u8)
+    assert !meshblood.core.Packet.is_valid_path_len(0xffu8)
+}
+
+test "packet: do-not-retransmit mark" {
+    let p: meshblood.core.Packet = pktn_with_header(0x11u8)
+    assert !p.is_marked_do_not_retransmit()
+    p.mark_do_not_retransmit()
+    assert p.header == 0xffu8
+    assert p.is_marked_do_not_retransmit()
+    // any other header value is not marked
+    let q: meshblood.core.Packet = pktn_with_header(0xfeu8)
+    assert !q.is_marked_do_not_retransmit()
+}
+
+test "packet: get_snr" {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.snr = -4i8
+    assert p.get_snr() == -1.0f32
+    p.snr = 8i8
+    assert p.get_snr() == 2.0f32
+    p.snr = 1i8
+    assert p.get_snr() == 0.25f32
+    p.snr = -1i8
+    assert p.get_snr() == -0.25f32
+    p.snr = 127i8
+    assert p.get_snr() == 31.75f32
+    p.snr = -127i8
+    assert p.get_snr() == -31.75f32
+    p.snr = 0i8
+    assert p.get_snr() == 0.0f32
+}
+
+test "packet: get_raw_length" {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    // direct ACK: header + path_len byte + 1 payload byte
+    p.header = 0x0eu8
+    p.payload_len = 1u16
+    assert p.get_raw_length() == 3
+
+    // transport direct: + 4 transport code bytes
+    p.header = 0x03u8
+    p.payload_len = 2u16
+    assert p.get_raw_length() == 8
+
+    // transport flood, 3 two-byte hashes, 3 payload bytes: 2 + 6 + 3 + 4
+    p.header = 0x20u8
+    p.path_len = 0x43u16
+    p.payload_len = 3u16
+    assert p.get_raw_length() == 15
+
+    // direct, 21 three-byte hashes, 7 payload bytes: 2 + 63 + 7
+    p.header = 0x06u8
+    p.path_len = 0x95u16
+    p.payload_len = 7u16
+    assert p.get_raw_length() == 72
+
+    // a path encoding with zero hashes contributes no path bytes
+    p.header = 0x18u8
+    p.path_len = 0x40u16
+    p.payload_len = 0u16
+    assert p.get_raw_length() == 6
+}
+
+test "packet: write_to and read_from flood text round trip" {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.header = 0x09u8
+    p.path_len = 0u16
+    p.payload_len = 3u16
+    p.payload[0] = 0x01u8
+    p.payload[1] = 0x02u8
+    p.payload[2] = 0x03u8
+
+    let out: [u8; 255] = [0u8; 255]
+    let n: u8 = p.write_to(mut out)
+    assert n == 5u8
+    assert out[0] == 0x09u8 && out[1] == 0x00u8
+    assert out[2] == 0x01u8 && out[3] == 0x02u8 && out[4] == 0x03u8
+
+    let q: meshblood.core.Packet = meshblood.core.Packet.new()
+    q.transport_codes[0u64] = 0x4444u16
+    q.transport_codes[1u64] = 0x5555u16
+    assert q.read_from(out[0u64..5u64])
+    assert q.header == 0x09u8
+    assert q.transport_codes[0u64] == 0u16 && q.transport_codes[1u64] == 0u16
+    assert q.path_len == 0u16
+    assert q.payload_len == 3u16
+    assert q.payload[0] == 0x01u8 && q.payload[1] == 0x02u8 && q.payload[2] == 0x03u8
+    assert q.snr == 0i8
+}
+
+test "packet: write_to and read_from transport codes and path" {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.header = 0x20u8          // transport flood, payload type PATH
+    p.transport_codes[0u64] = 0u16
+    p.transport_codes[1u64] = 1u16
+    p.path_len = 0x43u16       // hash_size 2, count 3 -> 6 path bytes
+    let k: u64 = 0
+    while k < 6u64 {
+        p.path[k] = 0xa0u8 + k.to_u8()
+        k += 1u64
+    }
+    p.payload_len = 3u16
+    p.payload[0] = 0x01u8
+    p.payload[1] = 0x02u8
+    p.payload[2] = 0x03u8
+
+    let out: [u8; 255] = [0u8; 255]
+    let n: u8 = p.write_to(mut out)
+    assert n == 15u8
+    assert out[0] == 0x20u8
+    assert out[1] == 0x00u8 && out[2] == 0x00u8 && out[3] == 0x01u8 && out[4] == 0x00u8
+    assert out[5] == 0x43u8
+    assert out[6] == 0xa0u8 && out[11] == 0xa5u8
+    assert out[12] == 0x01u8 && out[13] == 0x02u8 && out[14] == 0x03u8
+
+    let q: meshblood.core.Packet = meshblood.core.Packet.new()
+    assert q.read_from(out[0u64..15u64])
+    assert q.header == 0x20u8
+    assert q.transport_codes[0u64] == 0u16
+    assert q.transport_codes[1u64] == 1u16
+    assert q.path_len == 0x43u16
+    assert q.payload_len == 3u16
+    assert q.path[0] == 0xa0u8 && q.path[5] == 0xa5u8
+    assert q.payload[2] == 0x03u8
+}
+
+test "packet: read_from acceptance rules and failure state" {
+    // no payload byte after the path -> false, fields parsed so far remain
+    let no_payload: [u8; 2] = [0x21u8, 0x00u8]
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    assert !p.read_from(no_payload)
+    assert p.header == 0x21u8
+    assert p.path_len == 0u16
+    assert p.payload_len == 0u16
+
+    // path_len 0xa8 fails isValidPathLen (40 * 3 > 64), value stays parsed
+    let bad_len: [u8; 2] = [0x21u8, 0xa8u8]
+    let p2: meshblood.core.Packet = meshblood.core.Packet.new()
+    assert !p2.read_from(bad_len)
+    assert p2.path_len == 0xa8u16
+
+    // 0xc0 is the reserved hash_size 4 encoding even with a zero count
+    let h4: [u8; 3] = [0x21u8, 0xc0u8, 0x00u8]
+    assert !p2.read_from(h4)
+    assert p2.path_len == 0xc0u16
+
+    // the path bytes run past the end of the input
+    let trunc: [u8; 6] = [0x21u8, 0x82u8, 0xaau8, 0xbbu8, 0xccu8, 0xddu8]
+    let p3: meshblood.core.Packet = meshblood.core.Packet.new()
+    assert !p3.read_from(trunc)
+    assert p3.path_len == 0x82u16
+
+    // transport codes decoded little-endian, then hash_size 4 rejected
+    let codes: [u8; 6] = [0x00u8, 0xaau8, 0xbbu8, 0xccu8, 0xddu8, 0xc0u8]
+    let p4: meshblood.core.Packet = meshblood.core.Packet.new()
+    assert !p4.read_from(codes)
+    assert p4.header == 0x00u8
+    assert p4.transport_codes[0u64] == 0xbbaau16
+    assert p4.transport_codes[1u64] == 0xddccu16
+    assert p4.path_len == 0xc0u16
+
+    // 184 payload bytes are accepted
+    let maxbuf: [u8; 186] = [0x5au8; 186]
+    maxbuf[0] = 0x21u8
+    maxbuf[1] = 0x00u8
+    let p5: meshblood.core.Packet = meshblood.core.Packet.new()
+    assert p5.read_from(maxbuf)
+    assert p5.payload_len == 184u16
+
+    // 185 payload bytes are rejected; upstream sets payload_len before the check
+    let over: [u8; 187] = [0x5au8; 187]
+    over[0] = 0x21u8
+    over[1] = 0x00u8
+    let p6: meshblood.core.Packet = meshblood.core.Packet.new()
+    assert !p6.read_from(over)
+    assert p6.payload_len == 185u16
+
+    // path_len 0x00 with one trailing byte is an empty path and a 1-byte payload
+    let one: [u8; 3] = [0x21u8, 0x00u8, 0xc0u8]
+    let p7: meshblood.core.Packet = meshblood.core.Packet.new()
+    assert p7.read_from(one)
+    assert p7.path_len == 0u16
+    assert p7.payload_len == 1u16
+    assert p7.payload[0] == 0xc0u8
+}
+
+test "packet: read_from decodes transport codes little-endian" {
+    let raw: [u8; 10] = [0x18u8, 0x01u8, 0x00u8, 0x03u8, 0x02u8, 0x00u8, 0x09u8, 0x08u8, 0x07u8, 0x06u8]
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    assert p.read_from(raw)
+    assert p.header == 0x18u8
+    assert p.has_transport_codes()
+    assert p.transport_codes[0u64] == 1u16
+    assert p.transport_codes[1u64] == 515u16
+    assert p.path_len == 0u16
+    assert p.payload_len == 4u16
+    assert p.payload[0] == 0x09u8 && p.payload[3] == 0x06u8
+
+    let out: [u8; 255] = [0u8; 255]
+    assert p.write_to(mut out) == 10u8
+    let k: u64 = 0
+    while k < 10u64 {
+        assert out[k] == raw[k]
+        k += 1u64
+    }
+
+    // reading a packet without transport codes clears the codes
+    let plain: [u8; 5] = [0x09u8, 0x00u8, 0x01u8, 0x02u8, 0x03u8]
+    assert p.read_from(plain)
+    assert !p.has_transport_codes()
+    assert p.transport_codes[0u64] == 0u16 && p.transport_codes[1u64] == 0u16
+    assert p.header == 0x09u8
+    assert p.payload_len == 3u16
+}
+
+test "packet: write_to and read_from maximum sizes" {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.header = 0x06u8          // direct, payload type RESPONSE
+    p.path_len = 0x95u16       // hash_size 3, count 21 -> 63 path bytes
+    p.payload_len = 184u16
+    let k: u64 = 0
+    while k < 63u64 {
+        p.path[k] = (k * 3u64).to_u8()
+        k += 1u64
+    }
+    let j: u64 = 0
+    while j < 184u64 {
+        p.payload[j] = (j * 5u64).to_u8()
+        j += 1u64
+    }
+
+    let out: [u8; 255] = [0u8; 255]
+    let n: u8 = p.write_to(mut out)
+    assert n == 249u8       // 1 header + 1 path_len + 63 path + 184 payload
+    assert out[0] == 0x06u8 && out[1] == 0x95u8
+    assert out[2] == 0x00u8 && out[64] == (62u64 * 3u64).to_u8()
+    assert out[65] == 0x00u8 && out[66] == 0x05u8
+    assert out[248] == (183u64 * 5u64).to_u8()
+
+    let q: meshblood.core.Packet = meshblood.core.Packet.new()
+    assert q.read_from(out[0u64..249u64])
+    assert q.header == 0x06u8
+    assert q.path_len == 0x95u16
+    assert q.payload_len == 184u16
+    assert q.path_byte_len() == 63u8
+    assert q.path[62] == (62u64 * 3u64).to_u8()
+    assert q.payload[183] == (183u64 * 5u64).to_u8()
+}
+
+test "packet: calculate_packet_hash" {
+    // TRACE (payload type 9) hashes the type byte, the path_len bytes little-endian,
+    // then the payload.
+    let trace: meshblood.core.Packet = meshblood.core.Packet.new()
+    trace.header = 0x26u8
+    trace.path_len = 2u16
+    trace.payload_len = 4u16
+    trace.payload[0] = 0x55u8
+    trace.payload[1] = 0x66u8
+    trace.payload[2] = 0x77u8
+    trace.payload[3] = 0x88u8
+    let h: [u8; 8] = [0u8; 8]
+    assert trace.calculate_packet_hash(mut h)
+    assert h[0] == 0x60u8 && h[1] == 0xd8u8 && h[2] == 0xfdu8 && h[3] == 0xf7u8
+    assert h[4] == 0xf0u8 && h[5] == 0x1bu8 && h[6] == 0x43u8 && h[7] == 0xa3u8
+
+    // the same packet hashes to the same bytes twice
+    let h2: [u8; 8] = [0u8; 8]
+    assert trace.calculate_packet_hash(mut h2)
+    assert pktn_same8(h, h2)
+
+    // TRACE includes path_len in the digest
+    let trace2: meshblood.core.Packet = trace
+    trace2.path_len = 3u16
+    let h3: [u8; 8] = [0u8; 8]
+    assert trace2.calculate_packet_hash(mut h3)
+    assert !pktn_same8(h, h3)
+
+    // non-TRACE ignores path_len entirely
+    let nontrace: meshblood.core.Packet = meshblood.core.Packet.new()
+    nontrace.header = 0x22u8        // route direct, payload type 8 (PATH)
+    nontrace.path_len = 2u16
+    nontrace.payload_len = 4u16
+    nontrace.payload[0] = 0x55u8
+    nontrace.payload[1] = 0x66u8
+    nontrace.payload[2] = 0x77u8
+    nontrace.payload[3] = 0x88u8
+    let nh: [u8; 8] = [0u8; 8]
+    assert nontrace.calculate_packet_hash(mut nh)
+    nontrace.path_len = 3u16
+    let nh2: [u8; 8] = [0u8; 8]
+    assert nontrace.calculate_packet_hash(mut nh2)
+    assert pktn_same8(nh, nh2)
+
+    // TRACE and non-TRACE differ for an identical payload and path_len
+    assert !pktn_same8(h, nh)
+
+    // different payload -> different hash
+    nontrace.payload[0] = 0x56u8
+    let nh3: [u8; 8] = [0u8; 8]
+    assert nontrace.calculate_packet_hash(mut nh3)
+    assert !pktn_same8(nh, nh3)
+
+    // exactly 8 bytes of the 32-byte digest are copied
+    let wide: [u8; 32] = [0u8; 32]
+    assert nontrace.calculate_packet_hash(mut wide)
+    // out.len() selects the prefix length: 32 bytes writes the whole digest, whose first
+    // 8 bytes equal the 8-byte hash computed above.
+    let b: u64 = 0
+    while b < 8u64 {
+        assert wide[b] == nh3[b]
+        b += 1u64
+    }
+    // an 8-byte destination gets exactly the 8-byte hash
+    let narrow: [u8; 8] = [0u8; 8]
+    assert nontrace.calculate_packet_hash(mut narrow)
+    let c: u64 = 0
+    while c < 8u64 {
+        assert narrow[c] == nh3[c]
+        c += 1u64
+    }
+
+    // out.len() == 0 and out.len() > 32 are rejected
+    let empty: [u8; 0] = []
+    assert !nontrace.calculate_packet_hash(mut empty)
+    let big: [u8; 33] = [0u8; 33]
+    assert !nontrace.calculate_packet_hash(mut big)
+    // a zero payload length hashes only the type byte
+    let empty_payload: meshblood.core.Packet = meshblood.core.Packet.new()
+    empty_payload.header = 0x11u8
+    let eh: [u8; 8] = [0u8; 8]
+    assert empty_payload.calculate_packet_hash(mut eh)
+    assert eh[0] == 0xe5u8 && eh[1] == 0x2du8 && eh[2] == 0x9cu8 && eh[3] == 0x50u8
+    assert eh[4] == 0x8cu8 && eh[5] == 0x50u8 && eh[6] == 0x23u8 && eh[7] == 0x47u8
+}

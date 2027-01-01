@@ -1,0 +1,29 @@
+// MeshCore.h constants for MeshBlood.
+// Upstream: src/MeshCore.h at 0ec908371c9e3e6c9244edff323990cfcf794a88.
+// MainBoard and RTCClock (virtual platform interfaces in MeshCore.h) are translated with
+// the platform/services slice (M5), not here.
+namespace meshblood.core;
+
+// Packet/signature sizes. u64 to match the Blood size-constant convention.
+pub const MAX_HASH_SIZE: u64 = 8
+pub const PUB_KEY_SIZE: u64 = 32
+pub const PRV_KEY_SIZE: u64 = 64
+pub const SEED_SIZE: u64 = 32
+pub const SIGNATURE_SIZE: u64 = 64
+pub const MAX_ADVERT_DATA_SIZE: u64 = 32
+pub const CIPHER_KEY_SIZE: u64 = 16
+pub const CIPHER_BLOCK_SIZE: u64 = 16
+
+// V1 packet constants.
+pub const CIPHER_MAC_SIZE: u64 = 2
+pub const PATH_HASH_SIZE: u64 = 1
+
+pub const MAX_PACKET_PAYLOAD: u64 = 184
+// Upstream expression: (MAX_PACKET_PAYLOAD - CIPHER_BLOCK_SIZE - 3) = 184 - 16 - 3 = 165.
+pub const MAX_GROUP_DATA_LENGTH: u64 = 165
+pub const MAX_PATH_SIZE: u64 = 64
+pub const MAX_TRANS_UNIT: u64 = 255
+
+// getStartupReason() codes from MeshCore.h.
+pub const BD_STARTUP_NORMAL: u8 = 0
+pub const BD_STARTUP_RX_PACKET: u8 = 1

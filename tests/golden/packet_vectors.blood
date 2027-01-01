@@ -9,7 +9,7 @@
 // roundtrip hex and packet hash.
 namespace meshblood.golden;
 
-pub const PACKET_VECTORS: [str] = [
+pub const PACKET_VECTORS: [str; 20] = [
     "PKT|flood_advert_empty|header=17|path_len=0|payload_len=0|route=1|flood=1|direct=0|tcodes=0|ptype=4|ver=0|phsize=1|phcount=0|phbytes=0|rawlen=2|write=1100|hash=e52d9c508c502347|write_n=2",
     "PKT|direct_ack_1|header=14|path_len=0|payload_len=1|route=2|flood=0|direct=1|tcodes=0|ptype=3|ver=0|phsize=1|phcount=0|phbytes=0|rawlen=3|write=0e00ab|hash=3e67e2f7015b1535|write_n=3",
     "PKT|flood_txt_5|header=9|path_len=0|payload_len=5|route=1|flood=1|direct=0|tcodes=0|ptype=2|ver=0|phsize=1|phcount=0|phbytes=0|rawlen=7|write=09001011121314|hash=7abc1ae33724908f|write_n=7",

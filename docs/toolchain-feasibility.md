@@ -99,7 +99,8 @@ Blood-ESP32 pin `04de073dcc474ee8741ee1d41c3b77ba1d11dde0` adds the ESP32-S3 tar
 | Non-trivial exports (`blood_sum(n)`, `blood_fact(n)`, `blood_tick_scale(t)`), ESP-IDF link | `idf.py build` -> 228,368-byte app image, flashed over USB |
 | Run on Heltec WiFi LoRa 32 V4 after a **chip reset** (rst:0x15) | `blood_sum(100) = 5050`, `blood_fact(10) = 3628800` (runtime arguments, loops on the MCU), three periodic timer ticks (`blood_tick_scale = 8/15/22`), then a software-triggered second boot |
 | Cold power-on boot | after a hand unplug/replug the next attach printed `previous boot reset reason: 1 (POWERON)` with the two Blood results — a genuine power-on reset, stored in NVS by the test shim |
-| Heap allocation | not yet: a `std.buf` program links at `--opt 0` but panics on the first allocation through `__blood_trap_arena_out_of_memory` → `__blood_wasm_record_trap` |
+| Heap allocation (`std.buf`, `--opt 0`, compiler-matched std store) | works: `buf_push_len = 1`, `buf_one_len = 1`, `blood_heap_sum(50) = 1225` on the board; at `--opt 1+` esp-clang 21.1.3 crashes in PEI on `blood$std.rt.slab_free` |
+| Multi-word ABI | fixed in Phase F: LLVM's Xtensa frame pointer sat in `a7` (the 6th argument register), corrupting a 24-byte record's high words; `frame-pointer=none` restores `a2..a7` |
 | Heap (`std.buf`) compile | compiles for `esp32s3` only with `--opt 0`; at `--opt 1+` esp-clang 21.1.3 crashes in PEI (`Cannot scavenge register` in `blood$std.rt.slab_free`) |
 
 The boot record, logs and checksums are in Blood-ESP32 `docs/esp32s3-boot.md`. MeshBlood itself has

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.11 — 2027-01-01 (Phase F pin 5466e3cf6; heap works on the board)
+
+- Pinned Blood-ESP32 `5466e3cf6` (Phase F): Xtensa units/runtime emit `frame-pointer=none`
+  (the Xtensa frame pointer in `a7` was clobbering the sixth argument register; a 24-byte record
+  came back with garbage high words).
+- docs/toolchain-feasibility.md: multi-word ABI fixed; `std.buf` heap demo runs on the Heltec V4
+  (`blood_heap_sum(50) = 1225`, `--opt 0` + compiler-matched std store).
+
 ## 0.0.10 — 2027-01-01 (cold power-on boot evidence; pin 5c24cb984)
 
 - Pinned Blood-ESP32 `5c24cb984`: cold power-on boot recorded on the Heltec V4 (ESP_RST_POWERON in

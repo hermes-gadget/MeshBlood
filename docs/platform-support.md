@@ -26,6 +26,7 @@ work before the affected subsystems are translated (execution brief §4).
 
 ## Evidence rules
 
+- Toolchain support for the ESP32-S3 target itself is recorded in [docs/toolchain-feasibility.md](toolchain-feasibility.md) and in Blood-ESP32's boot record (pin `04de073`): IR emission, staticlib build and three boot demos on the Heltec V4.
 - `compile-link`: the pinned Blood-ESP32 compiler produced an object/firmware for this target from
   Blood source, with the exact revisions recorded.
 - `host simulation`: translated logic runs under the deterministic simulator on the host.

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.7 — 2027-01-01 (Blood-ESP32 pin; M1 toolchain evidence)
+
+- Pinned Blood-ESP32 `04de073dcc474ee8741ee1d41c3b77ba1d11dde0`: `esp32s3` target emits IR, builds
+  a staticlib, and three tiny Blood programs boot on the Heltec V4 (Blood-ESP32
+  `docs/esp32s3-boot.md`).
+- `docs/toolchain-feasibility.md` updated with the measured results; README, UPSTREAM and
+  platform-support point at the pin. MeshBlood itself still has no translated code.
+
 ## 0.0.6 — 2027-01-01 (M0 signed off)
 
 - Independent Astra review (`gpt-6.3-astra`) signed off M0 at MeshBlood `0583c42` /

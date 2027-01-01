@@ -70,7 +70,7 @@ it is not selected yet. Until then no MeshBlood build claims a supported toolcha
 | --- | --- | --- |
 | ESP-IDF | — | not pinned |
 | Espressif LLVM/Clang | — | not pinned |
-| Blood-ESP32 | — | not pinned |
+| Blood-ESP32 | `04de073dcc474ee8741ee1d41c3b77ba1d11dde0` (development pin, not a release) |
 | Blood (upstream baseline) | `f7d9eb3e638c7ec3cf9be08106c6a36b1f4e230d` (`dev`) | pinned |
 | Probe compiler (build host) | `blood 0.0.25` | used for the M1 probe only |
 
@@ -96,7 +96,8 @@ MeshBlood is a fresh standalone repository, not a fork. This fork is not modifie
 ## Known limitations at baseline
 
 - No Blood source exists in this repository yet (M0).
-- No ESP32-S3 target exists in the pinned Blood compiler (M1 work, tracked in Blood-ESP32).
+- Upstream Blood has no ESP32-S3 target; Blood-ESP32 adds `esp32s3` (pinned above) and has booted
+  three tiny Blood programs on the Heltec V4 (docs/toolchain-feasibility.md).
 - No physical verification has been done; the designated lab board is the Heltec WiFi LoRa 32 V4
   attached to the Raspberry Pi (see [docs/legacy-rf-test-policy.md](docs/legacy-rf-test-policy.md)).
 

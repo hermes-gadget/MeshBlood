@@ -792,3 +792,67 @@ Notes carried into the translation:
   `DispatcherHost`; reuses `MockClock`/`MockManager` from `dispatcher_tests.blood`, so both files
   compile together). 38 + 21 = 59 pass; whole suite 175/175. Evidence:
   `docs/evidence/m2-slice7-tests.log`.
+
+### Slice 7 differential oracle — `tools/oracle/mesh_oracle.cpp` (+ `tools/oracle/AES.h`)
+
+Goal: run the **unmodified** upstream `src/Mesh.cpp` (with `Dispatcher.cpp`, `Packet.cpp`,
+`Utils.cpp`, `Identity.cpp`, `lib/ed25519/*.c`) against a MockMesh role and print a deterministic
+trace; `tests/unit/mesh_differential_tests.blood` replays the same scenario through Blood's
+`Mesh` and asserts every printed value.
+
+We need a real AES-128 for `Utils.cpp` because upstream's `test/mocks/AES.h` is a no-op.
+`tools/oracle/AES.h` provides `class AES128 { void setKey(const uint8_t*, size_t); void
+encryptBlock(uint8_t*, const uint8_t*); void decryptBlock(uint8_t*, const uint8_t*); }` as a
+FIPS-197 AES-128 ECB implementation (include path order: `tools/oracle` before `test/mocks` so
+this file and the real `SHA256.h` win over the mocks). The oracle prints AES KAT lines first:
+key `000102…0f`, plaintext `00112233445566778899aabbccddeeff` → ciphertext
+`69c4e0d86a7b0430d8cdb78070b4c55a` and decrypt back.
+
+Oracle scenario (fixed seeds; `seed(S)` = bytes `S, S+7, S+14 … (32 bytes)` mod 256; self seed
+= `seed(1)`, peer seed = `seed(101)`; RTC time `0x11223344`; `allowPacketForward` knob; fixed
+`getRetransmitDelay` = 100; peer secret = bytes `0x40+i`; one group channel hash `0x5A`, secret
+bytes `0x60+i`). Lines are `step=<letter> key=value …`:
+
+- AES KAT lines (ct / pt), then
+- `step=A` createAdvert(self, app={0xAA,0xBB,0xCC}) → `plen` `hdr` `hex` of the whole payload;
+- `step=B` sendFlood(advert, delay 500, phs 1) → queued packet observation `q_hdr` `q_pri`
+  `q_delay` `seen` (tables.wasSeen);
+- `step=C` createDatagram(TXT_MSG, dest=self, secret, data={0x31,0x32,0x33}) from the peer mesh,
+  header rewritten to flood phs 1, `onRecvPacket` → `action`, `hook` name + `typ` `data` hex,
+  `dnr` (marked do-not-retransmit);
+- `step=D` allowPacketForward=true; onRecvPacket of a fresh advert from the peer →
+  `action` (hex), `path_count`, `path_hash` (first byte), `hook`, `ts`;
+- `step=E` same packet again → `action`, `hooks` count unchanged (wasSeen);
+- `step=F` createAck(4 bytes {0x11,0x22,0x33,0x44}), flood phs 1, onRecvPacket → `hook`, `crc`;
+- `step=G` createGroupDatagram(GRP_TXT, channel, data={0x47,0x48}) → onRecvPacket → `hook`,
+  `typ`, `data`, `chash`;
+- `step=H` peer createAnonDatagram(ANON_REQ, peer_local, dest=self, secret, data={0x61,0x62}) →
+  onRecvPacket → `hook`, `sender` (hex pub), `data`, `dnr`;
+- `step=I` createTrace(tag 0xA1B2C3D4, auth 0x01020304, flags 0x00) + path {self hash, 0x77} via
+  sendDirect-like path set — onRecvPacket → `action`, `hook`, `tag`, `auth`; (TRACE with the hash
+  at the expected offset and allowPacketForward=true → `action` = RETRANSMIT_DELAYED(5,100) and
+  the appended SNR byte; `step=J`).
+- `step=K` createPathReturn(dest=self identity, secret, path={0x09}, path_len 1, extra_type 0,
+  extra={0x55,0x66}) with the RNG stub returning byte i → `plen`, `hex`.
+
+The Blood side uses `tests/unit/mesh_tests.blood`'s `MeshTestHost` + `MockRtc`/`MockRng`/
+`SimpleMeshTables` with the same knobs; the differential test asserts equality of every field.
+
+#### Differential oracle result (2027-01-01)
+
+The oracle builds and runs (13 trace lines; AES KAT `ct=69c4e0d86a7b0430d8cdb78070b4c55a`, decrypt
+back to the NIST plaintext). Bottom line: Blood's `Mesh` reproduces upstream byte-for-byte on
+every step: the signed advert payload (103 bytes, Ed25519 over the same message), the sendFlood
+queue entry (hdr 0x11, priority 3, 500 ms, path hash size 1, marked seen), the decrypted peer
+TXT (16-byte block `313233…00`, do-not-retransmit), the forwarded advert (action 0x02000064,
+self hash `e4` appended, timestamp 0x11223344, peer id, app `4455`), duplicate suppression, the
+ACK (crc 0x44332211), group text (typ 0x05, `4748…`, channel 0x5A), anon request (sender id,
+`6162…`, do-not-retransmit), TRACE end (`tag=a1b2c3d4 auth=01020304 flags=00 path_len=2
+snrs=0000 hashes=e477`), TRACE next-hop (action 0x06000000, SNR byte 0x06 appended, path_len 1)
+and the path-return payload (`e4e45919d33a6515d0a10ee6c95664af04bea3d3`).
+
+Three oracle-only headers were needed in `tools/oracle`: `AES.h` (real AES-128 ECB, since
+upstream's test AES mock is a no-op), `Ed25519.h` (the `rweather/Crypto` class `Identity.cpp`
+includes; not vendored in the pinned tree) and `Stream.h` (mock Stream with `println` enabled).
+`tools/oracle` precedes `test/mocks` on the include path. Evidence:
+`docs/evidence/m2-slice7-oracle.txt`.

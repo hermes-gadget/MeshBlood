@@ -1,0 +1,21 @@
+# Mesh differential oracle trace (controller run)
+# date: 2027-01-01T18:56:07Z
+# unmodified upstream: src/Mesh.cpp, Dispatcher.cpp, Packet.cpp, Utils.cpp, Identity.cpp, lib/ed25519/*.c
+# oracle-only shims in tools/oracle: AES.h (FIPS-197 AES-128 ECB), Ed25519.h (rweather/Crypto verify shim over lib/ed25519),
+#   Stream.h (test mock Stream with Print::println enabled, needed by Identity::printTo); tools/oracle precedes test/mocks
+# build: see tools/oracle/README.md 'Mesh differential oracle'
+# replay: tests/unit/mesh_differential_tests.blood (steps A..K)
+# ---
+kat enc key=000102030405060708090a0b0c0d0e0f pt=00112233445566778899aabbccddeeff ct=69c4e0d86a7b0430d8cdb78070b4c55a
+kat dec ct=69c4e0d86a7b0430d8cdb78070b4c55a pt=00112233445566778899aabbccddeeff
+step=A plen=103 hdr=10 hex=e4030998cfd5ad1723c169f956aa0b9eb8619b5992bd612c2af428ebc79f8df0443322119105febbfdc6c676dd18d9364e1a0b72a73b2c413819410a793a283edc39f975695405e3358640eea054e86e4215b4850fa4d95e67f54b75121e5cb11809a001aabbcc hooks=0
+step=B q_hdr=11 q_pri=3 q_delay=500 q_plen=103 q_phs=1 seen=1 hooks=0
+step=C action=00000000 hook=peer_data typ=02 data=31323300000000000000000000000000 dnr=1 hooks=1
+step=D action=02000064 path_count=1 path_hash=e4 hook=advert ts=11223344 id=61a9f11a4911d1587f75f168e9e959e18bfccf288feaa3414f2ab714f885a47b app=4455 hooks=2
+step=E action=00000000 seen=1 hooks=2
+step=F action=02000064 hook=ack crc=44332211 hooks=3
+step=G action=02000064 hook=group typ=05 data=47480000000000000000000000000000 chash=5a hooks=4
+step=H action=00000000 hook=anon sender=61a9f11a4911d1587f75f168e9e959e18bfccf288feaa3414f2ab714f885a47b data=61620000000000000000000000000000 dnr=1 hooks=5
+step=I action=00000000 hook=trace tag=a1b2c3d4 auth=01020304 flags=00 path_len=2 snrs=0000 hashes=e477 hooks=6
+step=J action=06000000 snr_byte=06 path_len=1 hooks=6
+step=K plen=20 hex=e4e45919d33a6515d0a10ee6c95664af04bea3d3 hooks=6

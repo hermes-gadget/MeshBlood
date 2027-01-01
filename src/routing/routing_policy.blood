@@ -1,0 +1,68 @@
+// MeshBlood translation of upstream MeshCore src/helpers/RoutingPolicy.h.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/core-translation.md, section "src/routing/routing_policy.blood".
+namespace meshblood.routing;
+
+// How a server routes a reply back to the requesting client.
+// Upstream: REPLY_ROUTE_PATH_RETURN, REPLY_ROUTE_DIRECT_SUPPLIED,
+// REPLY_ROUTE_DIRECT_OUT_PATH, REPLY_ROUTE_FLOOD.
+@derive(Copy, Eq) pub enum ReplyRoute { PathReturn, DirectSupplied, DirectOutPath, Flood }
+
+// Which transport scope a flooded reply should be sent with.
+// Upstream: REPLY_SCOPE_REQUEST, REPLY_SCOPE_DEFAULT, REPLY_SCOPE_NONE.
+@derive(Copy, Eq) pub enum ReplyScope { Request, Default, None }
+
+// Test a flood packet against the configured hop limits. The caller has already
+// checked is_route_flood() upstream; this function itself does not. Check order is
+// exactly upstream's: overall max, unscoped flood max, scope-0 transport flood max
+// (scope 0 counts as unscoped), advert max.
+pub fn is_flood_hop_limit_exceeded(p: meshblood.core.Packet, flood_max: u8, flood_max_unscoped: u8, flood_max_advert: u8) -> bool {
+    let hops: u8 = p.path_hash_count()
+    if hops >= flood_max {
+        return true
+    }
+    if p.route_type() == meshblood.core.ROUTE_TYPE_FLOOD && hops >= flood_max_unscoped {
+        return true
+    }
+    if p.route_type() == meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD && p.transport_codes[0u64] == 0u16 && hops >= flood_max_unscoped {
+        return true
+    }
+    if p.payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT && hops >= flood_max_advert {
+        return true
+    }
+    false
+}
+
+// How a server routes a reply back to the requesting client.
+// inbound_is_flood: the request arrived as a flood packet.
+// have_supplied_path: the request payload carried an explicit reply path.
+// have_out_path: this server already has a stored out_path for the client.
+pub fn choose_reply_route(inbound_is_flood: bool, have_supplied_path: bool, have_out_path: bool) -> ReplyRoute {
+    if inbound_is_flood {
+        return ReplyRoute.PathReturn
+    }
+    if have_supplied_path {
+        return ReplyRoute.DirectSupplied
+    }
+    if have_out_path {
+        return ReplyRoute.DirectOutPath
+    }
+    ReplyRoute.Flood
+}
+
+// Which transport scope a flooded reply should be sent with.
+// request_scope_known: request arrived scoped, and we resolved its Region's key.
+// request_was_unscoped_flood: request arrived as an un-scoped flood.
+// default_scope_known: this node has a default Region with a usable transport key.
+pub fn choose_reply_scope(request_scope_known: bool, request_was_unscoped_flood: bool, default_scope_known: bool) -> ReplyScope {
+    if request_scope_known {
+        return ReplyScope.Request
+    }
+    if request_was_unscoped_flood {
+        return ReplyScope.None
+    }
+    if default_scope_known {
+        return ReplyScope.Default
+    }
+    ReplyScope.None
+}

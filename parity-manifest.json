@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T17:04:24Z",
+  "generated_at": "2027-01-01T17:14:04Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T17:04:24Z"
+    "latest_observed_checked_at": "2027-01-01T17:14:04Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -133,8 +133,8 @@
     "entries": 988,
     "lines": 128411,
     "by_status": {
-      "inventoried": 986,
-      "host verified": 2
+      "inventoried": 984,
+      "host verified": 4
     },
     "by_subsystem": {
       "arch:esp32": {
@@ -4008,19 +4008,49 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 69,
-      "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "status": "host verified",
+      "requirement": "RoutingPolicy helpers: isFloodHopLimitExceeded (flood_max, flood_max_unscoped, scope-0-as-unscoped, flood_max_advert), chooseReplyRoute (REPLY_ROUTE_*), chooseReplyScope (REPLY_SCOPE_*).",
+      "behaviour": "Exact upstream check order and outcomes; ReplyRoute {PathReturn, DirectSupplied, DirectOutPath, Flood} and ReplyScope {Request, Default, None} mirror the upstream enum order/value; enum values are internal (not wire bytes). Confirmed against a controller harness compiling the unmodified upstream RoutingPolicy.h + Packet.cpp (tools/oracle/routing_policy_oracle.cpp).",
+      "destination": "src/routing/routing_policy.blood",
+      "symbols": [
+        "meshblood.routing.ReplyRoute",
+        "meshblood.routing.ReplyScope",
+        "meshblood.routing.is_flood_hop_limit_exceeded",
+        "meshblood.routing.choose_reply_route",
+        "meshblood.routing.choose_reply_scope"
+      ],
+      "roles": [
+        "all"
+      ],
+      "platforms": [
+        "all"
+      ],
+      "build_flags": [
+        "all"
+      ],
+      "tests": [
+        "meshblood.tests.unscoped flood is dropped at first hop when max unscoped is zero",
+        "meshblood.tests.scoped flood is forwarded when max unscoped is zero",
+        "meshblood.tests.unscoped flood survives up to max unscoped hops",
+        "meshblood.tests.scoped flood still honours flood max and advert max",
+        "meshblood.tests.unscoped advert is also dropped at hop zero",
+        "meshblood.tests.transport flood with scope 0 counts as unscoped",
+        "meshblood.tests.flood request gets a path return",
+        "meshblood.tests.direct request with supplied path replies direct",
+        "meshblood.tests.direct request with known out path replies direct",
+        "meshblood.tests.supplied path wins over stored out path",
+        "meshblood.tests.direct request with no return path falls back to flood",
+        "meshblood.tests.mirrors the request scope when known",
+        "meshblood.tests.replies unscoped to an unscoped flood even when a default scope exists",
+        "meshblood.tests.falls back to default scope when request scope unknown",
+        "meshblood.tests.sends unscoped only when no scope is available at all"
+      ],
+      "evidence": [
+        "docs/evidence/m2-slice2-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "85d4c85172d86b512457d7b5c5319b09d8f49853",
+      "notes": "Host-verified at 85d4c85: 15 Blood tests; lint leaves two advice-level bool_param_flag notes (signature parity with upstream kept).",
       "upstream_blob": "225e5cd4896a0dc87d083487ae1a9998858478d7"
     },
     {
@@ -4260,19 +4290,47 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 102,
-      "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "status": "host verified",
+      "requirement": "UTF8Helpers: isUtf8Continuation, validUtf8PrefixLength (lead-byte table, max_bytes cap, overlong/surrogate rejection, truncated sequence stop), isValidUtf8TextAndPadding (control-char rejection, zero padding after NUL, single extended-attempt byte).",
+      "behaviour": "Exact upstream control flow; slices replace the C pointer + NUL terminator (NUL checks kept as data checks, slice length as bound). Controller oracle compiling the unmodified upstream UTF8Helpers.h (tools/oracle/utf8_oracle.cpp) agrees on all measured outputs: p24=24, p23=20, malformed -> 1, padding/extended-byte/surrogate cases.",
+      "destination": "src/core/utf8_helpers.blood",
+      "symbols": [
+        "meshblood.core.is_utf8_continuation",
+        "meshblood.core.valid_utf8_prefix_length",
+        "meshblood.core.is_valid_utf8_text_and_padding"
+      ],
+      "roles": [
+        "all"
+      ],
+      "platforms": [
+        "all"
+      ],
+      "build_flags": [
+        "all"
+      ],
+      "tests": [
+        "meshblood.tests.valid_utf8_prefix_length keeps complete name within limit (KeepsCompleteNameWithinLimit)",
+        "meshblood.tests.valid_utf8_prefix_length stops before code point crossing limit (StopsBeforeCodePointCrossingLimit)",
+        "meshblood.tests.valid_utf8_prefix_length rejects malformed and truncated sequences (RejectsMalformedAndTruncatedSequences)",
+        "meshblood.tests.valid_utf8_prefix_length rejects an unexpected continuation byte (RejectsUnexpectedContinuationByte)",
+        "meshblood.tests.valid_utf8_prefix_length stops at empty input, max_bytes, NUL and other lead bytes",
+        "meshblood.tests.is_utf8_continuation accepts 0x80..=0xBF only",
+        "meshblood.tests.is_valid_utf8_text_and_padding accepts plain ASCII text",
+        "meshblood.tests.is_valid_utf8_text_and_padding accepts valid multi-byte UTF-8 text",
+        "meshblood.tests.is_valid_utf8_text_and_padding accepts a NUL followed by zero padding",
+        "meshblood.tests.is_valid_utf8_text_and_padding allows one extended attempt byte right after the NUL",
+        "meshblood.tests.is_valid_utf8_text_and_padding rejects a non-zero byte later in the padding",
+        "meshblood.tests.is_valid_utf8_text_and_padding rejects control characters except tab, LF and CR",
+        "meshblood.tests.is_valid_utf8_text_and_padding rejects invalid continuation bytes and lead bytes",
+        "meshblood.tests.is_valid_utf8_text_and_padding rejects truncated multi-byte sequences",
+        "meshblood.tests.is_valid_utf8_text_and_padding accepts the surrogate ED A0 80 (no surrogate check upstream)"
+      ],
+      "evidence": [
+        "docs/evidence/m2-slice2-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "85d4c85172d86b512457d7b5c5319b09d8f49853",
+      "notes": "Host-verified at 85d4c85: 15 Blood tests; only difference is nullptr/text-length modelling by slice length.",
       "upstream_blob": "c73b87eb949112d054900b8d5c799a6933410c04"
     },
     {

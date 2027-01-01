@@ -1,0 +1,1225 @@
+// Unit tests for meshblood.core.KissModem (src/roles/kiss_modem.blood), the kiss_modem
+// application role translated from examples/kiss_modem/KissModem.{h,cpp} at the pinned
+// upstream. Serial, board, sensors, radio and filesystem are local doubles.
+//
+// Authored against the contract and upstream; NOT compiled or run by the author.
+namespace meshblood.tests;
+
+// ── test doubles ─────────────────────────────────────────────────────────────
+
+pub struct KissTestFile { pub path: str, pub data: Vec<u8> }
+pub struct KissTestFs { pub files: Vec<KissTestFile> }
+
+pub fn KissTestFs.new() -> KissTestFs {
+    KissTestFs { files: [] }
+}
+
+impl meshblood.core.FileStore for KissTestFs {
+    fn mkdir(mut s: Self, path: str) -> bool {
+        let _ = s
+        let _ = path
+        true
+    }
+    fn exists(s: Self, path: str) -> bool {
+        let i: u64 = 0u64
+        while i < s.files.len() {
+            if s.files[i].path == path { return true }
+            i += 1u64
+        }
+        false
+    }
+    fn read_file(mut s: Self, path: str, mut dest: [u8]) -> u64 {
+        let i: u64 = 0u64
+        while i < s.files.len() {
+            if s.files[i].path == path {
+                let n: u64 = std.num.min(dest.len(), s.files[i].data.len())
+                let j: u64 = 0u64
+                while j < n {
+                    dest[j] = s.files[i].data[j]
+                    j += 1u64
+                }
+                return n
+            }
+            i += 1u64
+        }
+        0u64
+    }
+    fn write_file(mut s: Self, path: str, data: [u8]) -> bool {
+        let b: Vec<u8> = []
+        let j: u64 = 0u64
+        while j < data.len() {
+            b.push(data[j])
+            j += 1u64
+        }
+        let i: u64 = 0u64
+        while i < s.files.len() {
+            if s.files[i].path == path {
+                s.files[i].data.truncate(0u64)
+                let j2: u64 = 0u64
+                while j2 < data.len() {
+                    s.files[i].data.push(data[j2])
+                    j2 += 1u64
+                }
+                return true
+            }
+            i += 1u64
+        }
+        let f: KissTestFile = KissTestFile { path: path.clone(), data: b }
+        s.files.push(move f)
+        true
+    }
+}
+
+pub struct KissTestSerial {
+    pub rx: Vec<u8>,
+    pub rx_pos: u64,
+    pub tx: Vec<u8>,
+    pub blocked: bool,
+    pub max_chunk: u64,
+    pub flushed: u32,
+}
+
+pub fn KissTestSerial.new() -> KissTestSerial {
+    KissTestSerial { rx: [], rx_pos: 0u64, tx: [], blocked: false, max_chunk: 0u64, flushed: 0u32 }
+}
+
+impl meshblood.core.KissSerial for KissTestSerial {
+    fn available(mut s: Self) -> i64 {
+        if s.rx_pos >= s.rx.len() { return 0i64 }
+        (s.rx.len() - s.rx_pos).to_i64()
+    }
+    fn read_byte(mut s: Self) -> i64 {
+        if s.rx_pos >= s.rx.len() { return -1i64 }
+        let b: u8 = s.rx[s.rx_pos]
+        s.rx_pos += 1u64
+        b.to_i64()
+    }
+    fn available_for_write(mut s: Self) -> i64 {
+        if s.blocked { return 0i64 }
+        4096i64
+    }
+    fn write_bytes(mut s: Self, data: [u8]) -> u64 {
+        if s.blocked { return 0u64 }
+        let n: u64 = if s.max_chunk == 0u64 || s.max_chunk >= data.len() { data.len() } else { s.max_chunk }
+        let i: u64 = 0u64
+        while i < n {
+            s.tx.push(data[i])
+            i += 1u64
+        }
+        n
+    }
+    fn flush(mut s: Self) {
+        s.flushed += 1u32
+    }
+}
+
+pub fn KissTestSerial.push_frame(mut s: KissTestSerial, frame_type: u8, data: [u8]) {
+    s.rx.push(meshblood.core.KISS_FEND)
+    kmod_push_escaped(mut s, frame_type)
+    let i: u64 = 0u64
+    while i < data.len() {
+        kmod_push_escaped(mut s, data[i])
+        i += 1u64
+    }
+    s.rx.push(meshblood.core.KISS_FEND)
+}
+
+priv fn kmod_push_escaped(mut s: KissTestSerial, b: u8) {
+    if b == meshblood.core.KISS_FEND {
+        s.rx.push(meshblood.core.KISS_FESC)
+        s.rx.push(meshblood.core.KISS_TFEND)
+    } else if b == meshblood.core.KISS_FESC {
+        s.rx.push(meshblood.core.KISS_FESC)
+        s.rx.push(meshblood.core.KISS_TFESC)
+    } else {
+        s.rx.push(b)
+    }
+}
+
+pub struct KissTestBoard {
+    pub manufacturer: str,
+    pub batt_mv: u16,
+    pub temp: f32,
+    pub reboots: u32,
+    pub delay_seen_ms: u32,
+    pub commands: u32,
+    pub unhandled: bool,
+    pub has_lna: bool,
+    pub has_pa: bool,
+    pub lna: bool,
+    pub pa: bool,
+    pub lna_sets: u32,
+    pub pa_sets: u32,
+    pub lna_sticks: bool,
+    pub pa_sticks: bool,
+}
+
+pub fn KissTestBoard.new() -> KissTestBoard {
+    KissTestBoard {
+        manufacturer: "test-board",
+        batt_mv: 4200u16,
+        temp: 24.0f32,
+        reboots: 0u32,
+        delay_seen_ms: 0u32,
+        commands: 0u32,
+        unhandled: false,
+        has_lna: false,
+        has_pa: false,
+        lna: false,
+        pa: false,
+        lna_sets: 0u32,
+        pa_sets: 0u32,
+        lna_sticks: false,
+        pa_sticks: false,
+    }
+}
+
+impl meshblood.core.KissBoard for KissTestBoard {
+    fn handle_command(mut b: Self, command: str) -> Option<str> {
+        b.commands += 1u32
+        if b.unhandled {
+            return Option.None
+        }
+        if command == "get radio.fem.rxgain" {
+            if !b.has_lna { return Option.Some("Error: unsupported") }
+            return Option.Some(if b.lna { "> on" } else { "> off" })
+        }
+        if command == "get radio.fem.txgain" {
+            if !b.has_pa { return Option.Some("Error: unsupported") }
+            return Option.Some(if b.pa { "> on" } else { "> off" })
+        }
+        if command == "set radio.fem.rxgain on" || command == "set radio.fem.rxgain off" {
+            if !b.has_lna { return Option.Some("Error: unsupported") }
+            b.lna_sets += 1u32
+            if !b.lna_sticks { b.lna = command == "set radio.fem.rxgain on" }
+            return Option.Some("OK - LoRa FEM gain changed")
+        }
+        if command == "set radio.fem.txgain on" || command == "set radio.fem.txgain off" {
+            if !b.has_pa { return Option.Some("Error: unsupported") }
+            b.pa_sets += 1u32
+            if !b.pa_sticks { b.pa = command == "set radio.fem.txgain on" }
+            return Option.Some("OK - LoRa FEM gain changed")
+        }
+        Option.None
+    }
+    fn get_batt_millivolts(mut b: Self) -> u16 {
+        b.batt_mv
+    }
+    fn get_mcu_temperature(b: Self) -> f32 {
+        b.temp
+    }
+    fn reboot(mut b: Self) {
+        b.reboots += 1u32
+    }
+    fn get_manufacturer_name(b: Self) -> str {
+        b.manufacturer.clone()
+    }
+    fn delay_ms(mut b: Self, ms: u32) {
+        b.delay_seen_ms = ms
+    }
+}
+
+pub struct KissTestSensors { pub data: Vec<u8> }
+
+pub fn KissTestSensors.new() -> KissTestSensors {
+    KissTestSensors { data: [] }
+}
+
+impl meshblood.core.KissSensors for KissTestSensors {
+    fn query_sensors(mut s: Self, permissions: u8, mut dest: [u8]) -> u64 {
+        let _ = permissions
+        let n: u64 = std.num.min(dest.len(), s.data.len())
+        let i: u64 = 0u64
+        while i < n {
+            dest[i] = s.data[i]
+            i += 1u64
+        }
+        n
+    }
+}
+
+pub struct KissTestRadio {
+    pub receiving: bool,
+    pub airtime: u32,
+    pub send_complete: bool,
+    pub start_send_result: bool,
+    pub start_send_count: u32,
+    pub send_finished_count: u32,
+    pub agc_resets: u32,
+    pub noise_floor: i16,
+    pub stats: [u32; 3],
+    pub snr: f32,
+    pub rssi: f32,
+    pub current_rssi: f32,
+    pub has_set_radio: bool,
+    pub has_set_tx_power: bool,
+    pub has_rssi: bool,
+    pub has_stats: bool,
+    pub supports_rx_boost: bool,
+    pub rx_boost: bool,
+    pub rx_boost_sets: u32,
+    pub rx_boost_set_ok: bool,
+    pub set_radio_count: u32,
+    pub set_power_count: u32,
+    pub last_freq: f32,
+    pub last_bw: f32,
+    pub last_sf: u8,
+    pub last_cr: u8,
+    pub last_power: u8,
+    pub sent: Vec<u8>,
+    pub rx_pending: Vec<u8>,
+    pub rx_pos: u64,
+    pub recv_calls: u32,
+}
+
+pub fn KissTestRadio.new() -> KissTestRadio {
+    KissTestRadio {
+        receiving: false,
+        airtime: 10u32,
+        send_complete: true,
+        start_send_result: true,
+        start_send_count: 0u32,
+        send_finished_count: 0u32,
+        agc_resets: 0u32,
+        noise_floor: -120i16,
+        stats: [0u32; 3],
+        snr: 6.0f32,
+        rssi: -80.0f32,
+        current_rssi: -70.0f32,
+        has_set_radio: true,
+        has_set_tx_power: true,
+        has_rssi: true,
+        has_stats: true,
+        supports_rx_boost: false,
+        rx_boost: false,
+        rx_boost_sets: 0u32,
+        rx_boost_set_ok: true,
+        set_radio_count: 0u32,
+        set_power_count: 0u32,
+        last_freq: 0.0f32,
+        last_bw: 0.0f32,
+        last_sf: 0u8,
+        last_cr: 0u8,
+        last_power: 0u8,
+        sent: [],
+        rx_pending: [],
+        rx_pos: 0u64,
+        recv_calls: 0u32,
+    }
+}
+
+impl meshblood.core.KissRadio for KissTestRadio {
+    fn is_receiving(mut r: Self) -> bool { r.receiving }
+    fn get_est_airtime_for(r: Self, len_bytes: u16) -> u32 {
+        let _ = len_bytes
+        r.airtime
+    }
+    fn start_send_raw(mut r: Self, data: [u8], len: u16) -> bool {
+        r.start_send_count += 1u32
+        if !r.start_send_result { return false }
+        let n: u64 = std.num.min(data.len(), len.to_u64())
+        let i: u64 = 0u64
+        while i < n {
+            r.sent.push(data[i])
+            i += 1u64
+        }
+        true
+    }
+    fn is_send_complete(mut r: Self) -> bool { r.send_complete }
+    fn on_send_finished(mut r: Self) { r.send_finished_count += 1u32 }
+    fn reset_agc(mut r: Self) { r.agc_resets += 1u32 }
+    fn get_noise_floor(r: Self) -> i16 { r.noise_floor }
+    fn recv_raw(mut r: Self, mut dest: [u8]) -> i64 {
+        r.recv_calls += 1u32
+        if r.rx_pos >= r.rx_pending.len() { return 0i64 }
+        let n: u64 = std.num.min(dest.len(), r.rx_pending.len() - r.rx_pos)
+        let i: u64 = 0u64
+        while i < n {
+            dest[i] = r.rx_pending[r.rx_pos + i]
+            i += 1u64
+        }
+        r.rx_pos += n
+        n.to_i64()
+    }
+    fn get_last_snr(r: Self) -> f32 { r.snr }
+    fn get_last_rssi(r: Self) -> f32 { r.rssi }
+    fn has_set_radio(r: Self) -> bool { r.has_set_radio }
+    fn set_params(mut r: Self, freq: f32, bw: f32, sf: u8, cr: u8) {
+        r.set_radio_count += 1u32
+        r.last_freq = freq
+        r.last_bw = bw
+        r.last_sf = sf
+        r.last_cr = cr
+    }
+    fn has_set_tx_power(r: Self) -> bool { r.has_set_tx_power }
+    fn set_tx_power(mut r: Self, power: u8) {
+        r.set_power_count += 1u32
+        r.last_power = power
+    }
+    fn has_get_current_rssi(r: Self) -> bool { r.has_rssi }
+    fn get_current_rssi(mut r: Self) -> f32 { r.current_rssi }
+    fn has_get_stats(r: Self) -> bool { r.has_stats }
+    fn get_stats(r: Self) -> [u32; 3] { r.stats }
+    fn rx_boosted_gain_supported(r: Self) -> bool { r.supports_rx_boost }
+    fn set_rx_boosted_gain_mode(mut r: Self, enable: bool) -> bool {
+        r.rx_boost_sets += 1u32
+        if !r.rx_boost_set_ok { return false }
+        r.rx_boost = enable
+        true
+    }
+    fn get_rx_boosted_gain_mode(r: Self) -> bool { r.rx_boost }
+}
+
+@derive(Copy)
+pub struct KissTestRng { pub next: u8 }
+
+pub fn KissTestRng.new(next: u8) -> KissTestRng {
+    KissTestRng { next: next }
+}
+
+impl meshblood.core.Rng for KissTestRng {
+    fn random(mut g: Self, mut dest: [u8]) {
+        let i: u64 = 0u64
+        while i < dest.len() {
+            dest[i] = g.next
+            g.next = g.next.wrapping_add(1u8)
+            i += 1u64
+        }
+    }
+}
+
+@derive(Copy)
+pub struct KissTestClock { pub now: u64 }
+
+pub fn KissTestClock.new(now: u64) -> KissTestClock {
+    KissTestClock { now: now }
+}
+
+impl meshblood.core.MillisecondClock for KissTestClock {
+    fn get_millis(mut c: Self) -> u64 {
+        c.now
+    }
+}
+
+// ── rig ──────────────────────────────────────────────────────────────────────
+
+pub struct KissRig {
+    pub k: meshblood.core.KissModem<KissTestSerial, KissTestBoard, KissTestSensors, KissTestRadio, KissTestRng, KissTestClock, KissTestFs>,
+}
+
+priv fn kmod_seed_of(b: u8) -> [u8; 32] {
+    let s: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        s[i] = b.wrapping_add(i.to_u8())
+        i += 1u64
+    }
+    s
+}
+
+priv fn kmod_identity() -> meshblood.core.LocalIdentity {
+    meshblood.core.LocalIdentity.from_seed(kmod_seed_of(7u8))
+}
+
+priv fn kmod_rig_with_fs(move fs: KissTestFs) -> KissRig {
+    let k = meshblood.core.KissModem.new(move kmod_identity(), move KissTestRng.new(0u8), move KissTestClock.new(1000u64),
+        move KissTestSerial.new(), move KissTestRadio.new(), move KissTestBoard.new(), move KissTestSensors.new(), move fs)
+    KissRig { k: k }
+}
+
+priv fn kmod_rig() -> KissRig {
+    kmod_rig_with_fs(move KissTestFs.new())
+}
+
+priv fn kmod_clear_tx(mut rig: KissRig) {
+    rig.k.serial.tx.truncate(0u64)
+}
+
+priv fn kmod_send_frame(mut rig: KissRig, frame_type: u8, data: [u8]) {
+    KissTestSerial.push_frame(mut rig.k.serial, frame_type, data)
+    meshblood.core.KissModem.r#loop(mut rig.k)
+}
+
+priv fn kmod_send_hw(mut rig: KissRig, payload: [u8]) {
+    KissTestSerial.push_frame(mut rig.k.serial, meshblood.core.KISS_CMD_SETHARDWARE, payload)
+    meshblood.core.KissModem.r#loop(mut rig.k)
+}
+
+// Start a data transmission and leave it in TX_SENDING with send_complete false.
+priv fn kmod_start_tx(mut rig: KissRig) {
+    rig.k.radio.send_complete = false
+    KissTestSerial.push_frame(mut rig.k.serial, meshblood.core.KISS_CMD_DATA, [0x42u8])
+    meshblood.core.KissModem.r#loop(mut rig.k)
+    meshblood.core.KissModem.r#loop(mut rig.k)
+    rig.k.clock.now += 500u64
+    meshblood.core.KissModem.r#loop(mut rig.k)
+}
+
+priv fn kmod_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+// Decodes every SetHardware frame in bytes (escaped) and returns its payload starting at the
+// sub-command byte; data frames and other KISS types are ignored.
+priv fn kmod_hw_frames(bytes: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let cur: Vec<u8> = []
+    let in_frame = false
+    let esc = false
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        let raw: u8 = bytes[i]
+        if raw == meshblood.core.KISS_FEND {
+            if in_frame && cur.len() > 1u64 && cur[0u64] == meshblood.core.KISS_CMD_SETHARDWARE {
+                let p: Vec<u8> = []
+                let j: u64 = 1u64
+                while j < cur.len() {
+                    p.push(cur[j])
+                    j += 1u64
+                }
+                out.push(move p)
+            }
+            cur.truncate(0u64)
+            in_frame = true
+            esc = false
+        } else if raw == meshblood.core.KISS_FESC {
+            esc = true
+        } else {
+            let b: u8 = raw
+            if esc {
+                esc = false
+                if raw == meshblood.core.KISS_TFEND {
+                    b = meshblood.core.KISS_FEND
+                } else if raw == meshblood.core.KISS_TFESC {
+                    b = meshblood.core.KISS_FESC
+                } else {
+                    b = raw
+                }
+            }
+            cur.push(b)
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn kmod_hw_count(rig: KissRig) -> u64 {
+    let frames: Vec<Vec<u8>> = kmod_hw_frames(rig.k.serial.tx.view_of())
+    frames.len()
+}
+
+priv fn kmod_hw_eq(rig: KissRig, idx: u64, expected: [u8]) -> bool {
+    let frames: Vec<Vec<u8>> = kmod_hw_frames(rig.k.serial.tx.view_of())
+    if idx >= frames.len() { return false }
+    let f: Vec<u8> = frames[idx].clone()
+    kmod_bytes_eq(f.view_of(), expected)
+}
+
+priv fn kmod_one_hw_eq(rig: KissRig, expected: [u8]) -> bool {
+    let frames: Vec<Vec<u8>> = kmod_hw_frames(rig.k.serial.tx.view_of())
+    if frames.len() != 1u64 { return false }
+    let f: Vec<u8> = frames[0u64].clone()
+    kmod_bytes_eq(f.view_of(), expected)
+}
+
+// ── tests ────────────────────────────────────────────────────────────────────
+
+test "kiss_modem: frame encoder escapes FEND and FESC and rejects undersized destinations" {
+    let dest: [u8; 16] = [0u8; 16]
+    let n: u64 = meshblood.core.kiss_encode_frame(0u8, [0xC0u8, 0xDBu8, 0x01u8], mut dest)
+    assert n == 8u64
+    assert kmod_bytes_eq(dest[0u64..n], [0xC0u8, 0x00u8, 0xDBu8, 0xDCu8, 0xDBu8, 0xDDu8, 0x01u8, 0xC0u8])
+
+    let small: [u8; 2] = [0u8; 2]
+    let empty: [u8; 0] = []
+    assert meshblood.core.kiss_encode_frame(0u8, empty, mut small) == 0u64
+
+    let typed: [u8; 8] = [0u8; 8]
+    let m: u64 = meshblood.core.kiss_encode_frame(0xC0u8, [0x01u8], mut typed)
+    assert m == 5u64
+    assert kmod_bytes_eq(typed[0u64..m], [0xC0u8, 0xDBu8, 0xDCu8, 0x01u8, 0xC0u8])
+}
+
+test "kiss_modem: serial loop decodes escaped data frames and escapes received packets" {
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+
+    kmod_send_frame(mut rig, meshblood.core.KISS_CMD_DATA, [0xC0u8, 0xDBu8, 0x01u8])
+    assert rig.k.has_pending_tx
+    assert rig.k.pending_tx_len == 3u64
+    assert kmod_bytes_eq(rig.k.pending_tx[0u64..3u64], [0xC0u8, 0xDBu8, 0x01u8])
+    assert rig.k.serial.tx.len() == 0u64
+
+    meshblood.core.KissModem.on_packet_received(mut rig.k, 4i8, -80i8, [0xC0u8, 0xDBu8, 0x01u8])
+    assert kmod_bytes_eq(rig.k.serial.tx.view_of(), [
+        0xC0u8, 0x00u8, 0xDBu8, 0xDCu8, 0xDBu8, 0xDDu8, 0x01u8, 0xC0u8,
+        0xC0u8, 0x06u8, 0xF9u8, 0x04u8, 0xB0u8, 0xC0u8
+    ])
+}
+
+test "kiss_modem: CSMA honours full duplex, persistence, slot time and the KISS parameter commands" {
+    // Full duplex bypasses carrier sense and persistence.
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+    kmod_send_frame(mut rig, meshblood.core.KISS_CMD_FULLDUPLEX, [0x01u8])
+    assert rig.k.fullduplex == 0x01u8
+    kmod_send_frame(mut rig, meshblood.core.KISS_CMD_DATA, [0x42u8])
+    assert rig.k.tx_state == meshblood.core.KissTxState.Delay
+    rig.k.clock.now += 500u64
+    meshblood.core.KissModem.r#loop(mut rig.k)
+    assert rig.k.tx_state == meshblood.core.KissTxState.Sending
+    assert rig.k.radio.start_send_count == 1u32
+    assert kmod_bytes_eq(rig.k.radio.sent.view_of(), [0x42u8])
+
+    // Half duplex: p-persistence failure waits one slot and retries.
+    let rig2: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig2.k)
+    kmod_send_frame(mut rig2, meshblood.core.KISS_CMD_PERSISTENCE, [0u8])
+    kmod_send_frame(mut rig2, meshblood.core.KISS_CMD_SLOTTIME, [5u8])
+    kmod_send_frame(mut rig2, meshblood.core.KISS_CMD_TXDELAY, [20u8])
+    kmod_send_frame(mut rig2, meshblood.core.KISS_CMD_TXTAIL, [7u8])
+    assert rig2.k.persistence == 0u8 && rig2.k.slottime == 5u8
+    assert rig2.k.txdelay == 20u8 && rig2.k.txtail == 7u8
+    rig2.k.rng.next = 255u8
+    kmod_send_frame(mut rig2, meshblood.core.KISS_CMD_DATA, [0x43u8])
+    assert rig2.k.tx_state == meshblood.core.KissTxState.WaitClear
+    meshblood.core.KissModem.r#loop(mut rig2.k)
+    assert rig2.k.tx_state == meshblood.core.KissTxState.SlotWait
+    rig2.k.clock.now += 50u64
+    meshblood.core.KissModem.r#loop(mut rig2.k)
+    assert rig2.k.tx_state == meshblood.core.KissTxState.WaitClear
+}
+
+test "kiss_modem: TX finish queues TxDone and timeout reports failure" {
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+    kmod_start_tx(mut rig)
+    assert rig.k.tx_state == meshblood.core.KissTxState.Sending
+    assert rig.k.radio.start_send_count == 1u32
+
+    rig.k.radio.send_complete = true
+    meshblood.core.KissModem.r#loop(mut rig.k)
+    assert rig.k.tx_state == meshblood.core.KissTxState.DonePending
+    assert rig.k.radio.send_finished_count == 1u32
+    assert rig.k.has_pending_tx
+
+    meshblood.core.KissModem.r#loop(mut rig.k)
+    assert rig.k.tx_state == meshblood.core.KissTxState.Idle
+    assert !rig.k.has_pending_tx
+    assert kmod_bytes_eq(rig.k.serial.tx.view_of(), [0xC0u8, 0x06u8, 0xF8u8, 0x01u8, 0xC0u8])
+
+    // No isSendComplete: after 1.5x airtime the transmit times out with TxDone 0.
+    let rig2: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig2.k)
+    kmod_start_tx(mut rig2)
+    rig2.k.clock.now += 15u64
+    meshblood.core.KissModem.r#loop(mut rig2.k)
+    assert rig2.k.tx_state == meshblood.core.KissTxState.DonePending
+    assert rig2.k.radio.send_finished_count == 1u32
+    meshblood.core.KissModem.r#loop(mut rig2.k)
+    assert rig2.k.tx_state == meshblood.core.KissTxState.Idle
+    assert kmod_bytes_eq(rig2.k.serial.tx.view_of(), [0xC0u8, 0x06u8, 0xF8u8, 0x00u8, 0xC0u8])
+}
+
+test "kiss_modem: host output backpressure queues frames, reports TxBusy and keeps framing" {
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+    rig.k.serial.blocked = true
+    meshblood.core.KissModem.on_packet_received(mut rig.k, 8i8, -56i8, [1u8, 2u8, 3u8])
+    assert rig.k.serial.tx.len() == 0u64
+    assert meshblood.core.KissModem.is_host_output_backed_up(rig.k)
+
+    // Both output slots are occupied: the next frame is dropped and TxBusy is remembered.
+    meshblood.core.KissModem.on_packet_received(mut rig.k, 8i8, -56i8, [9u8])
+    assert rig.k.tx_busy_error_pending
+    assert rig.k.serial.tx.len() == 0u64
+
+    rig.k.serial.blocked = false
+    meshblood.core.KissModem.r#loop(mut rig.k)
+    assert kmod_bytes_eq(rig.k.serial.tx.view_of(), [
+        0xC0u8, 0x00u8, 0x01u8, 0x02u8, 0x03u8, 0xC0u8,
+        0xC0u8, 0x06u8, 0xF9u8, 0x08u8, 0xC8u8, 0xC0u8,
+        0xC0u8, 0x06u8, 0xF1u8, 0x07u8, 0xC0u8
+    ])
+    assert !meshblood.core.KissModem.is_host_output_backed_up(rig.k)
+
+    // Partial serial writes still produce one intact frame.
+    let rig2: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig2.k)
+    rig2.k.serial.max_chunk = 2u64
+    kmod_send_hw(mut rig2, [meshblood.core.HW_CMD_PING])
+    assert kmod_one_hw_eq(rig2, [0x97u8])
+}
+
+test "kiss_modem: identity, version, ping, device name and signal report hardware replies" {
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_VERSION])
+    assert kmod_one_hw_eq(rig, [0x91u8, 2u8, 0u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_PING])
+    assert kmod_one_hw_eq(rig, [0x97u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_IDENTITY])
+    let frames: Vec<Vec<u8>> = kmod_hw_frames(rig.k.serial.tx.view_of())
+    assert frames.len() == 1u64
+    let ident: Vec<u8> = frames[0u64].clone()
+    assert ident.len() == 33u64
+    assert ident[0u64] == 0x81u8
+    assert kmod_bytes_eq(ident[1u64..33u64], rig.k.self_id.pub_key)
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_DEVICE_NAME])
+    assert kmod_one_hw_eq(rig, [0x96u8, 116u8, 101u8, 115u8, 116u8, 45u8, 98u8, 111u8, 97u8, 114u8, 100u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_SIGNAL_REPORT])
+    assert kmod_one_hw_eq(rig, [0x9Au8, 0x01u8])
+
+    kmod_clear_tx(mut rig)
+    meshblood.core.KissModem.on_packet_received(mut rig.k, 8i8, -56i8, [5u8])
+    assert kmod_bytes_eq(rig.k.serial.tx.view_of(), [
+        0xC0u8, 0x00u8, 0x05u8, 0xC0u8,
+        0xC0u8, 0x06u8, 0xF9u8, 0x08u8, 0xC8u8, 0xC0u8
+    ])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_SIGNAL_REPORT, 0x00u8])
+    assert kmod_one_hw_eq(rig, [0x9Au8, 0x00u8])
+
+    kmod_clear_tx(mut rig)
+    meshblood.core.KissModem.on_packet_received(mut rig.k, 8i8, -56i8, [5u8])
+    assert kmod_bytes_eq(rig.k.serial.tx.view_of(), [0xC0u8, 0x00u8, 0x05u8, 0xC0u8])
+}
+
+test "kiss_modem: radio and tx-power commands call the callbacks and cache the config" {
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+
+    let set_radio: [u8; 11] = [0x09u8, 0xC0u8, 0xCAu8, 0x89u8, 0x36u8, 0x90u8, 0xD0u8, 0x03u8, 0x00u8, 0x0Au8, 0x05u8]
+    kmod_send_hw(mut rig, set_radio)
+    assert kmod_one_hw_eq(rig, [0xF0u8])
+    assert rig.k.radio.set_radio_count == 1u32
+    assert rig.k.config.freq_hz == 915000000u32 && rig.k.config.bw_hz == 250000u32
+    assert rig.k.config.sf == 10u8 && rig.k.config.cr == 5u8
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_RADIO])
+    assert kmod_one_hw_eq(rig, [0x8Bu8, 0xC0u8, 0xCAu8, 0x89u8, 0x36u8, 0x90u8, 0xD0u8, 0x03u8, 0x00u8, 0x0Au8, 0x05u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_TX_POWER, 20u8])
+    assert kmod_one_hw_eq(rig, [0xF0u8])
+    assert rig.k.radio.set_power_count == 1u32 && rig.k.config.tx_power == 20u8
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_TX_POWER])
+    assert kmod_one_hw_eq(rig, [0x8Cu8, 20u8])
+
+    // Missing callbacks take the upstream null-pointer branches and leave the config alone.
+    rig.k.radio.has_set_radio = false
+    kmod_clear_tx(mut rig)
+    let set_radio2: [u8; 11] = [0x09u8, 0x00u8, 0xA1u8, 0xBCu8, 0x33u8, 0x48u8, 0xE8u8, 0x01u8, 0x00u8, 0x09u8, 0x06u8]
+    kmod_send_hw(mut rig, set_radio2)
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x03u8])
+    assert rig.k.config.freq_hz == 915000000u32 && rig.k.radio.set_radio_count == 1u32
+
+    rig.k.radio.has_set_tx_power = false
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_TX_POWER, 14u8])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x03u8])
+    assert rig.k.radio.set_power_count == 1u32
+}
+
+test "kiss_modem: hash and random hardware commands" {
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+
+    rig.k.rng.next = 0x5Au8
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_RANDOM, 4u8])
+    assert kmod_one_hw_eq(rig, [0x82u8, 0x5Au8, 0x5Bu8, 0x5Cu8, 0x5Du8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_RANDOM])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x01u8])
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_RANDOM, 0u8])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x02u8])
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_RANDOM, 65u8])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x02u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_HASH, 0x61u8, 0x62u8, 0x63u8])
+    assert kmod_one_hw_eq(rig, [
+        0x88u8,
+        0xBAu8, 0x78u8, 0x16u8, 0xBFu8, 0x8Fu8, 0x01u8, 0xCFu8, 0xEAu8,
+        0x41u8, 0x41u8, 0x40u8, 0xDEu8, 0x5Du8, 0xAEu8, 0x22u8, 0x23u8,
+        0xB0u8, 0x03u8, 0x61u8, 0xA3u8, 0x96u8, 0x17u8, 0x7Au8, 0x9Cu8,
+        0xB4u8, 0x10u8, 0xFFu8, 0x61u8, 0xF2u8, 0x00u8, 0x15u8, 0xADu8
+    ])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_HASH])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x01u8])
+}
+
+test "kiss_modem: sign and verify hardware commands" {
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+    let msg: [u8; 5] = [104u8, 101u8, 108u8, 108u8, 111u8]   // "hello"
+
+    let sign_req: [u8; 6] = [0x04u8, 104u8, 101u8, 108u8, 108u8, 111u8]
+    kmod_send_hw(mut rig, sign_req)
+    let frames: Vec<Vec<u8>> = kmod_hw_frames(rig.k.serial.tx.view_of())
+    assert frames.len() == 1u64
+    let signed: Vec<u8> = frames[0u64].clone()
+    assert signed.len() == 65u64
+    assert signed[0u64] == 0x84u8
+
+    let req: [u8; 102] = [0u8; 102]
+    req[0u64] = 0x03u8
+    let i: u64 = 0u64
+    while i < 32u64 {
+        req[1u64 + i] = rig.k.self_id.pub_key[i]
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < 64u64 {
+        req[33u64 + j] = signed[1u64 + j]
+        j += 1u64
+    }
+    let k: u64 = 0u64
+    while k < 5u64 {
+        req[97u64 + k] = msg[k]
+        k += 1u64
+    }
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, req)
+    assert kmod_one_hw_eq(rig, [0x83u8, 0x01u8])
+
+    req[101u64] = req[101u64] ^ 0xFFu8
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, req)
+    assert kmod_one_hw_eq(rig, [0x83u8, 0x00u8])
+
+    let short: [u8; 33] = [0u8; 33]
+    short[0u64] = 0x03u8
+    let m: u64 = 0u64
+    while m < 32u64 {
+        short[1u64 + m] = rig.k.self_id.pub_key[m]
+        m += 1u64
+    }
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, short)
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x01u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SIGN_DATA])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x01u8])
+}
+
+test "kiss_modem: encrypt, decrypt and key exchange hardware commands" {
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+    let plain: [u8; 5] = [104u8, 101u8, 108u8, 108u8, 111u8]
+
+    let enc_req: [u8; 38] = [0u8; 38]
+    enc_req[0u64] = 0x05u8
+    let i: u64 = 0u64
+    while i < 32u64 {
+        enc_req[1u64 + i] = (0x20u64 + i).to_u8()
+        i += 1u64
+    }
+    let p: u64 = 0u64
+    while p < 5u64 {
+        enc_req[33u64 + p] = plain[p]
+        p += 1u64
+    }
+
+    kmod_send_hw(mut rig, enc_req)
+    let frames: Vec<Vec<u8>> = kmod_hw_frames(rig.k.serial.tx.view_of())
+    assert frames.len() == 1u64
+    let enc: Vec<u8> = frames[0u64].clone()
+    assert enc.len() == 19u64        // subcmd + 2-byte MAC + one 16-byte block
+    assert enc[0u64] == 0x85u8
+
+    let dec_req: [u8; 51] = [0u8; 51]
+    dec_req[0u64] = 0x06u8
+    let j: u64 = 0u64
+    while j < 32u64 {
+        dec_req[1u64 + j] = enc_req[1u64 + j]
+        j += 1u64
+    }
+    let c: u64 = 0u64
+    while c < 18u64 {
+        dec_req[33u64 + c] = enc[1u64 + c]
+        c += 1u64
+    }
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, dec_req)
+    assert kmod_one_hw_eq(rig, [
+        0x86u8, 104u8, 101u8, 108u8, 108u8, 111u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8
+    ])
+
+    dec_req[33u64] = dec_req[33u64] ^ 0x01u8
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, dec_req)
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x04u8])
+
+    let short_enc: [u8; 33] = [0u8; 33]
+    short_enc[0u64] = 0x05u8
+    let s: u64 = 0u64
+    while s < 32u64 {
+        short_enc[1u64 + s] = enc_req[1u64 + s]
+        s += 1u64
+    }
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, short_enc)
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x01u8])
+
+    let short_dec: [u8; 34] = [0u8; 34]
+    short_dec[0u64] = 0x06u8
+    let t: u64 = 0u64
+    while t < 32u64 {
+        short_dec[1u64 + t] = enc_req[1u64 + t]
+        t += 1u64
+    }
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, short_dec)
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x01u8])
+
+    let remote: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(kmod_seed_of(9u8))
+    let kx_req: [u8; 33] = [0u8; 33]
+    kx_req[0u64] = 0x07u8
+    let k: u64 = 0u64
+    while k < 32u64 {
+        kx_req[1u64 + k] = remote.pub_key[k]
+        k += 1u64
+    }
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, kx_req)
+    let frames2: Vec<Vec<u8>> = kmod_hw_frames(rig.k.serial.tx.view_of())
+    assert frames2.len() == 1u64
+    let shared: Vec<u8> = frames2[0u64].clone()
+    assert shared.len() == 33u64
+    assert shared[0u64] == 0x87u8
+    let expected: [u8; 32] = rig.k.self_id.calc_shared_secret(remote.pub_key)
+    assert kmod_bytes_eq(shared[1u64..33u64], expected)
+}
+
+test "kiss_modem: board, sensor, stats, status and reboot hardware replies" {
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+    rig.k.radio.stats = [11u32, 22u32, 33u32]
+    rig.k.radio.receiving = false
+
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_STATS])
+    assert kmod_one_hw_eq(rig, [0x92u8, 11u8, 0u8, 0u8, 0u8, 22u8, 0u8, 0u8, 0u8, 33u8, 0u8, 0u8, 0u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_BATTERY])
+    assert kmod_one_hw_eq(rig, [0x93u8, 0x68u8, 0x10u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_MCU_TEMP])
+    assert kmod_one_hw_eq(rig, [0x94u8, 0xF0u8, 0x00u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_NOISE_FLOOR])
+    assert kmod_one_hw_eq(rig, [0x90u8, 0x88u8, 0xFFu8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_AIRTIME, 100u8])
+    assert kmod_one_hw_eq(rig, [0x8Fu8, 10u8, 0u8, 0u8, 0u8])
+
+    kmod_clear_tx(mut rig)
+    rig.k.sensors.data.push(1u8)
+    rig.k.sensors.data.push(116u8)
+    rig.k.sensors.data.push(0u8)
+    rig.k.sensors.data.push(250u8)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_SENSORS, 0x07u8])
+    assert kmod_one_hw_eq(rig, [0x95u8, 1u8, 116u8, 0u8, 250u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_IS_CHANNEL_BUSY])
+    assert kmod_one_hw_eq(rig, [0x8Eu8, 0x00u8])
+    rig.k.radio.receiving = true
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_IS_CHANNEL_BUSY])
+    assert kmod_one_hw_eq(rig, [0x8Eu8, 0x01u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_CURRENT_RSSI])
+    assert kmod_one_hw_eq(rig, [0x8Du8, 0xBAu8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [0x55u8])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x05u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_AIRTIME])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x01u8])
+
+    rig.k.radio.has_stats = false
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_STATS])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x03u8])
+    rig.k.radio.has_rssi = false
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_CURRENT_RSSI])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x03u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_REBOOT])
+    assert kmod_one_hw_eq(rig, [0xF0u8])
+    assert rig.k.serial.flushed == 1u32
+    assert rig.k.board.delay_seen_ms == 50u32
+    assert rig.k.board.reboots == 1u32
+}
+
+test "kiss_modem: AGC interval control and idle resets" {
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_AGC_RESET_INTERVAL])
+    assert kmod_one_hw_eq(rig, [0x9Du8, 32u8, 0u8])
+
+    rig.k.clock.now += 31999u64
+    meshblood.core.KissModem.r#loop(mut rig.k)
+    assert rig.k.radio.agc_resets == 0u32
+    rig.k.clock.now += 1u64
+    meshblood.core.KissModem.r#loop(mut rig.k)
+    assert rig.k.radio.agc_resets == 1u32
+    rig.k.clock.now += 31999u64
+    meshblood.core.KissModem.r#loop(mut rig.k)
+    assert rig.k.radio.agc_resets == 1u32
+    rig.k.clock.now += 1u64
+    meshblood.core.KissModem.r#loop(mut rig.k)
+    assert rig.k.radio.agc_resets == 2u32
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_AGC_RESET_INTERVAL, 10u8, 0u8])
+    assert kmod_one_hw_eq(rig, [0x9Du8, 8u8, 0u8])
+    assert rig.k.agc_reset_interval_sec == 8u16
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_AGC_RESET_INTERVAL, 0xFCu8, 0x03u8])
+    assert kmod_one_hw_eq(rig, [0x9Du8, 0xFCu8, 0x03u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_AGC_RESET_INTERVAL, 0xFDu8, 0x03u8])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x02u8])
+    assert rig.k.agc_reset_interval_sec == 1020u16
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_AGC_RESET_INTERVAL, 4u8])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x01u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_AGC_RESET_INTERVAL, 0u8, 0u8])
+    assert kmod_one_hw_eq(rig, [0x9Du8, 0u8, 0u8])
+    let before: u32 = rig.k.radio.agc_resets
+    rig.k.clock.now += 60000u64
+    meshblood.core.KissModem.r#loop(mut rig.k)
+    assert rig.k.radio.agc_resets == before
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_AGC_RESET_INTERVAL, 4u8, 0u8])
+    assert kmod_one_hw_eq(rig, [0x9Du8, 4u8, 0u8])
+    rig.k.clock.now += 3999u64
+    meshblood.core.KissModem.r#loop(mut rig.k)
+    assert rig.k.radio.agc_resets == before
+    rig.k.clock.now += 1u64
+    meshblood.core.KissModem.r#loop(mut rig.k)
+    assert rig.k.radio.agc_resets == before + 1u32
+}
+
+test "kiss_modem: FEM capability and set readback follow the board CLI" {
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_CAPABILITIES])
+    assert kmod_one_hw_eq(rig, [0x9Bu8, 0x01u8, 0x00u8, 0x00u8, 0x00u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_FEM_STATE])
+    assert kmod_one_hw_eq(rig, [0x9Fu8, 0x00u8, 0x00u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_FEM_STATE, 0x01u8, 0x01u8])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x08u8])
+
+    rig.k.board.has_lna = true
+    rig.k.board.has_pa = true
+    rig.k.board.pa = true
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_CAPABILITIES])
+    assert kmod_one_hw_eq(rig, [0x9Bu8, 0x07u8, 0x00u8, 0x00u8, 0x00u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_FEM_STATE, 0x01u8, 0x01u8])
+    assert kmod_one_hw_eq(rig, [0x9Fu8, 0x03u8, 0x03u8])
+    assert rig.k.board.lna
+    assert rig.k.board.pa_sets == 0u32
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_FEM_STATE, 0x02u8, 0x00u8])
+    assert kmod_one_hw_eq(rig, [0x9Fu8, 0x03u8, 0x01u8])
+    assert !rig.k.board.pa
+    assert rig.k.board.lna_sets == 1u32
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_FEM_STATE, 0x01u8])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x01u8])
+
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_FEM_STATE, 0x04u8, 0x04u8])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x08u8])
+
+    // A board with only RX gain rejects a request touching both bits.
+    rig.k.board.has_pa = false
+    let sets_before: u32 = rig.k.board.lna_sets
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_FEM_STATE, 0x03u8, 0x03u8])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x08u8])
+    assert rig.k.board.lna_sets == sets_before
+
+    // A board whose set does not stick reports the read-back state.
+    let rig2: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig2.k)
+    rig2.k.board.has_lna = true
+    rig2.k.board.has_pa = true
+    rig2.k.board.lna_sticks = true
+    kmod_send_hw(mut rig2, [meshblood.core.HW_CMD_SET_FEM_STATE, 0x03u8, 0x03u8])
+    assert kmod_one_hw_eq(rig2, [0x9Fu8, 0x03u8, 0x02u8])
+    assert !rig2.k.board.lna
+    assert rig2.k.board.pa
+}
+
+test "kiss_modem: FEM requests are answered in order and deferred until TxDone" {
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+    rig.k.board.has_lna = true
+    kmod_start_tx(mut rig)
+    assert meshblood.core.KissModem.is_actually_transmitting(rig.k)
+    kmod_clear_tx(mut rig)
+
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_FEM_STATE, 0x01u8, 0x01u8])
+    assert kmod_hw_count(rig) == 0u64
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_FEM_STATE])
+    assert kmod_hw_count(rig) == 0u64
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_FEM_STATE, 0x02u8, 0x02u8])
+    assert kmod_hw_count(rig) == 0u64
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_FEM_STATE, 0x01u8])
+    assert kmod_hw_count(rig) == 0u64
+    assert rig.k.board.lna_sets == 0u32
+
+    rig.k.radio.send_complete = true
+    meshblood.core.KissModem.r#loop(mut rig.k)
+    meshblood.core.KissModem.r#loop(mut rig.k)
+    let frames: Vec<Vec<u8>> = kmod_hw_frames(rig.k.serial.tx.view_of())
+    assert frames.len() == 5u64
+    assert kmod_hw_eq(rig, 0u64, [0xF8u8, 0x01u8])
+    assert kmod_hw_eq(rig, 1u64, [0x9Fu8, 0x01u8, 0x01u8])
+    assert kmod_hw_eq(rig, 2u64, [0x9Fu8, 0x01u8, 0x01u8])
+    assert kmod_hw_eq(rig, 3u64, [0xF1u8, 0x08u8])
+    assert kmod_hw_eq(rig, 4u64, [0xF1u8, 0x01u8])
+    assert rig.k.board.lna_sets == 1u32
+    assert rig.k.board.lna
+}
+
+test "kiss_modem: RX boosted gain capability, readback, TX refusal and RX drain" {
+    // Unsupported by the radio driver: both commands report Unsupported and no cap bit.
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_CAPABILITIES])
+    assert kmod_one_hw_eq(rig, [0x9Bu8, 0x01u8, 0x00u8, 0x00u8, 0x00u8])
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_GET_RX_BOOSTED_GAIN])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x08u8])
+    kmod_clear_tx(mut rig)
+    kmod_send_hw(mut rig, [meshblood.core.HW_CMD_SET_RX_BOOSTED_GAIN, 0x01u8])
+    assert kmod_one_hw_eq(rig, [0xF1u8, 0x08u8])
+
+    let rig2: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig2.k)
+    rig2.k.radio.supports_rx_boost = true
+    rig2.k.radio.rx_boost = true
+    kmod_send_hw(mut rig2, [meshblood.core.HW_CMD_GET_CAPABILITIES])
+    assert kmod_one_hw_eq(rig2, [0x9Bu8, 0x09u8, 0x00u8, 0x00u8, 0x00u8])
+    kmod_clear_tx(mut rig2)
+    kmod_send_hw(mut rig2, [meshblood.core.HW_CMD_GET_RX_BOOSTED_GAIN])
+    assert kmod_one_hw_eq(rig2, [0xA1u8, 0x01u8])
+    kmod_clear_tx(mut rig2)
+    kmod_send_hw(mut rig2, [meshblood.core.HW_CMD_SET_RX_BOOSTED_GAIN, 0x00u8])
+    assert kmod_one_hw_eq(rig2, [0xA1u8, 0x00u8])
+    assert !rig2.k.radio.rx_boost
+    assert rig2.k.radio.rx_boost_sets == 1u32
+    kmod_clear_tx(mut rig2)
+    kmod_send_hw(mut rig2, [meshblood.core.HW_CMD_SET_RX_BOOSTED_GAIN, 0x7Fu8])
+    assert kmod_one_hw_eq(rig2, [0xA1u8, 0x01u8])
+    assert rig2.k.radio.rx_boost
+
+    // Refused while a packet is on air.
+    let rig3: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig3.k)
+    rig3.k.radio.supports_rx_boost = true
+    rig3.k.radio.rx_boost = true
+    kmod_start_tx(mut rig3)
+    kmod_clear_tx(mut rig3)
+    kmod_send_hw(mut rig3, [meshblood.core.HW_CMD_SET_RX_BOOSTED_GAIN, 0x00u8])
+    assert kmod_one_hw_eq(rig3, [0xF1u8, 0x07u8])
+    assert rig3.k.radio.rx_boost_sets == 0u32
+    assert rig3.k.radio.rx_boost
+
+    // A completed RX packet is drained and delivered before the gain changes.
+    let rig4: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig4.k)
+    rig4.k.radio.supports_rx_boost = true
+    rig4.k.radio.rx_boost = true
+    rig4.k.radio.snr = 1.0f32
+    rig4.k.radio.rssi = -80.0f32
+    rig4.k.radio.rx_pending.push(0x55u8)
+    kmod_send_hw(mut rig4, [meshblood.core.HW_CMD_SET_RX_BOOSTED_GAIN, 0x00u8])
+    assert kmod_hw_count(rig4) == 2u64
+    assert kmod_hw_eq(rig4, 0u64, [0xF9u8, 0x04u8, 0xB0u8])
+    assert kmod_hw_eq(rig4, 1u64, [0xA1u8, 0x00u8])
+    assert !rig4.k.radio.rx_boost
+    assert rig4.k.radio.rx_boost_sets == 1u32
+    assert rig4.k.radio.recv_calls == 1u32
+}
+
+test "kiss_modem: identity is created and persisted across roles" {
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+    assert meshblood.core.KissModem.load_or_create_identity(mut rig.k)
+    assert rig.k.fs.exists("/identity/_main.id")
+    let buf: [u8; 128] = [0u8; 128]
+    let n: u64 = rig.k.fs.read_file("/identity/_main.id", mut buf)
+    assert n >= 96u64
+    let saved_pub: [u8; 32] = rig.k.self_id.pub_key
+
+    let fs2: KissTestFs = KissTestFs.new()
+    let wrote: bool = fs2.write_file("/identity/_main.id", buf[0u64..n])
+    assert wrote
+    let rig2: KissRig = kmod_rig_with_fs(move fs2)
+    assert meshblood.core.KissModem.load_or_create_identity(mut rig2.k)
+    assert kmod_bytes_eq(rig2.k.self_id.pub_key, saved_pub)
+
+    let rig3: KissRig = kmod_rig()
+    assert meshblood.core.KissModem.load_or_create_identity(mut rig3.k)
+    assert rig3.k.fs.exists("/identity/_main.id")
+}

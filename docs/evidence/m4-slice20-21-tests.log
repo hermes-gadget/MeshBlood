@@ -1,0 +1,9 @@
+# M4 slices 20+21 test record (controller run): simple_room_server role and kiss_modem role
+# date: 2027-01-01T23:17:17Z
+ok listed=0 picked=16 executed=16 passed=16 failed=0 skipped=0 refused=0   (room_mesh_tests.blood)
+ok listed=0 picked=16 executed=16 passed=16 failed=0 skipped=0 refused=0   (kiss_modem_tests.blood)
+# whole unit+golden suite: ok listed=0 picked=416 executed=416 passed=416 failed=0 skipped=0 refused=0
+# lint: ok 0 lint findings (PostInfo no longer @derive(Copy) at 188 bytes; KissTestClock/KissTestRng Copy)
+# controller fixes room: removed redundant .to_u8() on a u8 expression (push_post_to_client); test expectations corrected against upstream: telemetry voltage/sensors/temp order, setperm zz -> Err - invalid params, blank-password ACL login does not update last_timestamp
+# controller fixes kiss: test literal 200i8 out of range -> -56i8 (upstream int8_t rssi = 0xC8)
+# ledger: ROLE-COMPANION-0003/0004, ROLE-REPEATER-0001/0002, ROLE-ROOM-0001/0002 inventoried with destination/tests/evidence + deferred-region notes; ROLE-KISS-0001/0002 host verified; ROLE-COMPANION-0001/0002 (DataStore) host verified

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T21:03:04Z",
+  "generated_at": "2027-01-01T21:08:17Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T21:03:04Z"
+    "latest_observed_checked_at": "2027-01-01T21:08:17Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -133,8 +133,8 @@
     "entries": 988,
     "lines": 128411,
     "by_status": {
-      "inventoried": 965,
-      "host verified": 23
+      "inventoried": 961,
+      "host verified": 27
     },
     "by_subsystem": {
       "arch:esp32": {
@@ -3972,19 +3972,45 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 335,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
+      "behaviour": "Complete: ConfigSerializer (tokenizer ConfigContext, save_serial/load_serial, def_* overloads for str/blob/ints/bool/f32/f64/nested, braces/commas/escapes, dirty flag, limits 8/16/128) as ConfigSerializer<H: ConfigSerializerHooks>.",
+      "destination": "src/core/config_serializer.blood",
+      "symbols": [
+        "meshblood.core.ConfigSerializer",
+        "meshblood.core.ConfigContext",
+        "meshblood.core.ConfigSerializerHooks"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.config_serializer: dirty flag marks and clears on the hooks value",
+        "meshblood.tests.config_serializer: dynamic get and set basic",
+        "meshblood.tests.config_serializer: dynamic get of an unknown key fails",
+        "meshblood.tests.config_serializer: dynamic load_serial stores the parsed values",
+        "meshblood.tests.config_serializer: dynamic save_serial writes quoted values",
+        "meshblood.tests.config_serializer: dynamic set replaces an existing key",
+        "meshblood.tests.config_serializer: load_serial basic",
+        "meshblood.tests.config_serializer: load_serial decodes escaped characters",
+        "meshblood.tests.config_serializer: load_serial handles whitespace",
+        "meshblood.tests.config_serializer: load_serial ignores unknown keys",
+        "meshblood.tests.config_serializer: load_serial missing commas fail",
+        "meshblood.tests.config_serializer: load_serial reads back and re-serialises the same text",
+        "meshblood.tests.config_serializer: load_serial reads properties after an empty object",
+        "meshblood.tests.config_serializer: load_serial reads properties after an empty object with whitespace",
+        "meshblood.tests.config_serializer: load_serial unmatched braces fail",
+        "meshblood.tests.config_serializer: save_serial basic",
+        "meshblood.tests.config_serializer: save_serial escapes quote and newline in a string",
+        "meshblood.tests.config_serializer: save_serial writes a nested empty object",
+        "meshblood.tests.config_serializer: save_serial writes every other def overload"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice13-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "f649ce73a54cd4c70a7c11c454328816ed0d92e7",
+      "notes": "Host-verified at f649ce7: 19 tests (15 upstream test_config_serializer cases ported + 4 extra). Deviations in docs/core-translation.md slice 13 (trait hooks instead of inheritance; save buffers then writes once; load slurps the stream; atoi saturating).",
       "upstream_blob": "daf834b2b10a73bd927c68e41c35ca14b2a16ca9"
     },
     {
@@ -3995,19 +4021,45 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 76,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
+      "behaviour": "Complete: ConfigSerializer (tokenizer ConfigContext, save_serial/load_serial, def_* overloads for str/blob/ints/bool/f32/f64/nested, braces/commas/escapes, dirty flag, limits 8/16/128) as ConfigSerializer<H: ConfigSerializerHooks>.",
+      "destination": "src/core/config_serializer.blood",
+      "symbols": [
+        "meshblood.core.ConfigSerializer",
+        "meshblood.core.ConfigContext",
+        "meshblood.core.ConfigSerializerHooks"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.config_serializer: dirty flag marks and clears on the hooks value",
+        "meshblood.tests.config_serializer: dynamic get and set basic",
+        "meshblood.tests.config_serializer: dynamic get of an unknown key fails",
+        "meshblood.tests.config_serializer: dynamic load_serial stores the parsed values",
+        "meshblood.tests.config_serializer: dynamic save_serial writes quoted values",
+        "meshblood.tests.config_serializer: dynamic set replaces an existing key",
+        "meshblood.tests.config_serializer: load_serial basic",
+        "meshblood.tests.config_serializer: load_serial decodes escaped characters",
+        "meshblood.tests.config_serializer: load_serial handles whitespace",
+        "meshblood.tests.config_serializer: load_serial ignores unknown keys",
+        "meshblood.tests.config_serializer: load_serial missing commas fail",
+        "meshblood.tests.config_serializer: load_serial reads back and re-serialises the same text",
+        "meshblood.tests.config_serializer: load_serial reads properties after an empty object",
+        "meshblood.tests.config_serializer: load_serial reads properties after an empty object with whitespace",
+        "meshblood.tests.config_serializer: load_serial unmatched braces fail",
+        "meshblood.tests.config_serializer: save_serial basic",
+        "meshblood.tests.config_serializer: save_serial escapes quote and newline in a string",
+        "meshblood.tests.config_serializer: save_serial writes a nested empty object",
+        "meshblood.tests.config_serializer: save_serial writes every other def overload"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice13-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "f649ce73a54cd4c70a7c11c454328816ed0d92e7",
+      "notes": "Host-verified at f649ce7: 19 tests (15 upstream test_config_serializer cases ported + 4 extra). Deviations in docs/core-translation.md slice 13 (trait hooks instead of inheritance; save buffers then writes once; load slurps the stream; atoi saturating).",
       "upstream_blob": "e55b1b120f9276f905fc9807ea9f7a5279dc1a0f"
     },
     {
@@ -4061,19 +4113,44 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 97,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
+      "behaviour": "Complete: DynamicConfigSerializer<F: KeyValueStore> (structure over a key/value store, getByKeyPrv/setByKey, serialisation of quoted values), NoFallback for fallback=NULL.",
+      "destination": "src/core/config_serializer.blood",
+      "symbols": [
+        "meshblood.core.DynamicConfigSerializer",
+        "meshblood.core.NoFallback"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.config_serializer: dirty flag marks and clears on the hooks value",
+        "meshblood.tests.config_serializer: dynamic get and set basic",
+        "meshblood.tests.config_serializer: dynamic get of an unknown key fails",
+        "meshblood.tests.config_serializer: dynamic load_serial stores the parsed values",
+        "meshblood.tests.config_serializer: dynamic save_serial writes quoted values",
+        "meshblood.tests.config_serializer: dynamic set replaces an existing key",
+        "meshblood.tests.config_serializer: load_serial basic",
+        "meshblood.tests.config_serializer: load_serial decodes escaped characters",
+        "meshblood.tests.config_serializer: load_serial handles whitespace",
+        "meshblood.tests.config_serializer: load_serial ignores unknown keys",
+        "meshblood.tests.config_serializer: load_serial missing commas fail",
+        "meshblood.tests.config_serializer: load_serial reads back and re-serialises the same text",
+        "meshblood.tests.config_serializer: load_serial reads properties after an empty object",
+        "meshblood.tests.config_serializer: load_serial reads properties after an empty object with whitespace",
+        "meshblood.tests.config_serializer: load_serial unmatched braces fail",
+        "meshblood.tests.config_serializer: save_serial basic",
+        "meshblood.tests.config_serializer: save_serial escapes quote and newline in a string",
+        "meshblood.tests.config_serializer: save_serial writes a nested empty object",
+        "meshblood.tests.config_serializer: save_serial writes every other def overload"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice13-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "f649ce73a54cd4c70a7c11c454328816ed0d92e7",
+      "notes": "Host-verified at f649ce7.",
       "upstream_blob": "b9c6c267efac46df38e43afc9faf7553285ca3b6"
     },
     {
@@ -4084,19 +4161,44 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 23,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
+      "behaviour": "Complete: DynamicConfigSerializer<F: KeyValueStore> (structure over a key/value store, getByKeyPrv/setByKey, serialisation of quoted values), NoFallback for fallback=NULL.",
+      "destination": "src/core/config_serializer.blood",
+      "symbols": [
+        "meshblood.core.DynamicConfigSerializer",
+        "meshblood.core.NoFallback"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.config_serializer: dirty flag marks and clears on the hooks value",
+        "meshblood.tests.config_serializer: dynamic get and set basic",
+        "meshblood.tests.config_serializer: dynamic get of an unknown key fails",
+        "meshblood.tests.config_serializer: dynamic load_serial stores the parsed values",
+        "meshblood.tests.config_serializer: dynamic save_serial writes quoted values",
+        "meshblood.tests.config_serializer: dynamic set replaces an existing key",
+        "meshblood.tests.config_serializer: load_serial basic",
+        "meshblood.tests.config_serializer: load_serial decodes escaped characters",
+        "meshblood.tests.config_serializer: load_serial handles whitespace",
+        "meshblood.tests.config_serializer: load_serial ignores unknown keys",
+        "meshblood.tests.config_serializer: load_serial missing commas fail",
+        "meshblood.tests.config_serializer: load_serial reads back and re-serialises the same text",
+        "meshblood.tests.config_serializer: load_serial reads properties after an empty object",
+        "meshblood.tests.config_serializer: load_serial reads properties after an empty object with whitespace",
+        "meshblood.tests.config_serializer: load_serial unmatched braces fail",
+        "meshblood.tests.config_serializer: save_serial basic",
+        "meshblood.tests.config_serializer: save_serial escapes quote and newline in a string",
+        "meshblood.tests.config_serializer: save_serial writes a nested empty object",
+        "meshblood.tests.config_serializer: save_serial writes every other def overload"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice13-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "f649ce73a54cd4c70a7c11c454328816ed0d92e7",
+      "notes": "Host-verified at f649ce7.",
       "upstream_blob": "e5dc4c7c95bb93c3ab01a0a46e9249cfbd9d50b0"
     },
     {

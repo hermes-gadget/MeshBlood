@@ -1,0 +1,521 @@
+// Unit tests for slice 10 storage: meshblood.core.MemoryStream, the FileStore and
+// KeyValueStore seams, and meshblood.core.IdentityStore.
+// Contract: docs/core-translation.md, "Slice 10 — M3 storage and advert data".
+// Expected behaviour: upstream src/helpers/IdentityStore.{h,cpp},
+// src/helpers/KeyValueStore.h and the Stream-based Identity.h serialisation
+// (pub_key then prv_key).
+// Authored against the contract; NOT compiled or run by the author (the
+// controller compiles and records the result).
+namespace meshblood.tests;
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+// Fixed 32-byte seed (1..=32) for every identity in this file.
+priv fn sto_seed() -> [u8; 32] {
+    let s: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        s[i] = (i + 1u64).to_u8()
+        i += 1u64
+    }
+    s
+}
+
+// Byte-wise equality for [u8] views (Blood does not guarantee `==` on arrays).
+priv fn sto_same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+// True when a[off .. off+len] is exactly the bytes of `text`.
+priv fn sto_bytes_are(a: [u8], off: u64, len: u64, text: str) -> bool {
+    if len != text.len() { return false }
+    if off + len > a.len() { return false }
+    let i: u64 = 0u64
+    while i < len {
+        if a[off + i] != text.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+// A fixed LocalIdentity for the round trips: seed 1..=32.
+priv fn sto_identity() -> meshblood.core.LocalIdentity {
+    meshblood.core.LocalIdentity.from_seed(sto_seed())
+}
+
+// ── MockFileStore ────────────────────────────────────────────────────────────
+
+// In-memory FileStore seam: names[i] is the path of the file whose bytes are
+// blobs[i]; dirs records every mkdir call. Lookups are linear scans (the vectors
+// are tiny). The explicit name/blob/dir fields also let a test build a second
+// store over copies of the same files (a simulated restart) and inspect exactly
+// what IdentityStore wrote.
+pub struct MockFileStore {
+    pub names: Vec<str>,
+    pub blobs: Vec<Vec<u8>>,
+    pub dirs: Vec<str>,
+}
+
+pub fn MockFileStore.new() -> MockFileStore {
+    MockFileStore {
+        names: [],
+        blobs: [],
+        dirs: [],
+    }
+}
+
+// Index of `name` in names, or -1 when absent.
+priv fn mfs_find(s: MockFileStore, name: str) -> i64 {
+    let i: u64 = 0u64
+    while i < s.names.len() {
+        if s.names[i] == name { return i.to_i64() }
+        i += 1u64
+    }
+    0i64 - 1i64
+}
+
+// An owned copy of the slice's bytes (the mock stores its own blob per file).
+priv fn mfs_copy(data: [u8]) -> Vec<u8> {
+    let blob: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < data.len() {
+        blob.push(data[i])
+        i += 1u64
+    }
+    blob
+}
+
+// Test setup: store `data` under `name`, replacing an existing entry.
+pub fn MockFileStore.put(mut s: MockFileStore, name: str, data: [u8]) {
+    let at: i64 = mfs_find(s, name)
+    if at >= 0i64 {
+        s.blobs[at.to_u64()] = mfs_copy(data)
+    } else {
+        s.names.push(name.clone())
+        s.blobs.push(mfs_copy(data))
+    }
+}
+
+// The stored bytes of `name`, or None when no such file was recorded.
+pub fn MockFileStore.get(s: MockFileStore, name: str) -> Option<Vec<u8>> {
+    let at: i64 = mfs_find(s, name)
+    if at < 0i64 { return Option.None }
+    Option.Some(s.blobs[at.to_u64()].clone())
+}
+
+impl meshblood.core.FileStore for MockFileStore {
+    // mkdir records the directory and succeeds.
+    fn mkdir(mut s: Self, path: str) -> bool {
+        s.dirs.push(path.clone())
+        true
+    }
+
+    // exists: linear search over the recorded names.
+    fn exists(s: Self, path: str) -> bool {
+        mfs_find(s, path) >= 0i64
+    }
+
+    // read_file: copy up to dest.len() bytes of the stored blob; 0 when missing.
+    fn read_file(mut s: Self, path: str, mut dest: [u8]) -> u64 {
+        let at: i64 = mfs_find(s, path)
+        if at < 0i64 { return 0u64 }
+        let blob: Vec<u8> = s.blobs[at.to_u64()].clone()
+        let m: u64 = blob.len()
+        let n: u64 = if m < dest.len() { m } else { dest.len() }
+        let i: u64 = 0u64
+        while i < n {
+            dest[i] = blob[i]
+            i += 1u64
+        }
+        n
+    }
+
+    // write_file: replace the existing entry or append name + blob; always true.
+    fn write_file(mut s: Self, path: str, data: [u8]) -> bool {
+        let at: i64 = mfs_find(s, path)
+        if at >= 0i64 {
+            s.blobs[at.to_u64()] = mfs_copy(data)
+        } else {
+            s.names.push(path.clone())
+            s.blobs.push(mfs_copy(data))
+        }
+        true
+    }
+}
+
+// ── MockKV ───────────────────────────────────────────────────────────────────
+
+// In-memory KeyValueStore seam: owned (key, value) pairs searched linearly.
+pub struct MockKV {
+    pub pairs: Vec<(str, str)>,
+}
+
+pub fn MockKV.new() -> MockKV {
+    MockKV { pairs: [] }
+}
+
+impl meshblood.core.KeyValueStore for MockKV {
+    // set_by_key: replace the value of an existing key, else append the pair.
+    fn set_by_key(mut s: Self, key: str, value: str) -> bool {
+        let i: u64 = 0u64
+        while i < s.pairs.len() {
+            if s.pairs[i].0 == key {
+                s.pairs[i] = (key.clone(), value.clone())
+                return true
+            }
+            i += 1u64
+        }
+        s.pairs.push((key.clone(), value.clone()))
+        true
+    }
+
+    // get_by_key: copy the value's bytes plus a NUL into value, at most
+    // value.len()-1 bytes of text; false when the key is missing.
+    fn get_by_key(mut s: Self, key: str, mut value: [u8]) -> bool {
+        let i: u64 = 0u64
+        while i < s.pairs.len() {
+            if s.pairs[i].0 == key {
+                let v: str = s.pairs[i].1.clone()
+                let cap: u64 = if value.len() > 0u64 { value.len() - 1u64 } else { 0u64 }
+                let n: u64 = if v.len() < cap { v.len() } else { cap }
+                let k: u64 = 0u64
+                while k < n {
+                    value[k] = v.byte(k)
+                    k += 1u64
+                }
+                if value.len() > 0u64 {
+                    value[n] = 0u8
+                }
+                return true
+            }
+            i += 1u64
+        }
+        false
+    }
+}
+
+// ── IdentityStore: save and load ─────────────────────────────────────────────
+
+test "storage: identity save and load round trip" {
+    let id: meshblood.core.LocalIdentity = sto_identity()
+    let fs: MockFileStore = MockFileStore.new()
+    let store: meshblood.core.IdentityStore<MockFileStore> = meshblood.core.IdentityStore.new(move fs, "/id")
+    assert meshblood.core.IdentityStore.save(mut store, "alice", id)
+
+    let got: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+    assert meshblood.core.IdentityStore.load(mut store, "alice", mut got)
+    assert sto_same(got.pub_key[0u64..32u64], id.pub_key[0u64..32u64])
+    assert sto_same(got.prv_key[0u64..64u64], id.prv_key[0u64..64u64])
+}
+
+test "storage: load of a missing name returns false and leaves the identity alone" {
+    let fs: MockFileStore = MockFileStore.new()
+    let store: meshblood.core.IdentityStore<MockFileStore> = meshblood.core.IdentityStore.new(move fs, "/id")
+    let got: meshblood.core.LocalIdentity = sto_identity()
+    let pub_before: [u8; 32] = got.pub_key
+    let prv_before: [u8; 64] = got.prv_key
+    assert !meshblood.core.IdentityStore.load(mut store, "nobody", mut got)
+    assert sto_same(got.pub_key[0u64..32u64], pub_before[0u64..32u64])
+    assert sto_same(got.prv_key[0u64..64u64], prv_before[0u64..64u64])
+}
+
+test "storage: load of a too-short file returns false" {
+    let fs: MockFileStore = MockFileStore.new()
+    let short: [u8; 40] = [0u8; 40]
+    let almost: [u8; 95] = [0u8; 95]
+    fs.put("/id/short.id", short)
+    fs.put("/id/almost.id", almost)
+    let store: meshblood.core.IdentityStore<MockFileStore> = meshblood.core.IdentityStore.new(move fs, "/id")
+
+    let got: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+    assert !meshblood.core.IdentityStore.load(mut store, "short", mut got)
+    let i: u64 = 0u64
+    while i < 32u64 {
+        assert got.pub_key[i] == 0u8
+        i += 1u64
+    }
+    i = 0u64
+    while i < 64u64 {
+        assert got.prv_key[i] == 0u8
+        i += 1u64
+    }
+
+    // one byte short of the 96-byte identity also fails
+    let got2: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+    assert !meshblood.core.IdentityStore.load(mut store, "almost", mut got2)
+}
+
+test "storage: save writes exactly 96 bytes in Stream order, pub_key then prv_key" {
+    let id: meshblood.core.LocalIdentity = sto_identity()
+    let fs: MockFileStore = MockFileStore.new()
+    let store: meshblood.core.IdentityStore<MockFileStore> = meshblood.core.IdentityStore.new(move fs, "/id")
+    assert meshblood.core.IdentityStore.save(mut store, "alice", id)
+
+    assert store.fs.names.len() == 1u64
+    assert store.fs.blobs.len() == 1u64
+    let blob: Vec<u8> = store.fs.blobs[0u64].clone()
+    assert blob.len() == 96u64
+    let b: [u8] = blob.view_of()
+    assert sto_same(b[0u64..32u64], id.pub_key[0u64..32u64])
+    assert sto_same(b[32u64..96u64], id.prv_key[0u64..64u64])
+    // NOT the write_to_bytes order (prv first): the leading 32 bytes are the key,
+    // not the first 32 bytes of the private key
+    assert !sto_same(b[0u64..32u64], id.prv_key[0u64..32u64])
+
+    // the same bytes LocalIdentity.write_to_stream lays out through a MemoryStream
+    let ms: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    assert meshblood.core.LocalIdentity.write_to_stream(id, mut ms)
+    assert sto_same(ms.output.view_of(), b)
+}
+
+test "storage: save_with_name writes 128 bytes with a NUL-padded name block" {
+    let id: meshblood.core.LocalIdentity = sto_identity()
+    let fs: MockFileStore = MockFileStore.new()
+    let store: meshblood.core.IdentityStore<MockFileStore> = meshblood.core.IdentityStore.new(move fs, "/id")
+    assert meshblood.core.IdentityStore.save_with_name(mut store, "alice", id, "Alice")
+
+    let blob: Vec<u8> = store.fs.blobs[0u64].clone()
+    assert blob.len() == 128u64
+    let b: [u8] = blob.view_of()
+    assert sto_same(b[0u64..32u64], id.pub_key[0u64..32u64])
+    assert sto_same(b[32u64..96u64], id.prv_key[0u64..64u64])
+    // name block: "Alice" then zeros to the end of the 32 bytes
+    assert sto_bytes_are(b, 96u64, 5u64, "Alice")
+    let i: u64 = 101u64
+    while i < 128u64 {
+        assert b[i] == 0u8
+        i += 1u64
+    }
+}
+
+test "storage: save_with_name then load_with_name returns the identity and the NUL-terminated name" {
+    let id: meshblood.core.LocalIdentity = sto_identity()
+    let fs: MockFileStore = MockFileStore.new()
+    let store: meshblood.core.IdentityStore<MockFileStore> = meshblood.core.IdentityStore.new(move fs, "/id")
+    assert meshblood.core.IdentityStore.save_with_name(mut store, "alice", id, "Alice")
+
+    let got: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+    let name: [u8; 32] = [0u8; 32]
+    assert meshblood.core.IdentityStore.load_with_name(mut store, "alice", mut got, mut name, 32i64)
+    assert sto_same(got.pub_key[0u64..32u64], id.pub_key[0u64..32u64])
+    assert sto_same(got.prv_key[0u64..64u64], id.prv_key[0u64..64u64])
+    assert sto_bytes_are(name, 0u64, 5u64, "Alice")
+    assert name[5u64] == 0u8
+    assert name[6u64] == 0u8
+    assert name[31u64] == 0u8
+
+    // the plain load also reads the identity back from the 128-byte file
+    let plain: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+    assert meshblood.core.IdentityStore.load(mut store, "alice", mut plain)
+    assert sto_same(plain.pub_key[0u64..32u64], id.pub_key[0u64..32u64])
+}
+
+test "storage: display name is truncated to 31 characters" {
+    let id: meshblood.core.LocalIdentity = sto_identity()
+    let fs: MockFileStore = MockFileStore.new()
+    let store: meshblood.core.IdentityStore<MockFileStore> = meshblood.core.IdentityStore.new(move fs, "/id")
+    // a 36-character name: the file keeps only the first 31 characters
+    assert meshblood.core.IdentityStore.save_with_name(mut store, "alice", id, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+
+    let blob: Vec<u8> = store.fs.blobs[0u64].clone()
+    assert blob.len() == 128u64
+    let b: [u8] = blob.view_of()
+    assert sto_bytes_are(b, 96u64, 31u64, "ABCDEFGHIJKLMNOPQRSTUVWXYZ01234")
+    assert b[127u64] == 0u8
+
+    let got: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+    let name: [u8; 32] = [0u8; 32]
+    assert meshblood.core.IdentityStore.load_with_name(mut store, "alice", mut got, mut name, 32i64)
+    assert sto_same(got.pub_key[0u64..32u64], id.pub_key[0u64..32u64])
+    assert sto_bytes_are(name, 0u64, 31u64, "ABCDEFGHIJKLMNOPQRSTUVWXYZ01234")
+    assert name[31u64] == 0u8
+}
+
+test "storage: load_with_name with max_name_sz 8 copies 8 bytes and NUL-terminates at index 7" {
+    let id: meshblood.core.LocalIdentity = sto_identity()
+    let fs: MockFileStore = MockFileStore.new()
+    let store: meshblood.core.IdentityStore<MockFileStore> = meshblood.core.IdentityStore.new(move fs, "/id")
+    // byte 7 of the stored name block is 'H' (not a NUL), so the forced terminator
+    // at n - 1 = 7 is observable
+    assert meshblood.core.IdentityStore.save_with_name(mut store, "alice", id, "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345")
+
+    let got: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+    let name: [u8; 32] = [0u8; 32]
+    assert meshblood.core.IdentityStore.load_with_name(mut store, "alice", mut got, mut name, 8i64)
+    assert sto_bytes_are(name, 0u64, 7u64, "ABCDEFG")
+    assert name[7u64] == 0u8
+    assert name[8u64] == 0u8
+    assert name[31u64] == 0u8
+    assert sto_same(got.pub_key[0u64..32u64], id.pub_key[0u64..32u64])
+    assert sto_same(got.prv_key[0u64..64u64], id.prv_key[0u64..64u64])
+}
+
+// ── IdentityStore: path and directory ────────────────────────────────────────
+
+test "storage: file path is dir plus slash plus name plus .id" {
+    let id: meshblood.core.LocalIdentity = sto_identity()
+    let fs: MockFileStore = MockFileStore.new()
+    let store: meshblood.core.IdentityStore<MockFileStore> = meshblood.core.IdentityStore.new(move fs, "/id")
+    assert meshblood.core.IdentityStore.save(mut store, "alice", id)
+    assert store.fs.names.len() == 1u64
+    assert store.fs.names[0u64] == "/id/alice.id"
+
+    // the mock's own lookup finds the file under that exact recorded path
+    match store.fs.get("/id/alice.id") {
+        .Some(v) => {
+            assert v.len() == 96u64
+        },
+        .None => {
+            assert false
+        }
+    }
+
+    // an empty dir prefix still gets the separator: "/bob.id" (upstream
+    // sprintf("%s/%s.id", "", "bob"))
+    let fs2: MockFileStore = MockFileStore.new()
+    let store2: meshblood.core.IdentityStore<MockFileStore> = meshblood.core.IdentityStore.new(move fs2, "")
+    assert meshblood.core.IdentityStore.save(mut store2, "bob", id)
+    assert store2.fs.names[0u64] == "/bob.id"
+}
+
+test "storage: begin mkdirs only when dir starts with '/'" {
+    let fs: MockFileStore = MockFileStore.new()
+    let a: meshblood.core.IdentityStore<MockFileStore> = meshblood.core.IdentityStore.new(move fs, "/id")
+    meshblood.core.IdentityStore.begin(mut a)
+    assert a.fs.dirs.len() == 1u64
+    assert a.fs.dirs[0u64] == "/id"
+
+    // a relative dir is not created (upstream: _dir[0] != '/')
+    let fs2: MockFileStore = MockFileStore.new()
+    let b: meshblood.core.IdentityStore<MockFileStore> = meshblood.core.IdentityStore.new(move fs2, "id")
+    meshblood.core.IdentityStore.begin(mut b)
+    assert b.fs.dirs.len() == 0u64
+
+    // an empty dir is not created either (upstream `_dir && _dir[0] == '/'`)
+    let fs3: MockFileStore = MockFileStore.new()
+    let c: meshblood.core.IdentityStore<MockFileStore> = meshblood.core.IdentityStore.new(move fs3, "")
+    meshblood.core.IdentityStore.begin(mut c)
+    assert c.fs.dirs.len() == 0u64
+}
+
+// ── persistence across a restart ─────────────────────────────────────────────
+
+test "storage: save then restart over the same files loads the same identity" {
+    let id: meshblood.core.LocalIdentity = sto_identity()
+    let fs: MockFileStore = MockFileStore.new()
+    let store: meshblood.core.IdentityStore<MockFileStore> = meshblood.core.IdentityStore.new(move fs, "/id")
+    assert meshblood.core.IdentityStore.save_with_name(mut store, "alice", id, "Alice")
+
+    // a NEW IdentityStore over a MockFileStore holding the same blobs: the old
+    // store object is dropped and only the stored bytes survive (a simulated
+    // restart)
+    let fs2: MockFileStore = MockFileStore.new()
+    fs2.names = store.fs.names.clone()
+    fs2.blobs = store.fs.blobs.clone()
+    let store2: meshblood.core.IdentityStore<MockFileStore> = meshblood.core.IdentityStore.new(move fs2, "/id")
+
+    let got: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+    let name: [u8; 32] = [0u8; 32]
+    assert meshblood.core.IdentityStore.load_with_name(mut store2, "alice", mut got, mut name, 32i64)
+    assert sto_same(got.pub_key[0u64..32u64], id.pub_key[0u64..32u64])
+    assert sto_same(got.prv_key[0u64..64u64], id.prv_key[0u64..64u64])
+    assert sto_bytes_are(name, 0u64, 5u64, "Alice")
+    assert name[5u64] == 0u8
+
+    // the restarted store can sign for the loaded identity (the private key came
+    // back whole): its signature verifies under the public key
+    let msg: [u8; 4] = [0x74u8, 0x65u8, 0x73u8, 0x74u8]   // "test"
+    let sig: [u8; 64] = meshblood.core.LocalIdentity.sign(got, msg)
+    let pub_id: meshblood.core.Identity = meshblood.core.Identity.from_bytes(got.pub_key)
+    assert pub_id.verify(sig, msg)
+}
+
+// ── KeyValueStore ────────────────────────────────────────────────────────────
+
+test "storage: KeyValueStore set_by_key and get_by_key round trip, missing key false" {
+    let kv: MockKV = MockKV.new()
+    assert kv.set_by_key("ssid", "meshblood")
+    assert kv.pairs.len() == 1u64
+
+    // set on the same key replaces the value instead of appending
+    assert kv.set_by_key("ssid", "other")
+    assert kv.pairs.len() == 1u64
+
+    let buf: [u8; 16] = [0u8; 16]
+    assert kv.get_by_key("ssid", mut buf)
+    assert sto_bytes_are(buf, 0u64, 5u64, "other")
+    assert buf[5u64] == 0u8
+    assert buf[6u64] == 0u8
+    assert buf[15u64] == 0u8
+
+    // a value longer than the buffer keeps value.len()-1 bytes and a NUL
+    assert kv.set_by_key("long", "abcdefghij")
+    let small: [u8; 5] = [0u8; 5]
+    assert kv.get_by_key("long", mut small)
+    assert sto_bytes_are(small, 0u64, 4u64, "abcd")
+    assert small[4u64] == 0u8
+
+    // a missing key reports false and touches nothing
+    let miss: [u8; 16] = [0u8; 16]
+    assert !kv.get_by_key("nope", mut miss)
+    assert miss[0u64] == 0u8
+    assert kv.pairs.len() == 2u64
+}
+
+// ── MemoryStream ─────────────────────────────────────────────────────────────
+
+test "storage: MemoryStream write_bytes, print_byte, print_str and println append to output" {
+    let ms: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    assert ms.input.len() == 0u64
+    assert ms.output.len() == 0u64
+    assert ms.pos == 0u64
+
+    let data: [u8; 3] = [0x01u8, 0x02u8, 0x03u8]
+    assert ms.write_bytes(data) == 3u64
+    ms.print_byte(0x41u8)
+    ms.print_str("hi")
+    ms.println()
+
+    // 3 written bytes, 1 printed byte, 2 string bytes, CR LF
+    assert ms.output.len() == 8u64
+    assert ms.output[0u64] == 0x01u8
+    assert ms.output[1u64] == 0x02u8
+    assert ms.output[2u64] == 0x03u8
+    assert ms.output[3u64] == 0x41u8
+    assert ms.output[4u64] == 0x68u8   // 'h'
+    assert ms.output[5u64] == 0x69u8   // 'i'
+    assert ms.output[6u64] == 0x0Du8
+    assert ms.output[7u64] == 0x0Au8
+    assert ms.pos == 0u64              // writing never moves the read cursor
+}
+
+test "storage: MemoryStream read_bytes copies from input, advances pos and stops at the end" {
+    let ms: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    ms.input.push(0xAAu8)
+    ms.input.push(0xBBu8)
+    ms.input.push(0xCCu8)
+
+    let b2: [u8; 2] = [0u8; 2]
+    assert ms.read_bytes(mut b2) == 2u64
+    assert ms.pos == 2u64
+    assert b2[0u64] == 0xAAu8
+    assert b2[1u64] == 0xBBu8
+
+    // a short read: one input byte remains and the rest of buf is untouched
+    let b4: [u8; 4] = [0u8; 4]
+    assert ms.read_bytes(mut b4) == 1u64
+    assert ms.pos == 3u64
+    assert b4[0u64] == 0xCCu8
+    assert b4[1u64] == 0u8
+    assert b4[3u64] == 0u8
+
+    // at the end of the input a read returns 0 and leaves pos alone
+    assert ms.read_bytes(mut b4) == 0u64
+    assert ms.pos == 3u64
+}

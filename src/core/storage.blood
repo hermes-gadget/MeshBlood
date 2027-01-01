@@ -1,0 +1,125 @@
+// MeshBlood storage seams and an in-memory stream.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/core-translation.md, "Slice 10 — M3 storage and advert data".
+//
+// The two traits are the platform seams of the storage slice:
+//  * KeyValueStore is upstream src/helpers/KeyValueStore.h — the setByKey/getByKey
+//    pair boards use for preferences. Its methods are non-pure virtuals returning
+//    false upstream; a Blood trait has no default bodies, so an implementation
+//    supplies both.
+//  * FileStore is the FILESYSTEM/File seam that upstream helpers/IdentityStore.cpp
+//    drives through open/read/write/close. The identity files are fixed
+//    96/128-byte buffers, so the streaming File interface is collapsed to
+//    whole-file operations: IdentityStore reads a whole file into a buffer and
+//    hands it to LocalIdentity.read_from_stream through a MemoryStream, and
+//    writes through a MemoryStream whose output goes to write_file.
+//
+// MemoryStream is the Stream implementation over two byte buffers: `input` is the
+// read source with `pos` as its cursor, `output` collects everything written. It
+// carries IdentityStore's file bytes to the Stream-based identity serialisation
+// and is what the unit tests use for exact bytes-in/bytes-out checks.
+namespace meshblood.core;
+
+// Upstream helpers/KeyValueStore.h class KeyValueStore: a key/value preference
+// store. Both methods are virtual upstream and default to returning false (an
+// unimplemented store accepts nothing and finds nothing); Blood traits cannot
+// carry default bodies, so every implementation supplies both.
+pub trait KeyValueStore {
+    // Upstream setByKey(const char* key, const char* value): store `value` under
+    // `key`, returning whether the store accepted it.
+    fn set_by_key(mut s: Self, key: str, value: str) -> bool;
+
+    // Upstream getByKey(const char* key, char* value, size_t max_len): look up
+    // `key` and write its value NUL-terminated into the caller's buffer (at most
+    // value.len()-1 bytes of text, then the terminator). Returns whether the key
+    // was found.
+    fn get_by_key(mut s: Self, key: str, mut value: [u8]) -> bool;
+}
+
+// Upstream FILESYSTEM (FS.h on ESP32/RP2040, Adafruit_LittleFS on NRF52/STM32) and
+// File, reduced to the whole-file operations helpers/IdentityStore.cpp performs:
+// mkdir, exists, read the whole file, write the whole file. The results are the
+// same for IdentityStore's fixed 96/128-byte identity files.
+pub trait FileStore {
+    // Upstream _fs->mkdir(path): create the directory; the result is whether the
+    // directory exists afterwards.
+    fn mkdir(mut s: Self, path: str) -> bool;
+
+    // Upstream _fs->exists(path): true when the file exists.
+    fn exists(s: Self, path: str) -> bool;
+
+    // Upstream open + read + close: read the whole file into dest and return the
+    // number of bytes read (0 when the file is missing). dest.len() caps the read;
+    // IdentityStore passes a 128-byte buffer.
+    fn read_file(mut s: Self, path: str, mut dest: [u8]) -> u64;
+
+    // Upstream open("w") + write + close: replace `path` with the bytes of `data`;
+    // true when the file was written.
+    fn write_file(mut s: Self, path: str, data: [u8]) -> bool;
+}
+
+// In-memory Stream (Slice 10): `input` is the read source, `pos` the read cursor
+// into it, `output` the bytes written so far. A fresh MemoryStream has all three
+// empty.
+pub struct MemoryStream {
+    pub input: Vec<u8>,
+    pub pos: u64,
+    pub output: Vec<u8>,
+}
+
+// Empty MemoryStream: no input bytes, pos 0, no output.
+pub fn MemoryStream.new() -> MemoryStream {
+    MemoryStream {
+        input: [],
+        pos: 0u64,
+        output: [],
+    }
+}
+
+impl meshblood.core.Stream for MemoryStream {
+    // Copies min(input remaining, buf.len()) bytes from input[pos..] into buf,
+    // advances pos by that count and returns it (upstream Stream::readBytes over a
+    // buffer; a short read leaves the rest of buf untouched).
+    fn read_bytes(mut s: Self, mut buf: [u8]) -> u64 {
+        let remaining: u64 = if s.pos < s.input.len() { s.input.len() - s.pos } else { 0u64 }
+        let n: u64 = if remaining < buf.len() { remaining } else { buf.len() }
+        let i: u64 = 0u64
+        while i < n {
+            buf[i] = s.input[s.pos + i]
+            i += 1u64
+        }
+        s.pos = s.pos + n
+        n
+    }
+
+    // Appends every byte of data to output and returns data.len().
+    fn write_bytes(mut s: Self, data: [u8]) -> u64 {
+        let n: u64 = data.len()
+        let i: u64 = 0u64
+        while i < n {
+            s.output.push(data[i])
+            i += 1u64
+        }
+        n
+    }
+
+    // Appends one byte to output (upstream Print::print(char)).
+    fn print_byte(mut s: Self, b: u8) {
+        s.output.push(b)
+    }
+
+    // Appends every byte of t to output (upstream Print::print(const char*)).
+    fn print_str(mut s: Self, t: str) {
+        let i: u64 = 0u64
+        while i < t.len() {
+            s.output.push(t.byte(i))
+            i += 1u64
+        }
+    }
+
+    // Appends CR then LF (Arduino println()).
+    fn println(mut s: Self) {
+        s.output.push(0x0Du8)
+        s.output.push(0x0Au8)
+    }
+}

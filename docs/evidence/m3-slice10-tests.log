@@ -1,0 +1,15 @@
+# M3 slice 10 test record (controller run): AdvertDataHelpers + IdentityStore/storage seams
+# date: 2027-01-01T19:56:21Z
+# compiler: /tmp/blood-cb, BLOOD_NO_VERDICT_CACHE=1
+# ---
+# advert_data_tests.blood (golden replay of tools/oracle/advert_oracle.cpp: 6 ENC + 9 PARSE + 26 TIME cases + guard test):
+ok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0
+# storage_tests.blood (IdentityStore over MockFileStore, persistence/restart, KeyValueStore, MemoryStream):
+ok listed=0 picked=14 executed=14 passed=14 failed=0 skipped=0 refused=0
+# whole unit+golden suite:
+ok listed=0 picked=218 executed=218 passed=218 failed=0 skipped=0 refused=0
+# ---
+# check: ok on src/core/storage.blood src/core/identity_store.blood src/core/advert_data.blood
+# lint: 0 findings on src/core/advert_data.blood; storage/identity_store clean on the same run (advice-free)
+# controller changes: added @derive(Copy) to AdvertDataParser (lint advice); golden test authored by controller from the oracle trace
+# contract amendments recorded: save/save_with_name take mut s (FileStore.write_file needs mut); str has no + (paths via interpolation, text via std.text.push)

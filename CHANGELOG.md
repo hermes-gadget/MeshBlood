@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.29 — 2027-01-01 (M3 slice 11: BaseChatMesh contacts foundation)
+
+- `src/core/base_chat_mesh.blood`: `ContactInfo` (+ shared-secret cache, flag helpers, name
+  helpers), `ChannelDetails`, `ContactsIterator`, and the contact-slot part of `BaseChatMesh`
+  (`new`/`reset_contacts`, `allocate_contact_slot`, `populate_contact_from_advert`,
+  `search_peers_by_hash`, `get_peer_shared_secret`, `reset_path_to`, `recent_contact_indexes`,
+  `search_contacts_by_prefix`, `lookup_contact_by_pub_key`, `add_contact`, `remove_contact`,
+  `get_contact_by_idx`, `bootstrap_rtc_time`, iterator) plus `impl MeshHooks` with the upstream
+  defaults and documented slice-12 placeholders.
+- `tests/unit/base_chat_mesh_tests.blood` (15): port of upstream `test_empty_contact_slots`
+  (zero-key secret; forged zero-secret TXT_MSG rejected through `MeshNode.r#loop`; empty anon slots
+  skipped by hash search/lookup/prefix search; populated transient slot with `lastmod = 0`) and
+  slot-management tests.
+- Ledger: `HELP-0012` (ChannelDetails.h) and `HELP-0024` (ContactInfo.h) host verified;
+  `HELP-0009`/`HELP-0010` (BaseChatMesh) stay inventoried until slice 12. 233/233 tests.
+
 ## 0.0.28 — 2027-01-01 (M3 slice 10: storage seams + advert data)
 
 - `src/core/storage.blood`: `KeyValueStore` and `FileStore` seams, `MemoryStream` over `Stream`.

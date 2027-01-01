@@ -1020,3 +1020,126 @@ C++ oracle).
   `tools/oracle/advert_oracle.cpp`, trace in `docs/evidence/m3-slice10-advert-oracle.txt`);
   `tests/unit/advert_data_tests.blood` replays every field. Whole suite 218/218 (fresh run).
   Evidence: `docs/evidence/m3-slice10-tests.log`.
+
+### Slice 11 — M3 contacts foundation: `src/core/base_chat_mesh.blood` (partial `BaseChatMesh`)
+
+`helpers/ContactInfo.h`, `helpers/ChannelDetails.h` and the contact-slot part of
+`helpers/BaseChatMesh.cpp`. The module stays `inventoried` until slice 12 lands messaging.
+
+Constants: `OUT_PATH_UNKNOWN: u8 = 0xFF`, `MAX_CONTACTS: u64 = 32`, `MAX_ANON_CONTACTS: u64 = 8`,
+`MAX_SEARCH_RESULTS: u64 = 24`, `MAX_CONNECTIONS: u64 = 16`, `MAX_TEXT_LEN: u64 = 160`,
+`MSG_SEND_FAILED: i32 = 0`, `MSG_SEND_SENT_FLOOD: i32 = 1`, `MSG_SEND_SENT_DIRECT: i32 = 2`,
+`REQ_TYPE_GET_STATUS: u8 = 1`, `REQ_TYPE_KEEP_ALIVE: u8 = 2`, `RESP_SERVER_LOGIN_OK: u8 = 0`.
+
+**ContactInfo** — mirrors upstream `struct ContactInfo`, all `pub`:
+
+    pub struct ContactInfo {
+        pub id: Identity,                    // upstream mesh::Identity
+        pub name: [u8; 32],                  // upstream char name[32], NUL-terminated
+        pub typ: u8,                         // upstream `type` (ADV_TYPE_*)
+        pub flags: u8,
+        pub out_path_len: u8,
+        pub shared_secret_valid: bool,
+        pub out_path: [u8; 64],              // MAX_PATH_SIZE
+        pub last_advert_timestamp: u32,      // by THEIR clock
+        pub lastmod: u32,                    // by OUR clock
+        pub gps_lat: i32,
+        pub gps_lon: i32,
+        pub sync_since: u32,
+        pub shared_secret: [u8; 32]          // upstream private mutable
+    }
+
+`ContactInfo.new() -> ContactInfo` (all zero, `out_path_len` 0 — callers set
+`OUT_PATH_UNKNOWN` where upstream does). Methods: `is_empty_slot(c) -> bool` (all 32 pub key bytes
+zero), `is_fav`, `is_telem_base_allowed`, `is_telem_loc_allowed`, `is_telem_env_allowed`,
+`is_remote_cli_allowed` (flag bits 0x01, 0x02, 0x04, 0x08, 0x10), `get_shared_secret(mut c,
+self_id: LocalIdentity) -> [u8; 32]` (when `!shared_secret_valid`, compute
+`self_id.calc_shared_secret(c.id.pub_key)` — verified: a zero public key yields the all-zero
+secret, matching upstream — store it, set the flag, return a copy), `set_name(mut c, s: str)`
+(upstream `StrHelper::strncpy` semantics: copy up to 31 bytes, NUL-terminate) and
+`name_is(c, s: str) -> bool` (compare the C string bytes).
+
+**ChannelDetails**: `pub struct ChannelDetails { pub channel: GroupChannel, pub name: [u8; 32] }`
+(`GroupChannel` from mesh_hooks.blood).
+
+**BaseChatMesh** — upstream `BaseChatMesh` is an abstract `mesh::Mesh` subclass. In Blood the
+mesh state stays in `Mesh<T>` / `MeshNodeCore`; `BaseChatMesh` is the role-state struct and holds
+its own `self_id: LocalIdentity` (upstream keeps it in the `mesh::Mesh` base; Blood hooks only see
+the role, so the role keeps a copy that hosts set to the same identity):
+
+    pub struct BaseChatMesh {
+        pub self_id: LocalIdentity,
+        pub contacts: Vec<ContactInfo>,      // size MAX_ANON_CONTACTS + MAX_CONTACTS (40)
+        pub num_contacts: i64,
+        pub matching_peer_indexes: [i64; 24],
+        pub txt_send_timeout: u64,
+        pub overwrite_when_full: bool,       // upstream shouldOverwriteWhenFull() hook
+        pub last_overwrite: Option<[u8; 32]>,// pub key passed to onContactOverwrite(), if any
+        pub peer_data_calls: u64,            // observability for the placeholder hook (slice 12)
+        pub advert_calls: u64,               // observability for the placeholder hook (slice 12)
+        pub ack_calls: u64,                  // observability for the placeholder hook (slice 12)
+        pub group_data_calls: u64,           // observability for the placeholder hook (slice 12)
+        pub peer_path_calls: u64             // observability for the placeholder hook (slice 12)
+    }
+
+Functions (upstream names in snake_case; `m` is `BaseChatMesh`):
+`new(self_id: LocalIdentity) -> BaseChatMesh` (contacts = 40 fresh `ContactInfo.new()`),
+`reset_contacts(mut m)` (40 fresh entries, `num_contacts = 8`),
+`get_total_contact_slots(m) -> i64`, `get_num_contacts(m) -> i64` (`num_contacts - 8`),
+`allocate_contact_slot(mut m, transient_only: bool) -> i64` (index or -1; exact upstream tie
+rules — first slot with `typ == ADV_TYPE_NONE && lastmod < oldest` among 0..7 for transient, else
+next free slot when `num_contacts < 40`, else when `overwrite_when_full` the oldest non-favourite
+permanent slot whose pub key is recorded in `last_overwrite`),
+`populate_contact_from_advert(mut m, idx: u64, id: Identity, parser: AdvertDataParser, timestamp: u32,
+now_rtc: u32)` (zero the slot, id, `out_path_len = OUT_PATH_UNKNOWN`, name, type, lat/lon when
+`has_lat_lon`, `last_advert_timestamp = timestamp`, `lastmod = now_rtc`),
+`search_peers_by_hash(mut m, hash: [u8]) -> i64` (skips `is_empty_slot`, `Identity.is_hash_match`,
+stores indexes in `matching_peer_indexes`, caps at 24),
+`get_peer_shared_secret(mut m, mut dest_secret: [u8], peer_idx: i64)` (bounds-checked index into
+`matching_peer_indexes`, copies `contacts[i].get_shared_secret(self_id)`; out-of-range leaves
+dest untouched), `reset_path_to(mut m, idx: u64)`,
+`recent_contact_indexes(m) -> Vec<u64>` (the `scanRecentContacts(last_n = 0)` order: descending
+`last_advert_timestamp`; upstream `qsort` is unstable for ties — ties break by ascending index
+here), `search_contacts_by_prefix(m, name_prefix: str) -> i64` (skip empty slots and empty names,
+compare the C-string bytes), `lookup_contact_by_pub_key(m, pub_key: [u8], prefix_len: i64) -> i64`
+(skip empty slots), `add_contact(mut m, contact: ContactInfo) -> bool` (`transient_only =
+contact.typ == ADV_TYPE_NONE`; copies, `shared_secret_valid = false`), `remove_contact(mut m,
+contact: ContactInfo) -> bool` (first non-empty slot with `id.matches(contact.id)`; shift down,
+`num_contacts -= 1`), `get_contact_by_idx(m, idx: u32, mut contact: ContactInfo) -> bool`,
+`bootstrap_rtc_time(m) -> u32` (latest `lastmod` over `num_contacts`; 0 when none, else latest + 1
+— the RTC setter stays in the role), `ContactsIterator { pub next_idx: i64 }`,
+`start_contacts_iterator(m) -> ContactsIterator` (`next_idx = 8`), `has_next(mut it: ContactsIterator,
+m: BaseChatMesh, mut dest: ContactInfo) -> bool` (advance while `next_idx < get_total_contact_slots`).
+
+`impl MeshHooks for BaseChatMesh`: `search_peers_by_hash` and `get_peer_shared_secret` call the
+functions above; upstream inherited defaults: `allow_packet_forward` false,
+`get_extra_ack_transmit_count` 0, `filter_recv_flood_packet` false, `get_direct_retransmit_delay`
+0. **Placeholders until slice 12** (documented in the file header): `get_retransmit_delay` returns 0
+(upstream's default needs RNG + radio airtime, which the Blood role does not own);
+`on_peer_data_recv`, `on_advert_recv`, `on_ack_recv`, `on_group_data_recv`, `on_peer_path_recv`
+only bump their call counters (and `on_peer_path_recv` returns false); `on_trace_recv`,
+`on_anon_data_recv`, `on_path_recv`, `on_control_data_recv`, `on_raw_data_recv` are empty;
+`search_channels_by_hash` returns 0. `on_peer_data_recv` takes `mut pkt` like every hook.
+
+Tests: `tests/unit/base_chat_mesh_tests.blood` — port of upstream `test/test_empty_contact_slots`
+(zero-pub-key secret is all zero for an arbitrary seed-derived key; a forged PAYLOAD_TYPE_TXT_MSG
+addressed to `self_id` with src_hash 0x00, encrypted under the all-zero secret, is rejected when
+the anon slots are empty: build the frame, run it through `MeshNode.r#loop` with `BaseChatMesh`
+(F: self_id set on both the role and `Mesh.self_id`), assert `peer_data_calls == 0` and
+`search_peers_by_hash([0]) == 0`; a real contact whose pub key starts 0x00 is found and looked up
+by prefix; a populated transient slot with `lastmod = 0` still matches). Plus slot-management tests:
+allocate (transient first, then sequential, then overwrite when full, favourites never overwritten,
+transient never calls onContactOverwrite), remove shifts and shrinks, populate from advert incl.
+lat/lon, recent ordering and ties, prefix search skips empty slots/names, iterator skips the 8
+anon slots, bootstrap_rtc_time.
+
+#### Slice 11 result and amendments (2027-01-01)
+
+- All BaseChatMesh functions are `BaseChatMesh.<name>(…)` (dot-call needs the type-qualified
+  name); `BaseChatMesh.new` takes `move self_id: LocalIdentity`.
+- `ContactsIterator` is `@derive(Copy)`; `matching_peer_indexes` is initialised to `-1`.
+- `lookup_contact_by_pub_key` clamps to 32 key bytes and the caller slice; a prefix longer than a
+  contact's C string is modelled as NUL-padded.
+- Whole suite 233/233; evidence `docs/evidence/m3-slice11-tests.log`. Ledger: `ChannelDetails.h`
+  and `ContactInfo.h` host verified; `BaseChatMesh.cpp/.h` stay inventoried (slice-12
+  placeholders are listed in the module header and the evidence log).

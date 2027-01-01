@@ -96,7 +96,9 @@ Blood-ESP32 pin `04de073dcc474ee8741ee1d41c3b77ba1d11dde0` adds the ESP32-S3 tar
 | `blood build --target esp32s3 --emit ir` | 19 shards, `target triple = "xtensa-esp-unknown-elf"`, datalayout `e-m:e-p:32:32-v1:8:8-i64:64-i128:128-n32`, `-mcpu=esp32s3`, no `-fPIC` |
 | `BLOOD_CC=esp-clang-21.1.3 blood build --target esp32s3 --emit staticlib` | `libblood.a` with the `blood_main` export and the freestanding runtime, Xtensa ELF objects |
 | ESP-IDF v6.1.1 app (C `app_main` shim) linking the archive | `idf.py build` → 224,128-byte app image, flashed over USB |
-| Boot on Heltec WiFi LoRa 32 V4 (ESP32-S3 rev v0.2) | USB serial prints `blood_main returned 42`, `5050`, `3628800` for three programs after a **chip reset** (rst:0x15) — scalar returns only (the loops were constant-folded); cold power-on boot, runtime loops, heap and timers are outstanding |
+| Non-trivial exports (`blood_sum(n)`, `blood_fact(n)`, `blood_tick_scale(t)`), ESP-IDF link | `idf.py build` -> 228,368-byte app image, flashed over USB |
+| Run on Heltec WiFi LoRa 32 V4 after a **chip reset** (rst:0x15) | `blood_sum(100) = 5050`, `blood_fact(10) = 3628800` (runtime arguments, loops on the MCU), three periodic timer ticks (`blood_tick_scale = 8/15/22`), then a software-triggered second boot. Cold power-on, heap allocation and traps are still outstanding |
+| Heap (`std.buf`) compile | compiles for `esp32s3` only with `--opt 0`; at `--opt 1+` esp-clang 21.1.3 crashes in PEI (`Cannot scavenge register` in `blood$std.rt.slab_free`) |
 
 The boot record, logs and checksums are in Blood-ESP32 `docs/esp32s3-boot.md`. MeshBlood itself has
 no translated code yet: this is toolchain capability only.

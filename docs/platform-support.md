@@ -6,7 +6,7 @@ RF interoperability.
 
 | Board / target | compile-link | host simulation | device boot | peripherals | real functionality | RF interoperability | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Heltec WiFi LoRa 32 V4 (ESP32-S3) — priority target | not started | not started | not started | not started | not started | not started | Lab board on the Raspberry Pi; RF-off required for future lab firmware, not implemented or validated; no RF transmission authorised |
+| Heltec WiFi LoRa 32 V4 (ESP32-S3) — priority target | not started | not started | not started | not started | not started | not started | Lab board on the Raspberry Pi; RF-off required for future lab firmware, not implemented or validated; no RF transmission authorised. Toolchain evidence only (see docs/toolchain-feasibility.md): Blood-ESP32 compiles, links and runs small Blood programs on the board after a chip reset — no MeshBlood code exists yet |
 | Other upstream ESP32 variants (44 other variant directories) | not started | not started | not started | not started | not started | not started | No hardware allocated |
 | STM32 variants | not started | not started | not started | not started | not started | not started | No hardware allocated |
 | nRF52 variants | not started | not started | not started | not started | not started | not started | No hardware allocated |

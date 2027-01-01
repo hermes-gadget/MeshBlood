@@ -1,0 +1,363 @@
+namespace meshblood.core;
+
+// Companion DataStore, independent of Arduino File and FS ownership. All file
+// buffers have fixed policy limits; truncated trailing records are ignored.
+pub const COMPANION_CONTACT_FILE: str = "/contacts3"
+pub const COMPANION_CHANNEL_FILE: str = "/channels2"
+pub const COMPANION_PREFS_FILE: str = "/prefs.json"
+pub const COMPANION_CONTACT_BYTES: u64 = 152u64
+pub const COMPANION_CHANNEL_BYTES: u64 = 68u64
+pub const COMPANION_CONTACT_LIMIT: u64 = 100u64
+pub const COMPANION_CHANNEL_LIMIT: u64 = 40u64
+
+pub trait DataStoreHost {
+    fn on_contact_loaded(mut h: Self, contact: meshblood.core.ContactInfo) -> bool;
+    fn get_contact_for_save(h: Self, idx: u32, mut contact: meshblood.core.ContactInfo) -> bool;
+    fn on_channel_loaded(mut h: Self, idx: u8, channel: meshblood.core.ChannelDetails) -> bool;
+    fn get_channel_for_save(h: Self, idx: u8, mut channel: meshblood.core.ChannelDetails) -> bool;
+}
+
+// Platform selection (including a secondary volume where needed) is explicit
+// at the call site. The default blob layout is ESP32/RP2040's /bl/<hex>.
+pub trait CompanionFileOps {
+    fn remove_file(mut fs: Self, path: str) -> bool;
+    fn format_filesystem(mut fs: Self) -> bool;
+    fn storage_used_kb(fs: Self) -> u32;
+    fn storage_total_kb(fs: Self) -> u32;
+}
+
+pub struct CompanionDataStore {
+    pub identity_dir: str,
+    // 0: per-blob files. 20/100: fixed /adv_blobs records (ARM LittleFS).
+    pub packed_blob_records: u64
+}
+
+pub fn CompanionDataStore.new(identity_dir: str, packed_blob_records: u64) -> CompanionDataStore {
+    CompanionDataStore { identity_dir: identity_dir.clone(), packed_blob_records: std.num.min(packed_blob_records, 100u64) }
+}
+
+pub fn CompanionDataStore.begin<F: meshblood.core.FileStore>(s: CompanionDataStore, mut fs: F) {
+    if s.identity_dir.starts_with("/") { let _ = fs.mkdir(s.identity_dir) }
+    if s.packed_blob_records == 0u64 {
+        let _ = fs.mkdir("/bl")
+    } else if !fs.exists("/adv_blobs") {
+        let zeros: Vec<u8> = Vec.filled(s.packed_blob_records * 180u64, 0u8)
+        let _ = fs.write_file("/adv_blobs", zeros.view_of())
+    }
+}
+
+pub fn CompanionDataStore.load_main_identity<F: meshblood.core.FileStore>(s: CompanionDataStore, mut fs: F, mut id: meshblood.core.LocalIdentity) -> bool {
+    let buf: [u8; 96] = [0u8; 96]
+    if fs.read_file("${s.identity_dir}/_main.id", mut buf) != 96u64 { return false }
+    let stream = meshblood.core.MemoryStream.new()
+    for byte in buf { stream.input.push(byte) }
+    meshblood.core.LocalIdentity.read_from_stream(mut id, mut stream)
+}
+
+pub fn CompanionDataStore.save_main_identity<F: meshblood.core.FileStore>(s: CompanionDataStore, mut fs: F, id: meshblood.core.LocalIdentity) -> bool {
+    let stream = meshblood.core.MemoryStream.new()
+    meshblood.core.LocalIdentity.write_to_stream(id, mut stream) && fs.write_file("${s.identity_dir}/_main.id", stream.output.view_of())
+}
+
+// These wire helpers take checked windows from the record/frame codecs.
+priv fn companion_word(b: [u8], off: u64, width: u64) -> u64 {
+    let out: u64 = 0u64
+    for i in 0u64..width { out = out | (b[off + i].to_u64() << (i * 8u64)) }
+    out
+}
+
+pub fn companion_u32_at(b: [u8], off: u64) -> u32 {
+    companion_word(b, off, 4u64).to_u32()
+}
+
+priv fn companion_copy(mut dest: [u8], src: [u8]) {
+    let n: u64 = std.num.min(dest.len(), src.len())
+    for i in 0u64..n { dest[i] = src[i] }
+}
+
+pub fn companion_contact_record(c: meshblood.core.ContactInfo) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(c.id.pub_key)
+    b.push_bytes(c.name)
+    b.push_byte(c.typ)
+    b.push_byte(c.flags)
+    b.push_byte(0u8)
+    b.push_u32_le(c.sync_since)
+    b.push_byte(c.out_path_len)
+    b.push_u32_le(c.last_advert_timestamp)
+    b.push_bytes(c.out_path)
+    b.push_u32_le(c.lastmod)
+    b.push_u32_le(c.gps_lat.to_u32())
+    b.push_u32_le(c.gps_lon.to_u32())
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn companion_decode_contact(raw: [u8], mut c: meshblood.core.ContactInfo) -> bool {
+    if raw.len() < COMPANION_CONTACT_BYTES { return false }
+    c = meshblood.core.ContactInfo.new()
+    companion_copy(mut c.id.pub_key, raw[0u64..32u64])
+    companion_copy(mut c.name, raw[32u64..64u64])
+    c.typ = raw[64u64]
+    c.flags = raw[65u64]
+    c.sync_since = companion_u32_at(raw, 67u64)
+    c.out_path_len = raw[71u64]
+    c.last_advert_timestamp = companion_u32_at(raw, 72u64)
+    companion_copy(mut c.out_path, raw[76u64..140u64])
+    c.lastmod = companion_u32_at(raw, 140u64)
+    c.gps_lat = companion_u32_at(raw, 144u64).to_i32()
+    c.gps_lon = companion_u32_at(raw, 148u64).to_i32()
+    true
+}
+
+pub fn companion_channels_image<H: DataStoreHost>(host: H) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for i in 0u64..COMPANION_CHANNEL_LIMIT {
+        let ch = meshblood.core.ChannelDetails.new()
+        if !host.get_channel_for_save(i.to_u8(), mut ch) { break }
+        b.push_u32_le(0u32)
+        b.push_bytes(ch.name)
+        b.push_bytes(ch.channel.secret)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn companion_contacts_image<H: DataStoreHost>(host: H, keep: |meshblood.core.ContactInfo| -> bool) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for i in 0u64..COMPANION_CONTACT_LIMIT + meshblood.core.MAX_ANON_CONTACTS {
+        let c = meshblood.core.ContactInfo.new()
+        if !host.get_contact_for_save(i.to_u32(), mut c) { break }
+        if keep(c) {
+            let raw = companion_contact_record(c)
+            b.push_bytes(raw.view_of())
+        }
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn companion_read_contacts<H: DataStoreHost>(mut host: H, bytes: [u8]) -> u64 {
+    let n: u64 = std.num.min(bytes.len() / COMPANION_CONTACT_BYTES, COMPANION_CONTACT_LIMIT)
+    let accepted: u64 = 0u64
+    for i in 0u64..n {
+        let off: u64 = i * COMPANION_CONTACT_BYTES
+        let c = meshblood.core.ContactInfo.new()
+        if !companion_decode_contact(bytes[off..off + COMPANION_CONTACT_BYTES], mut c) || !host.on_contact_loaded(c) { break }
+        accepted += 1u64
+    }
+    accepted
+}
+
+pub fn companion_read_channels<H: DataStoreHost>(mut host: H, bytes: [u8]) -> u64 {
+    let n: u64 = std.num.min(bytes.len() / COMPANION_CHANNEL_BYTES, COMPANION_CHANNEL_LIMIT)
+    let accepted: u64 = 0u64
+    for i in 0u64..n {
+        let off: u64 = i * COMPANION_CHANNEL_BYTES
+        let ch = meshblood.core.ChannelDetails.new()
+        companion_copy(mut ch.name, bytes[off + 4u64..off + 36u64])
+        companion_copy(mut ch.channel.secret, bytes[off + 36u64..off + COMPANION_CHANNEL_BYTES])
+        if !host.on_channel_loaded(i.to_u8(), ch) { break }
+        accepted += 1u64
+    }
+    accepted
+}
+
+pub fn companion_read_image<F: meshblood.core.FileStore>(mut fs: F, path: str, capacity: u64) -> Vec<u8> {
+    let buf: Vec<u8> = Vec.filled(capacity, 0u8)
+    let n: u64 = fs.read_file(path, mut buf.items.slice_mut(0u64, capacity))
+    buf.truncate(std.num.min(n, capacity))
+    buf
+}
+
+pub fn CompanionDataStore.load_contacts<F: meshblood.core.FileStore, H: DataStoreHost>(mut fs: F, mut host: H) -> u64 {
+    let bytes = companion_read_image(mut fs, COMPANION_CONTACT_FILE, COMPANION_CONTACT_BYTES * COMPANION_CONTACT_LIMIT)
+    companion_read_contacts(mut host, bytes.view_of())
+}
+
+pub fn CompanionDataStore.load_channels<F: meshblood.core.FileStore, H: DataStoreHost>(mut fs: F, mut host: H) -> u64 {
+    let bytes = companion_read_image(mut fs, COMPANION_CHANNEL_FILE, COMPANION_CHANNEL_BYTES * COMPANION_CHANNEL_LIMIT)
+    companion_read_channels(mut host, bytes.view_of())
+}
+
+pub fn CompanionDataStore.save_contacts<F: meshblood.core.FileStore, H: DataStoreHost>(mut fs: F, host: H, keep: |meshblood.core.ContactInfo| -> bool) -> bool {
+    let bytes = companion_contacts_image(host, keep)
+    fs.write_file(COMPANION_CONTACT_FILE, bytes.view_of())
+}
+
+pub fn CompanionDataStore.save_channels<F: meshblood.core.FileStore, H: DataStoreHost>(mut fs: F, host: H) -> bool {
+    let bytes = companion_channels_image(host)
+    fs.write_file(COMPANION_CHANNEL_FILE, bytes.view_of())
+}
+
+pub fn CompanionDataStore.save_prefs<F: meshblood.core.FileStore>(mut fs: F, mut p: meshblood.core.NodePrefs) -> bool {
+    let fresh = meshblood.core.NodePrefs.new()
+    let old = std.mem.replace(mut p, move fresh)
+    let serializer = meshblood.core.ConfigSerializer.new(move old)
+    let stream = meshblood.core.MemoryStream.new()
+    let ok: bool = serializer.save_serial(mut stream)
+    p = serializer.hooks
+    ok && fs.write_file(COMPANION_PREFS_FILE, stream.output.view_of())
+}
+
+priv fn companion_legacy_word(b: [u8], off: u64, width: u64, prior: u64) -> u64 {
+    if b.len() <= off { return prior }
+    let n: u64 = std.num.min(width, b.len() - off)
+    if n == 8u64 { return companion_word(b, off, n) }
+    let mask: u64 = (1u64 << (n * 8u64)) - 1u64
+    (prior & (std.u64.MAX ^ mask)) | companion_word(b, off, n)
+}
+
+priv fn companion_legacy_bytes(b: [u8], off: u64, mut dest: [u8]) {
+    if off < b.len() { companion_copy(mut dest, b[off..b.len()]) }
+}
+
+pub fn companion_load_legacy_prefs(mut p: meshblood.core.NodePrefs, b: [u8]) {
+    let r = p.get_radio()
+    r.airtime_factor = std.f32.from_bits(companion_legacy_word(b, 0u64, 4u64, std.f32.to_bits(r.airtime_factor).to_u64()).to_u32())
+    companion_legacy_bytes(b, 4u64, mut p.node_name)
+    p.node_lat = std.f64.from_bits(companion_legacy_word(b, 40u64, 8u64, std.f64.to_bits(p.node_lat)))
+    p.node_lon = std.f64.from_bits(companion_legacy_word(b, 48u64, 8u64, std.f64.to_bits(p.node_lon)))
+    r.freq = std.f32.from_bits(companion_legacy_word(b, 56u64, 4u64, std.f32.to_bits(r.freq).to_u64()).to_u32())
+    if b.len() > 60u64 { r.sf = b[60u64] }
+    if b.len() > 61u64 { r.cr = b[61u64] }
+    if b.len() > 62u64 { p.client_repeat = b[62u64] }
+    if b.len() > 63u64 { p.companion.manual_add_contacts = b[63u64] }
+    r.bw = std.f32.from_bits(companion_legacy_word(b, 64u64, 4u64, std.f32.to_bits(r.bw).to_u64()).to_u32())
+    if b.len() > 68u64 { r.tx_power_dbm = b[68u64].to_i8() }
+    if b.len() > 69u64 { p.companion.telemetry_mode_base = b[69u64] }
+    if b.len() > 70u64 { p.companion.telemetry_mode_loc = b[70u64] }
+    if b.len() > 71u64 { p.companion.telemetry_mode_env = b[71u64] }
+    r.rx_delay_base = std.f32.from_bits(companion_legacy_word(b, 72u64, 4u64, std.f32.to_bits(r.rx_delay_base).to_u64()).to_u32())
+    if b.len() > 76u64 { p.gps.advert_loc_policy = b[76u64] }
+    if b.len() > 77u64 { r.multi_acks = b[77u64] }
+    if b.len() > 78u64 { r.path_hash_mode = b[78u64] }
+    p.companion.ble_pin = companion_legacy_word(b, 80u64, 4u64, p.companion.ble_pin.to_u64()).to_u32()
+    if b.len() > 84u64 { p.companion.buzzer_quiet = b[84u64] }
+    if b.len() > 85u64 { p.gps.gps_enabled = b[85u64] }
+    // The comments in DataStore.cpp after offset 86 assume a one-byte
+    // interval, but the pinned C++ reads sizeof(uint32_t).
+    p.gps.gps_interval = companion_legacy_word(b, 86u64, 4u64, p.gps.gps_interval.to_u64()).to_u32()
+    if b.len() > 90u64 { p.companion.autoadd_config = b[90u64] }
+    if b.len() > 91u64 { p.companion.autoadd_max_hops = b[91u64] }
+    if b.len() > 92u64 { r.rx_boosted_gain = b[92u64] }
+    companion_legacy_bytes(b, 93u64, mut p.companion.default_scope_name)
+    companion_legacy_bytes(b, 124u64, mut p.companion.default_scope_key)
+    let repeat: bool = p.client_repeat != 0u8
+    p.set_repeat_en(repeat)
+    p.set_radio(r)
+}
+
+pub fn CompanionDataStore.load_prefs<F: meshblood.core.FileStore>(mut fs: F, mut p: meshblood.core.NodePrefs) -> bool {
+    if fs.exists(COMPANION_PREFS_FILE) {
+        let bytes = companion_read_image(mut fs, COMPANION_PREFS_FILE, 8193u64)
+        if bytes.len() == 0u64 || bytes.len() > 8192u64 { return false }
+        let stream = meshblood.core.MemoryStream.new()
+        stream.input = bytes
+        let fresh = meshblood.core.NodePrefs.new()
+        let old = std.mem.replace(mut p, move fresh)
+        let serializer = meshblood.core.ConfigSerializer.new(move old)
+        let ok: bool = serializer.load_serial(mut stream)
+        p = serializer.hooks
+        return ok
+    }
+    if !fs.exists("/new_prefs") { return false }
+    let bytes = companion_read_image(mut fs, "/new_prefs", 140u64)
+    companion_load_legacy_prefs(mut p, bytes.view_of())
+    CompanionDataStore.save_prefs(mut fs, mut p)
+}
+
+priv fn companion_prefix_equal(a: [u8], b: [u8], n: u64) -> bool {
+    if a.len() < n || b.len() < n { return false }
+    for i in 0u64..n { if a[i] != b[i] { return false } }
+    true
+}
+
+priv fn companion_blob_path(key: [u8]) -> str {
+    let n: u64 = std.num.min(key.len(), 8u64)
+    "/bl/${meshblood.core.to_hex(key[0u64..n])}"
+}
+
+pub fn CompanionDataStore.get_blob_by_key<F: meshblood.core.FileStore>(s: CompanionDataStore, mut fs: F, key: [u8], mut dest: [u8]) -> u8 {
+    if s.packed_blob_records == 0u64 {
+        let cap: u64 = std.num.min(dest.len(), 255u64)
+        let n: u64 = fs.read_file(companion_blob_path(key), mut dest[0u64..cap])
+        return std.num.min(n, cap).to_u8()
+    }
+    let buf = companion_read_image(mut fs, "/adv_blobs", s.packed_blob_records * 180u64)
+    for i in 0u64..buf.len() / 180u64 {
+        let off: u64 = i * 180u64
+        if companion_prefix_equal(key, buf[off + 4u64..off + 11u64], 7u64) {
+            let n: u64 = buf[off + 11u64].to_u64()
+            if n > 166u64 || n > dest.len() { return 0u8 }
+            companion_copy(mut dest, buf[off + 12u64..off + 12u64 + n])
+            return n.to_u8()
+        }
+    }
+    0u8
+}
+
+pub fn CompanionDataStore.put_blob_by_key<F: meshblood.core.FileStore + CompanionFileOps>(s: CompanionDataStore, mut fs: F, key: [u8], src: [u8], now: u32) -> bool {
+    if s.packed_blob_records == 0u64 {
+        if src.len() > 255u64 { return false }
+        let path: str = companion_blob_path(key)
+        if fs.write_file(path, src) { return true }
+        let _ = fs.remove_file(path)
+        return false
+    }
+    if key.len() < 7u64 || src.len() < 100u64 || src.len() > 166u64 { return false }
+    let cap: u64 = s.packed_blob_records * 180u64
+    let buf: Vec<u8> = Vec.filled(cap, 0u8)
+    let got: u64 = fs.read_file("/adv_blobs", mut buf.items.slice_mut(0u64, cap))
+    let pick: u64 = 0u64
+    let oldest: u32 = std.u32.MAX
+    for i in 0u64..std.num.min(got, cap) / 180u64 {
+        let off: u64 = i * 180u64
+        if companion_prefix_equal(key, buf[off + 4u64..off + 11u64], 7u64) {
+            pick = off
+            break
+        }
+        let ts: u32 = companion_u32_at(buf.view_of(), off)
+        if ts < oldest {
+            oldest = ts
+            pick = off
+        }
+    }
+    for i in 0u64..4u64 { buf[pick + i] = (now >> (i * 8u64).to_u32()).to_u8() }
+    companion_copy(mut buf.items.slice_mut(pick + 4u64, pick + 11u64), key[0u64..7u64])
+    buf[pick + 11u64] = src.len().to_u8()
+    companion_copy(mut buf.items.slice_mut(pick + 12u64, pick + 12u64 + src.len()), src)
+    fs.write_file("/adv_blobs", buf.view_of())
+}
+
+pub fn CompanionDataStore.delete_blob_by_key<F: CompanionFileOps>(s: CompanionDataStore, mut fs: F, key: [u8]) -> bool {
+    if s.packed_blob_records == 0u64 { let _ = fs.remove_file(companion_blob_path(key)) }
+    true
+}
+
+// For the extra-filesystem setup at M5. Only delete a source after a
+// successful copy, or if the destination was already authoritative.
+priv fn companion_move_file<A: meshblood.core.FileStore + CompanionFileOps, B: meshblood.core.FileStore>(mut src: A, mut dst: B, path: str, cap: u64, overwrite: bool) -> bool {
+    if !src.exists(path) { return true }
+    if !overwrite && dst.exists(path) { return src.remove_file(path) }
+    let data = companion_read_image(mut src, path, cap + 1u64)
+    if data.len() > cap || !dst.write_file(path, data.view_of()) { return false }
+    src.remove_file(path)
+}
+
+pub fn CompanionDataStore.migrate_secondary<A: meshblood.core.FileStore + CompanionFileOps, B: meshblood.core.FileStore + CompanionFileOps>(s: CompanionDataStore, mut primary: A, mut secondary: B) -> bool {
+    let contacts: bool = companion_move_file(mut primary, mut secondary, COMPANION_CONTACT_FILE, COMPANION_CONTACT_BYTES * COMPANION_CONTACT_LIMIT, false)
+    let channels: bool = companion_move_file(mut primary, mut secondary, COMPANION_CHANNEL_FILE, COMPANION_CHANNEL_BYTES * COMPANION_CHANNEL_LIMIT, false)
+    let identity: bool = companion_move_file(mut secondary, mut primary, "/_main.id", 128u64, true)
+    let prefs: bool = companion_move_file(mut secondary, mut primary, "/new_prefs", 8192u64, true)
+    let blobs: bool = true
+    if s.packed_blob_records > 0u64 && primary.exists("/adv_blobs") {
+        if !secondary.exists("/adv_blobs") {
+            let data = companion_read_image(mut primary, "/adv_blobs", 20u64 * 180u64)
+            let cap: u64 = s.packed_blob_records * 180u64
+            let target: Vec<u8> = Vec.filled(cap, 0u8)
+            let n: u64 = std.num.min(cap, (data.len() / 180u64) * 180u64)
+            companion_copy(mut target.items.slice_mut(0u64, n), data.view_of()[0u64..n])
+            blobs = secondary.write_file("/adv_blobs", target.view_of())
+        }
+        if blobs { blobs = primary.remove_file("/adv_blobs") }
+    }
+    contacts && channels && identity && prefs && blobs
+}

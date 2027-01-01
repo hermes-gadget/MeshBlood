@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.37 — 2027-01-01 (M4 slices 18+19: companion_radio and simple_repeater roles)
+
+- `src/roles/companion_data_store.blood`: `CompanionDataStore`/`DataStoreHost` — contacts, channels,
+  prefs, identity and advert-blob persistence with upstream file layouts and migration.
+- `src/roles/companion_mesh.blood`: `CompanionMesh` (the `ChatMeshApp` value with the companion's 28
+  callbacks and companion protocol state), `CompanionRole` (`MeshHooks` + `HostServices` +
+  `DataStoreHost`), `CompanionNode` (dispatch loop, serial command-frame protocol
+  `handle_cmd_frame` with the upstream CMD_*/PUSH_CODE_*/RESP_CODE_*/ERR_CODE_* constants, pending
+  sends). Platform seams: `CompanionPlatform`, `CompanionFileOps` (M5 bindings).
+- `src/roles/repeater_mesh.blood`: `RepeaterMesh` role with `RepeaterCli` (`CommonCliCallbacks`),
+  `RateLimiter`, `RepeaterBoard`/`RepeaterSensors`/`RepeaterRadioDriver`/`RepeaterFileOps`/
+  `RepeaterTables` seams, forwarding/ignore policy, advert timers, regions/ACL CLI, neighbour table,
+  telemetry (LPP helpers), stats replies, persistence, loop. RS232/ESPNow bridges and
+  USE_LR2021/GPS-apply regions guarded out (optional features, later slices).
+- Tests: `companion_mesh_tests.blood` 17, `repeater_mesh_tests.blood` 24; suite 384/384; lint 0.
+  Ledger host verified: ROLE-COMPANION-0001..0004 (DataStore.*, MyMesh.*), ROLE-REPEATER-0001..0003
+  (MyMesh.*, RateLimiter.h). `examples/*/main.cpp` remains inventoried (M5 board bindings).
+
 ## 0.0.36 — 2027-01-01 (M3 slice 17: MeshEventListener and BaseSerialInterface interface headers)
 
 - `src/core/mesh_event_listener.blood`: `MeshEventListener` trait (11 event callbacks).

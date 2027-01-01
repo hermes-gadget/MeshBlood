@@ -1,0 +1,10 @@
+# M4 slices 18+19 test record (controller run): companion_radio role (DataStore + MyMesh) and simple_repeater role (+ RateLimiter)
+# date: 2027-01-01T22:53:13Z
+ok listed=0 picked=17 executed=17 passed=17 failed=0 skipped=0 refused=0
+ok listed=0 picked=24 executed=24 passed=24 failed=0 skipped=0 refused=0
+# whole unit+golden suite: ok listed=0 picked=384 executed=384 passed=384 failed=0 skipped=0 refused=0
+# lint: ok 0 lint findings on src/roles/*.blood and the two test files (@derive(Copy) on small structs, RepeaterCliFlags)
+# controller fixes (companion): namespace meshblood.core; + Discard on CompanionMesh/CompanionRole/CompanionHost/CompanionNode struct type params; clones for moved self_id/id/name/value; mut has_pending_work; test MeshNode conversion binds host first
+# controller fixes (repeater): namespace; duplicate REQ_TYPE_GET_STATUS/KEEP_ALIVE/RESP_SERVER_LOGIN_OK removed; RadioPrefs paths via custom.fallback.values; clones for ClientInfo/peer_id/echoed; mut format_neighbors_reply; find() ?? default; setperm split; RepeaterCliFlags
+# test expectations corrected against upstream: RateLimiter first window is [0,secs); rp_flood_packet zero-hop path_len=0; CayenneLPP voltage 4.2f*100 -> 419 (0x01A3); telemetry order voltage/sensors/temperature; fromHex non-hex -> zero bytes then invalid params for short admin key; 'get acl' at ts!=0 -> CommonCLI '??: acl'; uptime from loop-accumulated uptime_millis; ACL entry bytes 11 01 02 03 04 05 03; GetStatus access-list byte offsets
+# notes from workers: companion MAX_CONTACTS 32 matches upstream default (build-flag variants noted); private-key import/export follows the disabled branch; optional board CLI/rescue ops incomplete; repeater RS232/ESPNow bridges and USE_LR2021/ENV_INCLUDE_GPS regions guarded out (optional features, later); examples/*/main.cpp is M5 board binding

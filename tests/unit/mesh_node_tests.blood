@@ -2,10 +2,11 @@
 // advert frame is placed in the radio and the full Dispatcher.r#loop -> MeshNodeHost ->
 // Mesh.on_recv_packet round trip is driven through `MeshNode` (Astra M2 finding B2).
 //
-// Role/services: MeshTestHost (MeshHooks + DispatcherHost + HostServices, configured with
-// allow_forward / retransmit_delay), a self identity from a fixed seed, MockClock at
-// 1000 ms, MockRng, MockManager, and MockRadio with a zero est-airtime (so the flood
-// receive delay is 0 < 50 and check_recv processes the packet in the same loop call) and
+// Role/services: MeshTestHost (MeshHooks + DispatcherHost + HostServices; it owns its
+// clock, RNG and packet manager — MockClock driven at 1000 ms, MockRng, MockManager — and
+// is configured with allow_forward / retransmit_delay), a self identity from a fixed seed,
+// and MockRadio with a zero est-airtime (so the flood receive delay is 0 < 50 and
+// check_recv processes the packet in the same loop call) and
 // score 0.5. Mocks are shared with dispatcher_tests.blood / mesh_tests.blood (same
 // namespace). The tables are meshblood.routing.SimpleMeshTables.
 //
@@ -66,25 +67,22 @@ priv fn mn_load_frame(mut r: MockRadio, pkt: meshblood.core.Packet) {
     r.deliver = true
 }
 
-// MeshNode with the MeshTestHost role, self identity seed(1), MockRng(1), MockClock(1000),
-// a fresh MockManager and a MockRadio tuned so a received flood advert is processed in the
-// same loop call (est airtime 0 -> delay 0 < 50).
-priv fn mn_make_node(move role: MeshTestHost) -> meshblood.core.MeshNode<MeshTestHost, meshblood.routing.SimpleMeshTables, MockRng, MockClock, MockManager, MockRadio> {
+// MeshNode with the MeshTestHost role (which owns its MockRng(1), its MockClock now at
+// 1000 ms and a fresh MockManager), self identity seed(1), and a MockRadio tuned so a
+// received flood advert is processed in the same loop call (est airtime 0 -> delay 0 < 50).
+priv fn mn_make_node(move role: MeshTestHost) -> meshblood.core.MeshNode<MeshTestHost, meshblood.routing.SimpleMeshTables, MockRadio> {
     let tables: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
     let mesh: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(tables)
     mesh.self_id = meshblood.core.LocalIdentity.from_seed(mn_seed_of(1u8))
-    let rng: MockRng = MockRng.new(1u32)
-    let clock: MockClock = MockClock.new(1000u64)
-    let mgr: MockManager = MockManager.new()
-    let core: meshblood.core.MeshNodeCore<MeshTestHost, MockRng, MockClock, MockManager> = meshblood.core.MeshNodeCore.new(move role, move rng, move clock, move mgr)
-    let host: meshblood.core.MeshNodeHost<MeshTestHost, meshblood.routing.SimpleMeshTables, MockRng, MockClock, MockManager> = meshblood.core.MeshNodeHost.new(move core, move mesh)
+    role.clock.now = 1000u64
+    let host: meshblood.core.MeshNodeHost<MeshTestHost, meshblood.routing.SimpleMeshTables> = meshblood.core.MeshNodeHost.new(move role, move mesh)
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
     let r: MockRadio = MockRadio.new()
     r.est_airtime_per_byte = 0u32
     r.score = 0.5f32
     r.last_snr = 6.0f32
     r.last_rssi = 0.0f32 - 90.0f32
-    let node: meshblood.core.MeshNode<MeshTestHost, meshblood.routing.SimpleMeshTables, MockRng, MockClock, MockManager, MockRadio> = meshblood.core.MeshNode.new(move host, move d, move r)
+    let node: meshblood.core.MeshNode<MeshTestHost, meshblood.routing.SimpleMeshTables, MockRadio> = meshblood.core.MeshNode.new(move host, move d, move r)
     node
 }
 
@@ -94,7 +92,7 @@ test "mesh_node: a received advert frame reaches Mesh through Dispatcher.r#loop 
     let role: MeshTestHost = MeshTestHost.new()
     role.allow_forward = false
     role.retransmit_delay = 100u32
-    let node: meshblood.core.MeshNode<MeshTestHost, meshblood.routing.SimpleMeshTables, MockRng, MockClock, MockManager, MockRadio> = mn_make_node(move role)
+    let node: meshblood.core.MeshNode<MeshTestHost, meshblood.routing.SimpleMeshTables, MockRadio> = mn_make_node(move role)
 
     let app: [u8; 4] = [7u8, 8u8, 9u8, 10u8]
     let pkt: meshblood.core.Packet = mn_peer_advert(0x55667788u32, app)
@@ -105,15 +103,15 @@ test "mesh_node: a received advert frame reaches Mesh through Dispatcher.r#loop 
 
     // the advert went through Dispatcher.check_recv -> MeshNodeHost.on_recv_packet (the
     // real Mesh.on_recv_packet override) into the role's advert hook exactly once
-    assert node.host.core.role.advert_calls == 1u64
-    assert node.host.core.role.advert_timestamp == 0x55667788u32
-    assert node.host.core.role.advert_data_len == 4u64
-    assert node.host.core.role.advert_data[0] == 7u8
-    assert node.host.core.role.advert_data[3] == 10u8
+    assert node.host.role.advert_calls == 1u64
+    assert node.host.role.advert_timestamp == 0x55667788u32
+    assert node.host.role.advert_data_len == 4u64
+    assert node.host.role.advert_data[0] == 7u8
+    assert node.host.role.advert_data[3] == 10u8
     assert node.d.n_recv_flood == 1u32
     // forwarding is off: released back to the pool, nothing queued
-    assert node.host.core.mgr.out_packets.len() == 0u64
-    assert node.host.core.mgr.free_count == 1u64
+    assert node.host.role.mgr.out_packets.len() == 0u64
+    assert node.host.role.mgr.free_count == 1u64
     assert node.radio.loop_calls == 1u32
 }
 
@@ -121,7 +119,7 @@ test "mesh_node: a received flood advert with allowPacketForward queues the forw
     let role: MeshTestHost = MeshTestHost.new()
     role.allow_forward = true
     role.retransmit_delay = 100u32
-    let node: meshblood.core.MeshNode<MeshTestHost, meshblood.routing.SimpleMeshTables, MockRng, MockClock, MockManager, MockRadio> = mn_make_node(move role)
+    let node: meshblood.core.MeshNode<MeshTestHost, meshblood.routing.SimpleMeshTables, MockRadio> = mn_make_node(move role)
 
     let app: [u8; 4] = [7u8, 8u8, 9u8, 10u8]
     let pkt: meshblood.core.Packet = mn_peer_advert(0x55667788u32, app)
@@ -132,20 +130,20 @@ test "mesh_node: a received flood advert with allowPacketForward queues the forw
 
     // the advert callback fired, then route_recv_packet appended the self hash and asked
     // for action_retransmit_delayed(1, 100) -> queued at now + 100 (clock 1000)
-    assert node.host.core.role.advert_calls == 1u64
-    assert node.host.core.role.retransmit_calls == 1u64
-    assert node.host.core.mgr.out_packets.len() == 1u64
-    assert node.host.core.mgr.out_priority[0] == 1u8
-    assert node.host.core.mgr.out_sched[0] == 1100u64
-    assert node.host.core.mgr.out_packets[0].path_len == 1u16
-    assert node.host.core.mgr.out_packets[0].path[0] == node.host.mesh.self_id.pub_key[0]
+    assert node.host.role.advert_calls == 1u64
+    assert node.host.role.retransmit_calls == 1u64
+    assert node.host.role.mgr.out_packets.len() == 1u64
+    assert node.host.role.mgr.out_priority[0] == 1u8
+    assert node.host.role.mgr.out_sched[0] == 1100u64
+    assert node.host.role.mgr.out_packets[0].path_len == 1u16
+    assert node.host.role.mgr.out_packets[0].path[0] == node.host.mesh.self_id.pub_key[0]
 }
 
 test "mesh_node: the same advert frame twice through the loop delivers the advert hook only once" {
     let role: MeshTestHost = MeshTestHost.new()
     role.allow_forward = false
     role.retransmit_delay = 100u32
-    let node: meshblood.core.MeshNode<MeshTestHost, meshblood.routing.SimpleMeshTables, MockRng, MockClock, MockManager, MockRadio> = mn_make_node(move role)
+    let node: meshblood.core.MeshNode<MeshTestHost, meshblood.routing.SimpleMeshTables, MockRadio> = mn_make_node(move role)
 
     let app: [u8; 4] = [7u8, 8u8, 9u8, 10u8]
     let pkt: meshblood.core.Packet = mn_peer_advert(0x55667788u32, app)
@@ -153,14 +151,14 @@ test "mesh_node: the same advert frame twice through the loop delivers the adver
 
     meshblood.core.MeshNode.begin(mut node)
     meshblood.core.MeshNode.r#loop(mut node)
-    assert node.host.core.role.advert_calls == 1u64
+    assert node.host.role.advert_calls == 1u64
 
     // same frame again through a second loop iteration: wasSeen in the tables drops it
     mn_load_frame(mut node.radio, pkt)
     meshblood.core.MeshNode.r#loop(mut node)
 
-    assert node.host.core.role.advert_calls == 1u64
+    assert node.host.role.advert_calls == 1u64
     assert node.d.n_recv_flood == 2u32
     assert meshblood.routing.SimpleMeshTables.num_flood_dups(node.host.mesh.tables) == 1u32
-    assert node.host.core.mgr.out_packets.len() == 0u64
+    assert node.host.role.mgr.out_packets.len() == 0u64
 }

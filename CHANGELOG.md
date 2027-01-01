@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.30 — 2027-01-01 (M3 slice 12a: roles own services; TxtDataHelpers subset)
+
+- Composition change: the role owns its platform services and implements `MeshHooks + HostServices`;
+  `MeshNodeHost<H, T> { role, mesh }` implements `DispatcherHost`; `MeshNode<H, T, R> { host, d,
+  radio }`; `MeshNodeCore` removed (a wrapper could not let a role call `Mesh.send_flood` from
+  inside a hook). `mesh_node_tests` updated; test-local `BcmRole` wrapper in
+  `base_chat_mesh_tests` until `BaseChatMesh` owns its services (slice 12b).
+- `src/core/txt_data_helpers.blood`: `TXT_TYPE_*`/`DATA_TYPE_*` constants, `str_helper_strncpy`,
+  `str_helper_strzcpy`, `str_helper_is_blank`, `str_helper_from_hex` (+7 tests); `ftoa`/`ftoa3`
+  deferred to the CommonCLI slice.
+- 240/240 tests.
+
 ## 0.0.29 — 2027-01-01 (M3 slice 11: BaseChatMesh contacts foundation)
 
 - `src/core/base_chat_mesh.blood`: `ContactInfo` (+ shared-secret cache, flag helpers, name

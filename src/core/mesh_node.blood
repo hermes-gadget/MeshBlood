@@ -1,23 +1,22 @@
-// MeshNodeCore / MeshNodeHost / MeshNode: the production adapter that makes the
-// upstream `Mesh::onRecvPacket` override real in this translation.
+// MeshNodeHost / MeshNode: the production adapter that makes the upstream
+// `Mesh::onRecvPacket` override real in this translation.
 //
 // Upstream Mesh is at once the role (a subclass of Mesh implementing the hooks), the
 // owner of the RTC, RNG, MeshTables, Radio and PacketManager members, and the
 // DispatcherHost the Dispatcher calls back into. Blood forbids passing a struct as the
-// host while also passing its own fields (`aliased_call_arguments`), so the platform
-// services sit BEHIND the host as the HostServices trait:
+// host while also passing its own fields (`aliased_call_arguments`), so the role owns its
+// platform services as fields and the Mesh-level host only pairs it with the mesh state:
 //
-//  * MeshNodeCore<H, G, C, M>: the role's MeshHooks plus the platform services. This is
-//    the "host" object that Mesh functions take as `h`; it implements MeshHooks (all 18
-//    hooks forward to h.role) and HostServices (delegating to rng, clock and mgr).
-//  * MeshNodeHost<H, T, G, C, M>: the Mesh-level host: the core plus the mesh state
-//    (identity and tables). It implements DispatcherHost, so Dispatcher.r#loop reaches
-//    Mesh.on_recv_packet through the real override, and forwards HostServices to its
-//    core. The one DispatcherHost override upstream Mesh has is getCADFailRetryDelay
-//    (Mesh.cpp 29-31), but DispatcherHost declares that method with a read receiver, so
-//    this impl cannot draw from the core's RNG; it falls back to the DispatcherHost
-//    default until the trait's receiver is `mut h: Self` (see the method's comment).
-//  * MeshNode<H, T, G, C, M, R>: the device object: host + dispatcher state + radio. Its
+//  * H (the role): a role struct holds its rng, clock and packet manager (and the RTC
+//    where it needs one) and implements MeshHooks + HostServices itself. Any role method
+//    can therefore be called as `Role.method(mut h.role, mut h.mesh, mut d, ...)` — the
+//    fields are disjoint — and inside it `Mesh.send_flood(mut m, mut h.role, mut d, ...)`
+//    type-checks with the role as the hook host.
+//  * MeshNodeHost<H, T>: the Mesh-level host: the role plus the mesh state (identity and
+//    tables). It implements DispatcherHost, so Dispatcher.r#loop reaches
+//    Mesh.on_recv_packet through the real override (passing h.role as the hook host), and
+//    forwards every HostServices method to the role.
+//  * MeshNode<H, T, R>: the device object: host + dispatcher state + radio. Its
 //    three fields are disjoint, so the begin/loop drivers can pass
 //    `mut n.d, mut n.host, mut n.radio` in one Dispatcher call.
 //
@@ -25,164 +24,27 @@
 // run by the author (the controller compiles and records the result).
 namespace meshblood.core;
 
-// ── MeshNodeCore ─────────────────────────────────────────────────────────────
-
-pub struct MeshNodeCore<H: MeshHooks, G: Rng, C: MillisecondClock, M: PacketManager> {
-    pub role: H,
-    pub rng: G,
-    pub clock: C,
-    pub mgr: M
-}
-
-pub fn MeshNodeCore.new<H: MeshHooks, G: Rng, C: MillisecondClock, M: PacketManager>(
-    move role: H, move rng: G, move clock: C, move mgr: M) -> MeshNodeCore<H, G, C, M> {
-    MeshNodeCore {
-        role: role,
-        rng: rng,
-        clock: clock,
-        mgr: mgr
-    }
-}
-
-// Every MeshHooks method forwards to the role, passing the same mut/read shape the
-// trait declares (mut pkt, mut dest_secret, mut channels, ...).
-impl<H: MeshHooks, G: Rng, C: MillisecondClock, M: PacketManager> MeshHooks for MeshNodeCore<H, G, C, M> {
-    fn allow_packet_forward(h: Self, pkt: Packet) -> bool {
-        h.role.allow_packet_forward(pkt)
-    }
-
-    fn get_retransmit_delay(mut h: Self, pkt: Packet) -> u32 {
-        h.role.get_retransmit_delay(pkt)
-    }
-
-    fn get_direct_retransmit_delay(mut h: Self, pkt: Packet) -> u32 {
-        h.role.get_direct_retransmit_delay(pkt)
-    }
-
-    fn get_extra_ack_transmit_count(h: Self) -> u8 {
-        h.role.get_extra_ack_transmit_count()
-    }
-
-    fn filter_recv_flood_packet(mut h: Self, pkt: Packet) -> bool {
-        h.role.filter_recv_flood_packet(pkt)
-    }
-
-    fn search_peers_by_hash(mut h: Self, hash: [u8]) -> i64 {
-        h.role.search_peers_by_hash(hash)
-    }
-
-    fn get_peer_shared_secret(mut h: Self, mut dest_secret: [u8], peer_idx: i64) {
-        h.role.get_peer_shared_secret(mut dest_secret, peer_idx)
-    }
-
-    fn on_peer_data_recv(mut h: Self, mut pkt: Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8]) {
-        h.role.on_peer_data_recv(mut pkt, typ, sender_idx, secret, data)
-    }
-
-    fn on_trace_recv(mut h: Self, mut pkt: Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8) {
-        h.role.on_trace_recv(mut pkt, tag, auth_code, flags, path_snrs, path_hashes, path_len)
-    }
-
-    fn on_peer_path_recv(mut h: Self, mut pkt: Packet, sender_idx: i64, secret: [u8], path: [u8], path_len: u8, extra_type: u8, extra: [u8]) -> bool {
-        h.role.on_peer_path_recv(mut pkt, sender_idx, secret, path, path_len, extra_type, extra)
-    }
-
-    fn on_advert_recv(mut h: Self, mut pkt: Packet, id: Identity, timestamp: u32, app_data: [u8]) {
-        h.role.on_advert_recv(mut pkt, id, timestamp, app_data)
-    }
-
-    fn on_anon_data_recv(mut h: Self, mut pkt: Packet, secret: [u8], sender: Identity, data: [u8]) {
-        h.role.on_anon_data_recv(mut pkt, secret, sender, data)
-    }
-
-    fn on_path_recv(mut h: Self, mut pkt: Packet, sender: Identity, path: [u8], path_len: u8, extra_type: u8, extra: [u8]) {
-        h.role.on_path_recv(mut pkt, sender, path, path_len, extra_type, extra)
-    }
-
-    fn on_control_data_recv(mut h: Self, mut pkt: Packet) {
-        h.role.on_control_data_recv(mut pkt)
-    }
-
-    fn on_raw_data_recv(mut h: Self, mut pkt: Packet) {
-        h.role.on_raw_data_recv(mut pkt)
-    }
-
-    fn search_channels_by_hash(mut h: Self, hash: [u8], mut channels: [GroupChannel], max_matches: i64) -> i64 {
-        h.role.search_channels_by_hash(hash, mut channels, max_matches)
-    }
-
-    fn on_group_data_recv(mut h: Self, mut pkt: Packet, typ: u8, channel: GroupChannel, data: [u8]) {
-        h.role.on_group_data_recv(mut pkt, typ, channel, data)
-    }
-
-    fn on_ack_recv(mut h: Self, mut pkt: Packet, ack_crc: u32) {
-        h.role.on_ack_recv(mut pkt, ack_crc)
-    }
-}
-
-// Clock, RNG and packet manager behind the host (upstream Mesh's own members).
-impl<H: MeshHooks, G: Rng, C: MillisecondClock, M: PacketManager> HostServices for MeshNodeCore<H, G, C, M> {
-    fn now_ms(mut s: Self) -> u64 {
-        s.clock.get_millis()
-    }
-
-    fn rng_next_int(mut s: Self, min: u32, max: u32) -> u32 {
-        meshblood.core.rng_next_int(mut s.rng, min, max)
-    }
-
-    fn rng_random(mut s: Self, mut dest: [u8]) {
-        s.rng.random(mut dest)
-    }
-
-    fn pkt_alloc(mut s: Self) -> Option<Packet> {
-        s.mgr.alloc_new()
-    }
-
-    fn pkt_free(mut s: Self, move pkt: Packet) {
-        s.mgr.free(move pkt)
-    }
-
-    fn pkt_queue_outbound(mut s: Self, move pkt: Packet, priority: u8, scheduled_for: u64) {
-        s.mgr.queue_outbound(move pkt, priority, scheduled_for)
-    }
-
-    fn pkt_next_outbound(mut s: Self, now: u64) -> Option<Packet> {
-        s.mgr.get_next_outbound(now)
-    }
-
-    fn pkt_outbound_count(mut s: Self, now: u64) -> i64 {
-        s.mgr.get_outbound_count(now)
-    }
-
-    fn pkt_queue_inbound(mut s: Self, move pkt: Packet, scheduled_for: u64) {
-        s.mgr.queue_inbound(move pkt, scheduled_for)
-    }
-
-    fn pkt_next_inbound(mut s: Self, now: u64) -> Option<Packet> {
-        s.mgr.get_next_inbound(now)
-    }
-}
-
 // ── MeshNodeHost ─────────────────────────────────────────────────────────────
 
-pub struct MeshNodeHost<H: MeshHooks, T: MeshTables, G: Rng, C: MillisecondClock, M: PacketManager> {
-    pub core: MeshNodeCore<H, G, C, M>,
+pub struct MeshNodeHost<H: MeshHooks + HostServices, T: MeshTables> {
+    pub role: H,
     pub mesh: Mesh<T>
 }
 
-pub fn MeshNodeHost.new<H: MeshHooks, T: MeshTables, G: Rng, C: MillisecondClock, M: PacketManager>(
-    move core: MeshNodeCore<H, G, C, M>, move mesh: Mesh<T>) -> MeshNodeHost<H, T, G, C, M> {
+pub fn MeshNodeHost.new<H: MeshHooks + HostServices, T: MeshTables>(
+    move role: H, move mesh: Mesh<T>) -> MeshNodeHost<H, T> {
     MeshNodeHost {
-        core: core,
+        role: role,
         mesh: mesh
     }
 }
 
-impl<H: MeshHooks, T: MeshTables, G: Rng, C: MillisecondClock, M: PacketManager> DispatcherHost for MeshNodeHost<H, T, G, C, M> {
+impl<H: MeshHooks + HostServices, T: MeshTables> DispatcherHost for MeshNodeHost<H, T> {
     // Upstream Mesh::onRecvPacket — the real override, reached by Dispatcher.r#loop through
-    // its DispatcherHost callback. h.mesh and h.core are disjoint fields.
+    // its DispatcherHost callback. h.mesh and h.role are disjoint fields; the role is the
+    // hook host the Mesh functions take as `h`.
     fn on_recv_packet(mut h: Self, mut d: Dispatcher, mut pkt: Packet) -> u32 {
-        Mesh.on_recv_packet(mut h.mesh, mut h.core, mut d, mut pkt)
+        Mesh.on_recv_packet(mut h.mesh, mut h.role, mut d, mut pkt)
     }
 
     // Upstream Mesh does not log received/transmitted packets (empty defaults).
@@ -206,11 +68,11 @@ impl<H: MeshHooks, T: MeshTables, G: Rng, C: MillisecondClock, M: PacketManager>
         default_calc_rx_delay(score, air_time)
     }
 
-    // Mesh::getCADFailRetryDelay (Mesh.cpp 29-31) is _rng->nextInt(1, 4)*120 — the one
-    // DispatcherHost override upstream Mesh has. DispatcherHost declares this method with a
     // Mesh::getCADFailRetryDelay (Mesh.cpp 29-31) override: _rng->nextInt(1, 4) * 120.
+    // The RNG is the role's own (HostServices), reached through h.role.
     fn get_cad_fail_retry_delay(mut h: Self) -> u32 {
-        default_mesh_cad_fail_retry_delay(mut h.core.rng)
+        let g: u32 = h.role.rng_next_int(1u32, 4u32)
+        g * 120u32
     }
 
     fn get_cad_fail_max_duration(h: Self) -> u32 {
@@ -235,59 +97,59 @@ impl<H: MeshHooks, T: MeshTables, G: Rng, C: MillisecondClock, M: PacketManager>
 }
 
 // The host the Dispatcher sees also carries the services: forward every method to the
-// core (which forwards to clock / rng / mgr).
-impl<H: MeshHooks, T: MeshTables, G: Rng, C: MillisecondClock, M: PacketManager> HostServices for MeshNodeHost<H, T, G, C, M> {
+// role, which owns the clock, RNG and packet manager.
+impl<H: MeshHooks + HostServices, T: MeshTables> HostServices for MeshNodeHost<H, T> {
     fn now_ms(mut h: Self) -> u64 {
-        h.core.now_ms()
+        h.role.now_ms()
     }
 
     fn rng_next_int(mut h: Self, min: u32, max: u32) -> u32 {
-        h.core.rng_next_int(min, max)
+        h.role.rng_next_int(min, max)
     }
 
     fn rng_random(mut h: Self, mut dest: [u8]) {
-        h.core.rng_random(mut dest)
+        h.role.rng_random(mut dest)
     }
 
     fn pkt_alloc(mut h: Self) -> Option<Packet> {
-        h.core.pkt_alloc()
+        h.role.pkt_alloc()
     }
 
     fn pkt_free(mut h: Self, move pkt: Packet) {
-        h.core.pkt_free(move pkt)
+        h.role.pkt_free(move pkt)
     }
 
     fn pkt_queue_outbound(mut h: Self, move pkt: Packet, priority: u8, scheduled_for: u64) {
-        h.core.pkt_queue_outbound(move pkt, priority, scheduled_for)
+        h.role.pkt_queue_outbound(move pkt, priority, scheduled_for)
     }
 
     fn pkt_next_outbound(mut h: Self, now: u64) -> Option<Packet> {
-        h.core.pkt_next_outbound(now)
+        h.role.pkt_next_outbound(now)
     }
 
     fn pkt_outbound_count(mut h: Self, now: u64) -> i64 {
-        h.core.pkt_outbound_count(now)
+        h.role.pkt_outbound_count(now)
     }
 
     fn pkt_queue_inbound(mut h: Self, move pkt: Packet, scheduled_for: u64) {
-        h.core.pkt_queue_inbound(move pkt, scheduled_for)
+        h.role.pkt_queue_inbound(move pkt, scheduled_for)
     }
 
     fn pkt_next_inbound(mut h: Self, now: u64) -> Option<Packet> {
-        h.core.pkt_next_inbound(now)
+        h.role.pkt_next_inbound(now)
     }
 }
 
 // ── MeshNode ─────────────────────────────────────────────────────────────────
 
-pub struct MeshNode<H: MeshHooks, T: MeshTables, G: Rng, C: MillisecondClock, M: PacketManager, R: Radio> {
-    pub host: MeshNodeHost<H, T, G, C, M>,
+pub struct MeshNode<H: MeshHooks + HostServices, T: MeshTables, R: Radio> {
+    pub host: MeshNodeHost<H, T>,
     pub d: Dispatcher,
     pub radio: R
 }
 
-pub fn MeshNode.new<H: MeshHooks, T: MeshTables, G: Rng, C: MillisecondClock, M: PacketManager, R: Radio>(
-    move host: MeshNodeHost<H, T, G, C, M>, move d: Dispatcher, move radio: R) -> MeshNode<H, T, G, C, M, R> {
+pub fn MeshNode.new<H: MeshHooks + HostServices, T: MeshTables, R: Radio>(
+    move host: MeshNodeHost<H, T>, move d: Dispatcher, move radio: R) -> MeshNode<H, T, R> {
     MeshNode {
         host: host,
         d: d,
@@ -296,13 +158,13 @@ pub fn MeshNode.new<H: MeshHooks, T: MeshTables, G: Rng, C: MillisecondClock, M:
 }
 
 // void Mesh::begin() { Dispatcher::begin(); } — n.d, n.host, n.radio are disjoint fields.
-pub fn MeshNode.begin<H: MeshHooks, T: MeshTables, G: Rng, C: MillisecondClock, M: PacketManager, R: Radio>(
-    mut n: MeshNode<H, T, G, C, M, R>) {
+pub fn MeshNode.begin<H: MeshHooks + HostServices, T: MeshTables, R: Radio>(
+    mut n: MeshNode<H, T, R>) {
     Dispatcher.begin(mut n.d, mut n.host, mut n.radio)
 }
 
 // void Mesh::loop() { Dispatcher::loop(); }
-pub fn MeshNode.r#loop<H: MeshHooks, T: MeshTables, G: Rng, C: MillisecondClock, M: PacketManager, R: Radio>(
-    mut n: MeshNode<H, T, G, C, M, R>) {
+pub fn MeshNode.r#loop<H: MeshHooks + HostServices, T: MeshTables, R: Radio>(
+    mut n: MeshNode<H, T, R>) {
     Dispatcher.r#loop(mut n.d, mut n.host, mut n.radio)
 }

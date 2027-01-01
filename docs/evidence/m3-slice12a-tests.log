@@ -1,0 +1,14 @@
+# M3 slice 12a test record (controller run): MeshNode composition change (roles own services) + TxtDataHelpers subset
+# date: 2027-01-01T20:24:14Z
+# compiler: /tmp/blood-cb, BLOOD_NO_VERDICT_CACHE=1
+# ---
+# mesh_node_tests + txt_data_helpers_tests + base_chat_mesh_tests:
+ok listed=0 picked=25 executed=25 passed=25 failed=0 skipped=0 refused=0
+# whole unit+golden suite:
+ok listed=0 picked=240 executed=240 passed=240 failed=0 skipped=0 refused=0
+# ---
+# check: ok on src/core/mesh_node.blood src/core/txt_data_helpers.blood
+# lint: 0 findings (mesh_node, txt_data_helpers, base_chat_mesh_tests)
+# controller changes: none required to the worker output; test-local BcmRole wrapper added to base_chat_mesh_tests.blood (BaseChatMesh owns its own services from slice 12b)
+# composition: MeshNodeHost<H: MeshHooks + HostServices, T: MeshTables>{role, mesh}; MeshNode<H, T, R>{host, d, radio}; MeshNodeCore removed
+# TxtDataHelpers: TXT_TYPE_*/DATA_TYPE_* constants, str_helper_strncpy/strzcpy/is_blank/from_hex translated; ftoa/ftoa3 deferred (CommonCLI slice) so HELP-0052/0053 remain inventoried

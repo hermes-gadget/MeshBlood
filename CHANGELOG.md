@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.25 — 2027-01-01 (slice 8: RNG::nextInt, SimpleMeshTables storage)
+
+- `Rng` trait now mirrors upstream `class RNG` (random only); `RNG::nextInt` is
+  `rng_next_int<G: Rng>` in `utils.blood` (LE u32 from random, `(num % (max-min)) + min`), used by
+  the mesh retransmit/CAD helpers.
+- `SimpleMeshTables.save_to`/`restore_from` over the `Stream` trait (upstream ESP32-only
+  `saveTo`/`restoreFrom(File)`): 1280 ring bytes + u32 next index.
+- 3 new tests, whole suite 179/179. Ledger: `CORE-0010`, `CORE-0011` (Utils.cpp/.h) and
+  `HELP-0046` (SimpleMeshTables.h) now host verified. Evidence: `docs/evidence/m2-slice8-tests.log`.
+
 ## 0.0.24 — 2027-01-01 (slice 7 differential oracle)
 
 - `tools/oracle/mesh_oracle.cpp`: deterministic A..K trace from the **unmodified** upstream

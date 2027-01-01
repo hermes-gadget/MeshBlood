@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T20:10:50Z",
+  "generated_at": "2027-01-01T20:24:15Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T20:10:50Z"
+    "latest_observed_checked_at": "2027-01-01T20:24:15Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -4764,16 +4764,26 @@
       "status": "inventoried",
       "requirement": null,
       "behaviour": null,
-      "destination": null,
+      "destination": "src/core/txt_data_helpers.blood (partial)",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.txt_data_helpers: TXT_TYPE and DATA_TYPE constants match TxtDataHelpers.h",
+        "meshblood.tests.txt_data_helpers: from_hex parses upper and lower case, stops at non-hex, wraps at 32 bits",
+        "meshblood.tests.txt_data_helpers: is_blank is true for empty and spaces, false for anything else",
+        "meshblood.tests.txt_data_helpers: strncpy truncates to len-1 + NUL",
+        "meshblood.tests.txt_data_helpers: strncpy with an empty dest slice does nothing",
+        "meshblood.tests.txt_data_helpers: strzcpy pads the tail with zeros",
+        "meshblood.tests.txt_data_helpers: strzcpy truncation"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice12a-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "818277706f8954d32653dde04b52f0dc7f0ae996",
+      "notes": "Partial at 8182777: TXT_TYPE_*/DATA_TYPE_* constants, StrHelper::strncpy/strzcpy/isBlank/fromHex translated and tested; ftoa/ftoa3 (custom STM32 float formatter) deferred to the CommonCLI slice.",
       "upstream_blob": "4358c8b832697f7cd80406d64523b5b4d7cd9d3d"
     },
     {
@@ -4787,16 +4797,26 @@
       "status": "inventoried",
       "requirement": null,
       "behaviour": null,
-      "destination": null,
+      "destination": "src/core/txt_data_helpers.blood (partial)",
       "symbols": [],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.txt_data_helpers: TXT_TYPE and DATA_TYPE constants match TxtDataHelpers.h",
+        "meshblood.tests.txt_data_helpers: from_hex parses upper and lower case, stops at non-hex, wraps at 32 bits",
+        "meshblood.tests.txt_data_helpers: is_blank is true for empty and spaces, false for anything else",
+        "meshblood.tests.txt_data_helpers: strncpy truncates to len-1 + NUL",
+        "meshblood.tests.txt_data_helpers: strncpy with an empty dest slice does nothing",
+        "meshblood.tests.txt_data_helpers: strzcpy pads the tail with zeros",
+        "meshblood.tests.txt_data_helpers: strzcpy truncation"
+      ],
+      "evidence": [
+        "docs/evidence/m3-slice12a-tests.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "818277706f8954d32653dde04b52f0dc7f0ae996",
+      "notes": "Partial at 8182777: TXT_TYPE_*/DATA_TYPE_* constants, StrHelper::strncpy/strzcpy/isBlank/fromHex translated and tested; ftoa/ftoa3 (custom STM32 float formatter) deferred to the CommonCLI slice.",
       "upstream_blob": "693a47cadae85687e897bfba895bdcd38a69ca75"
     },
     {

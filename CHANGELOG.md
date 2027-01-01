@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.16 — 2027-01-01 (pin a50bcc8e; M1 signed off)
+
+- MeshBlood `docs/ASTRA-SIGNOFFS.md`: M1 row records the round-3 **PASS** (Astra,
+  `gpt-6.3-astra`, MeshBlood `13c645e` / Blood-ESP32 `6650640a`) — narrow ESP32-S3 toolchain
+  feasibility only. Full review history in Blood-ESP32 `docs/ASTRA-SIGNOFFS.md`.
+- Pin moves to Blood-ESP32 `a50bcc8e`: review-3 non-blocking fixes (invalid cold-boot log reset,
+  `scripts/smoke.sh` exit-status check, README/log links, clean-commit rebuild with POWERON
+  records seq 6/7).
+
 ## 0.0.15 — 2027-01-01 (pin 6650640a; review 2 recorded)
 
 - Pinned Blood-ESP32 `6650640a`, which records the M1 review 2 verdict in its sign-off ledger.

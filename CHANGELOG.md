@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.21 — 2027-01-01 (slice 5: expanded-key Ed25519, Identity/LocalIdentity)
+
+- `src/core/ed25519_expanded.blood`: derive/sign/key-exchange over MeshCore's 64-byte expanded
+  Ed25519 private key (SHA-512(seed) clamped) — std.crypto only signs from a 32-byte seed, so an
+  imported upstream key could not sign without this. Edwards arithmetic over `std.bigint`,
+  RFC 8032 vectors.
+- `src/core/identity.blood`: `Identity` (verify via std, hash-prefix helpers, matches) and
+  `LocalIdentity` (from_seed, sign, shared secret, upstream `validate_private_key`, 64/96-byte
+  write_to_bytes/read_from_bytes). Stream overloads deferred to the Stream port slice.
+- `tools/oracle/identity_oracle.cpp`: links unmodified upstream `lib/ed25519/*.c` and emits 29
+  KEY/PUB/SIGN/EXCH vectors; `tests/golden/identity_vectors.blood` + golden test replay them.
+  20/20 tests pass; check + lint clean.
+
 ## 0.0.20 — 2027-01-01 (M2 slice 4: AES-128 + Utils crypto)
 
 - `src/core/aes128.blood`: pure-Blood FIPS-197 AES-128 (key expansion, encrypt_block,

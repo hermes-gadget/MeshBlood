@@ -1,0 +1,767 @@
+// MeshBlood translation of upstream MeshCore src/helpers/RegionMap.h + .cpp.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/contract-drafts/slice15.md ("RegionMap").
+//
+// RegionMap is the region hierarchy (max MAX_REGION_ENTRIES = 32 regions plus the
+// wildcard root): each RegionEntry has an id, a parent id, flags (REGION_DENY_FLOOD /
+// REGION_DENY_DIRECT) and a 31-byte name. Names starting with '$' are private regions
+// whose transport keys come from the TransportKeyStore; names starting with '#' (or with
+// no prefix: an implicit auto hashtag region) use the SHA-256 auto key of "#name".
+// A region governs flood/direct transport packets by transport code (find_match).
+//
+// File /regions2 layout (unchanged):
+//   header: 3 reserved zero bytes, default_id (u16 LE), home_id (u16 LE),
+//           wildcard.flags (u8), next_id (u16 LE)                    = 10 bytes
+//   record: id (u16 LE), parent (u16 LE), name[31], flags (u8), 128 zero pad bytes
+//                                                                   = 164 bytes
+//
+// Differences from upstream (also in the contract):
+//  * Blood has no pointers or references into the map. Functions that upstream answers
+//    with a RegionEntry* return a "region reference" (i64): 0..num_regions-1 is the index
+//    into `regions`, REGION_REF_NONE (-1) is NULL, REGION_REF_WILDCARD (-2) is &wildcard.
+//    `regions` and `wildcard` are public, so callers read and write entries directly:
+//    `let e: RegionEntry = r.regions[idx]; e.flags = ...; r.regions[idx] = e`, or
+//    `r.wildcard.flags = ...`. entry_of() turns a reference into a copied entry.
+//  * The RegionMap owns its TransportKeyStore (upstream holds a pointer to the caller's
+//    store): RegionMap.new() takes the store by value and the cache belongs to the map.
+//  * Names stay [u8; 31] like upstream's char[31]. Text output (export_to,
+//    export_to_stream, export_names_to) necessarily produces a Blood str, which is UTF-8:
+//    bytes that are not valid UTF-8 become U+FFFD there (upstream writes the raw bytes).
+//    Comparisons never convert: they compare the raw bytes.
+//  * exportNamesTo(char* dest, int max_len, ...) wrote into a caller buffer; here it
+//    returns an owned str and max_len is the upstream buffer length. The strict
+//    `written + len + 2 < max_len` fit test is kept. Upstream's wildcard pair is written
+//    without any max_len check; here it is written only when max_len > 2 (the pair plus
+//    a terminator fit). max_len == 0 returns "".
+//  * exportTo(char* dest, size_t max_len) used a BufStream that stops at max_len - 1
+//    characters; export_to() builds the same bytes and returns the max_len - 1 byte prefix
+//    (0 gives ""). exportTo(Stream&) is export_to_stream, which writes the bytes of the
+//    same text through the Stream trait.
+//  * Added bounds where upstream reads or writes past a fixed array: put_region refuses to
+//    grow past MAX_REGION_ENTRIES whatever `id` was passed (upstream only checks when
+//    id == 0 and would write past regions[] for an explicit id); findByNamePrefix requires
+//    the region name to be at least as long as the prefix (upstream's memcmp reads past the
+//    terminator); get_by_idx returns a zeroed entry out of range; get_transport_keys_for
+//    only fills dest[0] when dest is non-empty; load and save use the fixed maximum file
+//    size.
+namespace meshblood.core;
+
+// RegionMap.h constants.
+pub const MAX_REGION_ENTRIES: u64 = 32
+pub const REGION_DENY_FLOOD: u8 = 0x01
+pub const REGION_DENY_DIRECT: u8 = 0x02
+
+// Blood replacements for the RegionEntry* answers (NULL and &wildcard). A non-negative
+// reference is an index into RegionMap.regions.
+pub const REGION_REF_NONE: i64 = -1i64
+pub const REGION_REF_WILDCARD: i64 = -2i64
+
+// Upstream struct RegionEntry. `name` is the NUL-terminated C string; a record whose 31
+// bytes hold no NUL is treated as a 31-byte name (added bound).
+@derive(Copy)
+pub struct RegionEntry {
+    pub id: u16,
+    pub parent: u16,
+    pub flags: u8,
+    pub name: [u8; 31],
+}
+
+// Zeroed entry (upstream leaves a local RegionEntry uninitialised; fields are set by
+// putRegion and load).
+pub fn RegionEntry.new() -> RegionEntry {
+    RegionEntry {
+        id: 0u16,
+        parent: 0u16,
+        flags: 0u8,
+        name: [0u8; 31],
+    }
+}
+
+// Upstream `bool isWildcard() const { return id == 0; }`
+pub fn RegionEntry.is_wildcard(e: RegionEntry) -> bool {
+    e.id == 0u16
+}
+
+// strlen of the name field, stopping at the first NUL and at 31 bytes.
+pub fn RegionEntry.name_len(e: RegionEntry) -> u64 {
+    region_name_len_of(e.name)
+}
+
+// StrHelper::strncpy(name, s, sizeof(name)): copy at most 30 characters and terminate.
+// The whole field is zeroed first, so every byte after the terminator is 0.
+pub fn RegionEntry.set_name(mut e: RegionEntry, s: str) {
+    let i: u64 = 0u64
+    while i < 31u64 {
+        e.name[i] = 0u8
+        i += 1u64
+    }
+    let n: u64 = if s.len() > 30u64 { 30u64 } else { s.len() }
+    i = 0u64
+    while i < n {
+        e.name[i] = s.byte(i)
+        i += 1u64
+    }
+}
+
+// strcmp(name, s) == 0: the full stored name (including any leading '#') against s.
+pub fn RegionEntry.name_is(e: RegionEntry, s: str) -> bool {
+    region_name_is(e.name, s)
+}
+
+// The name as a Blood str. A name whose bytes are not valid UTF-8 is converted with
+// U+FFFD replacements (Blood str is UTF-8); ASCII names come through exactly.
+pub fn RegionEntry.name_text(e: RegionEntry) -> str {
+    region_name_text_of(e.name, false)
+}
+
+// ── name helpers (upstream strcmp / skip_hash / strlen on char[31]) ──────────
+
+// strlen of a 31-byte name field, capped at 31 (a non-terminated field reads as 31).
+priv fn region_name_len_of(name: [u8; 31]) -> u64 {
+    let i: u64 = 0u64
+    while i < 31u64 {
+        if name[i] == 0u8 {
+            return i
+        }
+        i += 1u64
+    }
+    31u64
+}
+
+// Upstream `skip_hash(const char* name)`: a leading '#' is skipped when matching.
+priv fn region_skip_hash_off(name: [u8; 31]) -> u64 {
+    if name[0] == '#' { 1u64 } else { 0u64 }
+}
+
+priv fn region_name_is(name: [u8; 31], s: str) -> bool {
+    let n: u64 = region_name_len_of(name)
+    if n != s.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if name[i] != s.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+// strcmp(skip_hash(name), s) == 0
+priv fn region_name_skip_hash_is(name: [u8; 31], s: str) -> bool {
+    let off: u64 = region_skip_hash_off(name)
+    let n: u64 = region_name_len_of(name) - off
+    if n != s.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if name[off + i] != s.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+// memcmp(s, skip_hash(name), strlen(s)) == 0 with the name required to hold at least
+// strlen(s) bytes (added bound; upstream's memcmp reads past the terminator otherwise).
+priv fn region_name_skip_hash_starts(name: [u8; 31], s: str) -> bool {
+    let off: u64 = region_skip_hash_off(name)
+    let n: u64 = region_name_len_of(name) - off
+    if s.len() > n {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < s.len() {
+        if name[off + i] != s.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+// skip_hash(name) as text (used by the exporters); non-UTF-8 bytes become U+FFFD.
+priv fn region_name_text_of(name: [u8; 31], strip_hash: bool) -> str {
+    let n: u64 = region_name_len_of(name)
+    let off: u64 = if strip_hash { region_skip_hash_off(name) } else { 0u64 }
+    let bs: Vec<u8> = []
+    let i: u64 = off
+    while i < n {
+        bs.push(name[i])
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(bs.view_of())
+}
+
+// ── RegionMap ────────────────────────────────────────────────────────────────
+
+// Upstream class RegionMap. num_regions is regions.len(); the wildcard root is separate
+// and never counts towards MAX_REGION_ENTRIES.
+pub struct RegionMap {
+    pub store: TransportKeyStore,
+    pub next_id: u16,
+    pub home_id: u16,
+    pub default_id: u16,
+    pub regions: Vec<RegionEntry>,
+    pub wildcard: RegionEntry,
+}
+
+// Upstream RegionMap(TransportKeyStore& store): next_id = 1, no regions, default_id and
+// home_id 0, wildcard id/parent 0, flags 0 (allow flood and direct), name "*".
+pub fn RegionMap.new(move store: TransportKeyStore) -> RegionMap {
+    let wc: RegionEntry = RegionEntry.new()
+    wc.name[0] = 42u8     // '*'; the rest of the field stays zero (upstream strcpy("*"))
+    RegionMap {
+        store: store,
+        next_id: 1u16,
+        home_id: 0u16,
+        default_id: 0u16,
+        regions: [],
+        wildcard: wc,
+    }
+}
+
+// Upstream `static bool is_name_char(uint8_t c)`: '-' or '$' or '#' or '0'..'9' or any
+// byte >= 'A' (so accented characters and the punctuation in 'A'..255 are accepted).
+pub fn RegionMap.is_name_char(c: u8) -> bool {
+    c == '-' || c == '$' || c == '#' || (c >= '0' && c <= '9') || c >= 'A'
+}
+
+// Upstream RegionEntry* RegionMap::putRegion(const char* name, uint16_t parent_id,
+// uint16_t id = 0):
+//  * every name byte must be an is_name_char, else NULL (-1);
+//  * an existing region (findByName, including the wildcard for "*") with id == parent_id
+//    is an invalid parent (-1), otherwise its parent is updated (re-parent / move);
+//  * a new region is refused when the table is full (always here, added bound; upstream
+//    only when id == 0), gets flags REGION_DENY_FLOOD, id = id or next_id++ (wrapping u16),
+//    the strncpy name and the parent.
+// Returns the region reference (index).
+pub fn RegionMap.put_region(mut r: RegionMap, name: str, parent_id: u16, id: u16 = 0u16) -> i64 {
+    let i: u64 = 0u64
+    while i < name.len() {
+        if !RegionMap.is_name_char(name.byte(i)) {
+            return REGION_REF_NONE
+        }
+        i += 1u64
+    }
+
+    let found: i64 = r.find_by_name(name)
+    if found != REGION_REF_NONE {
+        if region_ref_id(r, found) == parent_id {
+            return REGION_REF_NONE
+        }
+        if found == REGION_REF_WILDCARD {
+            r.wildcard.parent = parent_id
+        } else {
+            let at: u64 = found.to_u64()
+            let e: RegionEntry = r.regions[at]
+            e.parent = parent_id
+            r.regions[at] = e
+        }
+        return found
+    }
+
+    if r.regions.len() >= MAX_REGION_ENTRIES {
+        return REGION_REF_NONE
+    }
+
+    let e: RegionEntry = RegionEntry.new()
+    e.flags = REGION_DENY_FLOOD
+    if id == 0u16 {
+        e.id = r.next_id
+        r.next_id = (r.next_id.to_u32() + 1u32).to_u16()
+    } else {
+        e.id = id
+    }
+    e.set_name(name)
+    e.parent = parent_id
+    r.regions.push(e)
+    (r.regions.len() - 1u64).to_i64()
+}
+
+// Upstream int RegionMap::getTransportKeysFor(const RegionEntry& src,
+// TransportKey dest[], int max_num):
+//  * '$' private region: the keys the store has for src.id (loadKeysFor);
+//  * '#' auto hashtag region: the store's auto key for src.id with src.name itself;
+//  * any other name: the auto key for the implicit name "#" + src.name.
+// The non-private branches produce one key, written to dest[0] (skipped when dest is
+// empty, added bound, the count stays 1). dest.len() is upstream's max_num.
+pub fn RegionMap.get_transport_keys_for(mut r: RegionMap, src: RegionEntry, mut dest: [TransportKey]) -> i64 {
+    let num: i64 = 0i64
+    if src.name[0] == '$' {
+        num = r.store.load_keys_for(src.id, mut dest)
+    } else if src.name[0] == '#' {
+        let nm: [u8; 31] = src.name
+        let n: u64 = region_name_len_of(nm)
+        let key: TransportKey = r.store.get_auto_key_for(src.id, nm[0u64..n])
+        if dest.len() > 0u64 {
+            dest[0u64] = key
+        }
+        num = 1i64
+    } else {
+        // char tmp[sizeof(src.name)+1]; tmp[0] = '#'; strcpy(&tmp[1], src.name);
+        let nm: [u8; 31] = src.name
+        let n: u64 = region_name_len_of(nm)
+        let tmp: [u8; 32] = [0u8; 32]
+        tmp[0u64] = 35u8
+        let k: u64 = 0u64
+        while k < n {
+            tmp[1u64 + k] = nm[k]
+            k += 1u64
+        }
+        let key: TransportKey = r.store.get_auto_key_for(src.id, tmp[0u64..1u64 + n])
+        if dest.len() > 0u64 {
+            dest[0u64] = key
+        }
+        num = 1i64
+    }
+    num
+}
+
+// Upstream RegionEntry* RegionMap::findMatch(mesh::Packet* packet, uint8_t mask):
+//  * a packet with transport_codes[0] == 0 matches the wildcard when the wildcard's flags
+//    leave `mask` clear ((flags & mask) == 0), else nothing;
+//  * otherwise every region whose flags leave `mask` clear is tried: its transport keys'
+//    calcTransportCode(packet) is compared with packet.transport_codes[0].
+// Returns the region reference, REGION_REF_WILDCARD, or REGION_REF_NONE.
+pub fn RegionMap.find_match(mut r: RegionMap, pkt: Packet, mask: u8) -> i64 {
+    if pkt.transport_codes[0u64] == 0u16 {
+        if (r.wildcard.flags & mask) == 0u8 {
+            return REGION_REF_WILDCARD
+        }
+        return REGION_REF_NONE
+    }
+
+    let i: u64 = 0u64
+    while i < r.regions.len() {
+        let src: RegionEntry = r.regions[i]
+        if (src.flags & mask) == 0u8 {
+            let keys: [TransportKey; 4] = [TransportKey.new(); 4]
+            let num: i64 = r.get_transport_keys_for(src, mut keys)
+            let j: u64 = 0u64
+            while j < num.to_u64() && j < 4u64 {
+                let code: u16 = keys[j].calc_transport_code(pkt)
+                if pkt.transport_codes[0u64] == code {
+                    return i.to_i64()
+                }
+                j += 1u64
+            }
+        }
+        i += 1u64
+    }
+    REGION_REF_NONE
+}
+
+// Upstream RegionEntry* RegionMap::findByName(const char* name): "*" is the wildcard; a
+// leading '#' on the query is ignored; the stored names are compared with their leading
+// '#' skipped (skip_hash). Returns the reference or REGION_REF_NONE.
+pub fn RegionMap.find_by_name(r: RegionMap, name: str) -> i64 {
+    if name == "*" {
+        return REGION_REF_WILDCARD
+    }
+    let off: u64 = if name.len() > 0u64 && name.byte(0u64) == '#' { 1u64 } else { 0u64 }
+    let q: str = name[off..name.len()]
+    let i: u64 = 0u64
+    while i < r.regions.len() {
+        if region_name_skip_hash_is(r.regions[i].name, q) {
+            return i.to_i64()
+        }
+        i += 1u64
+    }
+    REGION_REF_NONE
+}
+
+// Upstream RegionEntry* RegionMap::findByNamePrefix(const char* prefix): "*" is the
+// wildcard; a leading '#' on the query is ignored; a complete match wins immediately,
+// otherwise the LAST region whose (skip_hash) name starts with the prefix is returned
+// (upstream overwrites its `partial` in every matching iteration).
+pub fn RegionMap.find_by_name_prefix(r: RegionMap, prefix: str) -> i64 {
+    if prefix == "*" {
+        return REGION_REF_WILDCARD
+    }
+    let off: u64 = if prefix.len() > 0u64 && prefix.byte(0u64) == '#' { 1u64 } else { 0u64 }
+    let q: str = prefix[off..prefix.len()]
+    let partial: i64 = REGION_REF_NONE
+    let i: u64 = 0u64
+    while i < r.regions.len() {
+        if region_name_skip_hash_is(r.regions[i].name, q) {
+            return i.to_i64()
+        }
+        if region_name_skip_hash_starts(r.regions[i].name, q) {
+            partial = i.to_i64()
+        }
+        i += 1u64
+    }
+    partial
+}
+
+// Upstream RegionEntry* RegionMap::findById(uint16_t id): id 0 is the wildcard root.
+pub fn RegionMap.find_by_id(r: RegionMap, id: u16) -> i64 {
+    if id == 0u16 {
+        return REGION_REF_WILDCARD
+    }
+    let i: u64 = 0u64
+    while i < r.regions.len() {
+        if r.regions[i].id == id {
+            return i.to_i64()
+        }
+        i += 1u64
+    }
+    REGION_REF_NONE
+}
+
+// Upstream RegionEntry* RegionMap::getHomeRegion(): findById(home_id); when home_id is 0
+// this is the wildcard (not NULL), exactly as upstream's findById(0).
+pub fn RegionMap.get_home_region(r: RegionMap) -> i64 {
+    r.find_by_id(r.home_id)
+}
+
+// Upstream void RegionMap::setHomeRegion(const RegionEntry* home): home_id = home's id,
+// 0 for NULL.
+pub fn RegionMap.set_home_region(mut r: RegionMap, home: i64) {
+    let id: u16 = if home == REGION_REF_NONE { 0u16 } else { region_ref_id(r, home) }
+    r.home_id = id
+}
+
+// Upstream RegionEntry* RegionMap::getDefaultRegion(): NULL when default_id is 0, else
+// findById(default_id).
+pub fn RegionMap.get_default_region(r: RegionMap) -> i64 {
+    if r.default_id == 0u16 {
+        return REGION_REF_NONE
+    }
+    r.find_by_id(r.default_id)
+}
+
+// Upstream void RegionMap::setDefaultRegion(const RegionEntry* def)
+pub fn RegionMap.set_default_region(mut r: RegionMap, def: i64) {
+    let id: u16 = if def == REGION_REF_NONE { 0u16 } else { region_ref_id(r, def) }
+    r.default_id = id
+}
+
+// Upstream bool RegionMap::removeRegion(const RegionEntry& region): false for the
+// wildcard (id 0); false while any region has this one as parent (children first); false
+// when no region has the id; otherwise shifts the later entries down one and true.
+pub fn RegionMap.remove_region(mut r: RegionMap, entry: RegionEntry) -> bool {
+    if entry.id == 0u16 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < r.regions.len() {
+        if r.regions[i].parent == entry.id {
+            return false
+        }
+        i += 1u64
+    }
+    let at: i64 = -1i64
+    i = 0u64
+    while i < r.regions.len() {
+        if at < 0i64 && r.regions[i].id == entry.id {
+            at = i.to_i64()
+        }
+        i += 1u64
+    }
+    if at < 0i64 {
+        return false
+    }
+    let k: u64 = at.to_u64()
+    let n: u64 = r.regions.len()
+    while k + 1u64 < n {
+        let moved: RegionEntry = r.regions[k + 1u64]
+        r.regions[k] = moved
+        k += 1u64
+    }
+    r.regions.truncate(n - 1u64)
+    true
+}
+
+// Upstream bool RegionMap::clear(): num_regions = 0, true (next_id and the wildcard are
+// left alone, as upstream).
+pub fn RegionMap.clear(mut r: RegionMap) -> bool {
+    r.regions.truncate(0u64)
+    true
+}
+
+// Upstream `void resetFrom(const RegionMap& src) { num_regions = 0; next_id = src.next_id; }`
+// Only those two fields change: the regions are dropped, home/default/wildcard stay.
+pub fn RegionMap.reset_from(mut r: RegionMap, src: RegionMap) {
+    r.regions.truncate(0u64)
+    r.next_id = src.next_id
+}
+
+// Upstream `int getCount() const`
+pub fn RegionMap.get_count(r: RegionMap) -> i64 {
+    r.regions.len().to_i64()
+}
+
+// Upstream `const RegionEntry* getByIdx(int i) const`: a copy of regions[i]; an
+// out-of-range index returns a zeroed entry (upstream would read past the array).
+pub fn RegionMap.get_by_idx(r: RegionMap, i: i64) -> RegionEntry {
+    if i < 0i64 || i.to_u64() >= r.regions.len() {
+        return RegionEntry.new()
+    }
+    r.regions[i.to_u64()]
+}
+
+// Upstream `const RegionEntry* getRoot() const` and `RegionEntry& getWildcard()`: both
+// answer the wildcard entry (assign the copy back into r.wildcard to change it).
+pub fn RegionMap.get_root(r: RegionMap) -> RegionEntry {
+    r.wildcard
+}
+
+pub fn RegionMap.get_wildcard(r: RegionMap) -> RegionEntry {
+    r.wildcard
+}
+
+// A region reference as a copied entry: the wildcard, regions[idx], or a zeroed entry
+// for REGION_REF_NONE / an out-of-range index.
+pub fn RegionMap.entry_of(r: RegionMap, region_ref: i64) -> RegionEntry {
+    if region_ref == REGION_REF_WILDCARD {
+        return r.wildcard
+    }
+    if region_ref < 0i64 {
+        return RegionEntry.new()
+    }
+    let at: u64 = region_ref.to_u64()
+    if at >= r.regions.len() {
+        return RegionEntry.new()
+    }
+    r.regions[at]
+}
+
+// id of a region reference (the wildcard's id is 0; an invalid reference is 0, which is
+// what a NULL RegionEntry* contributes upstream).
+priv fn region_ref_id(r: RegionMap, region_ref: i64) -> u16 {
+    if region_ref == REGION_REF_WILDCARD {
+        return r.wildcard.id
+    }
+    if region_ref < 0i64 {
+        return 0u16
+    }
+    let at: u64 = region_ref.to_u64()
+    if at >= r.regions.len() {
+        return 0u16
+    }
+    r.regions[at].id
+}
+
+// Upstream int RegionMap::exportNamesTo(char *dest, int max_len, uint8_t mask,
+// bool invert = false): comma-separated region names (leading '#' stripped) whose flags
+// pass the mask test, wildcard ("*") first; a name is appended only when
+// `written + len + 2 < max_len` fits; the trailing comma is removed. invert true selects
+// entries whose flags have a mask bit instead of entries with none.
+// Returns the joined text; max_len is the upstream buffer size (see the header for the
+// wildcard/max_len bound).
+pub fn RegionMap.export_names_to(r: RegionMap, max_len: u64, mask: u8, invert: bool = false) -> str {
+    let out: Vec<u8> = []
+    let wm: bool = if invert { (r.wildcard.flags & mask) != 0u8 } else { (r.wildcard.flags & mask) == 0u8 }
+    if wm {
+        if max_len > 2u64 {
+            out.push(42u8)      // '*'
+            out.push(44u8)      // ','
+        }
+    }
+    let i: u64 = 0u64
+    while i < r.regions.len() {
+        let e: RegionEntry = r.regions[i]
+        let rm: bool = if invert { (e.flags & mask) != 0u8 } else { (e.flags & mask) == 0u8 }
+        if rm {
+            let nm: [u8; 31] = e.name
+            let off: u64 = region_skip_hash_off(nm)
+            let n: u64 = region_name_len_of(nm) - off
+            let written: u64 = out.len()
+            if written + n + 2u64 < max_len {
+                let k: u64 = 0u64
+                while k < n {
+                    out.push(nm[off + k])
+                    k += 1u64
+                }
+                out.push(44u8)      // ','
+            }
+        }
+        i += 1u64
+    }
+    if out.len() > 0u64 {
+        out.truncate(out.len() - 1u64)      // don't include trailing comma
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+// The export tree as raw bytes, in printChildRegions order: the wildcard line, then every
+// region whose parent is that entry (in table order) one indent level deeper. A region
+// line is `indent + skip_hash(name) + ("^" when id == home_id) + (" F" unless
+// REGION_DENY_FLOOD) + "\n"`.
+priv fn region_tree_sub(r: RegionMap, indent: i64, parent: RegionEntry) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let d: i64 = 0i64
+    while d < indent {
+        out.push(32u8)      // ' '
+        d += 1i64
+    }
+    let nm: str = region_name_text_of(parent.name, true)
+    let q: u64 = 0u64
+    while q < nm.len() {
+        out.push(nm.byte(q))
+        q += 1u64
+    }
+    if parent.id == r.home_id {
+        out.push(94u8)      // '^'
+    }
+    if (parent.flags & REGION_DENY_FLOOD) == 0u8 {
+        out.push(32u8)      // ' '
+        out.push(70u8)      // 'F'
+    }
+    out.push(10u8)      // '\n' (LF only, upstream printf "%s%s\n")
+
+    let i: u64 = 0u64
+    while i < r.regions.len() {
+        if r.regions[i].parent == parent.id {
+            let child: RegionEntry = r.regions[i]
+            let sub: Vec<u8> = region_tree_sub(r, indent + 1i64, child)
+            out.push_bytes(sub.view_of())
+        }
+        i += 1u64
+    }
+    out
+}
+
+// Upstream void RegionMap::exportTo(Stream& out) const: the tree text through the
+// Stream's print/printf. Printed through Stream.print_str of the same bytes (UTF-8 text;
+// non-UTF-8 name bytes become U+FFFD).
+pub fn RegionMap.export_to_stream<S: Stream>(r: RegionMap, mut s: S) {
+    let root: RegionEntry = r.wildcard
+    let b: Vec<u8> = region_tree_sub(r, 0i64, root)
+    let text: str = std.text.from_utf8_lossy(b.view_of())
+    s.print_str(text)
+}
+
+// Upstream size_t RegionMap::exportTo(char *dest, size_t max_len) const: the BufStream
+// stops one byte short of max_len (at most max_len - 1 characters); returns those first
+// max_len - 1 bytes of the tree text. max_len == 0 returns "" (upstream writes nothing).
+pub fn RegionMap.export_to(r: RegionMap, max_len: u64) -> str {
+    if max_len == 0u64 {
+        return ""
+    }
+    let root: RegionEntry = r.wildcard
+    let b: Vec<u8> = region_tree_sub(r, 0i64, root)
+    let cap: u64 = max_len - 1u64
+    let n: u64 = if b.len() < cap { b.len() } else { cap }
+    let cut: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < n {
+        cut.push(b[i])
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(cut.view_of())
+}
+
+// ── /regions2 file I/O ──────────────────────────────────────────────────────
+
+// Upstream bool RegionMap::load(FILESYSTEM* fs, const char* path = NULL):
+// file = path ? path : "/regions2"; false when it does not exist. The table, next_id (1),
+// default_id and home_id (0) are reset first; the 10-byte header is read field by field
+// (a short read fails and skips the later fields, as upstream's `&&` reads do); then
+// 164-byte records until a clean EOF at a record boundary (true), a short header or
+// record (false) or MAX_REGION_ENTRIES. Each record raises next_id to id + 1 (u16 wrap)
+// when its id is >= next_id. Returns whether the whole read succeeded.
+pub fn RegionMap.load<F: FileStore>(mut r: RegionMap, mut fs: F, path: str = "/regions2") -> bool {
+    if !fs.exists(path) {
+        return false
+    }
+    let buf: [u8; 5258] = [0u8; 5258]        // 10 + 32 * 164
+    let n: u64 = fs.read_file(path, mut buf)
+
+    r.regions.truncate(0u64)
+    r.next_id = 1u16
+    r.default_id = 0u16
+    r.home_id = 0u16
+
+    let success: bool = n >= 3u64
+    if success {
+        if n >= 5u64 { r.default_id = region_read_u16_le(buf, 3u64) } else { success = false }
+    }
+    if success {
+        if n >= 7u64 { r.home_id = region_read_u16_le(buf, 5u64) } else { success = false }
+    }
+    if success {
+        if n >= 8u64 { r.wildcard.flags = buf[7u64] } else { success = false }
+    }
+    if success {
+        if n >= 10u64 { r.next_id = region_read_u16_le(buf, 8u64) } else { success = false }
+    }
+
+    let rec: u64 = 164u64
+    let pos: u64 = 10u64
+    while success && r.regions.len() < MAX_REGION_ENTRIES {
+        if pos >= n {
+            break        // clean EOF at a record boundary
+        }
+        if n - pos < rec {
+            success = false
+            break
+        }
+        let e: RegionEntry = RegionEntry.new()
+        e.id = region_read_u16_le(buf, pos)
+        e.parent = region_read_u16_le(buf, pos + 2u64)
+        let k: u64 = 0u64
+        while k < 31u64 {
+            e.name[k] = buf[pos + 4u64 + k]
+            k += 1u64
+        }
+        e.flags = buf[pos + 35u64]
+        // pos+36..pos+164 is the 128-byte pad, read and discarded upstream
+        if e.id >= r.next_id {
+            r.next_id = (e.id.to_u32() + 1u32).to_u16()
+        }
+        r.regions.push(e)
+        pos += rec
+    }
+    success
+}
+
+// Upstream bool RegionMap::save(FILESYSTEM* fs, const char* path = NULL): writes the
+// 10-byte header (3 zero bytes, default_id, home_id, wildcard.flags, next_id, all u16 LE)
+// then every record (id, parent, name[31] raw, flags, 128 zero bytes) to path or
+// "/regions2". Returns whether the write succeeded (FileStore.write_file replaces the
+// file, upstream opens it with "w").
+pub fn RegionMap.save<F: FileStore>(r: RegionMap, mut fs: F, path: str = "/regions2") -> bool {
+    let out: Vec<u8> = []
+    out.push(0u8)
+    out.push(0u8)
+    out.push(0u8)
+    region_push_u16_le(mut out, r.default_id)
+    region_push_u16_le(mut out, r.home_id)
+    out.push(r.wildcard.flags)
+    region_push_u16_le(mut out, r.next_id)
+
+    let i: u64 = 0u64
+    while i < r.regions.len() {
+        let e: RegionEntry = r.regions[i]
+        region_push_u16_le(mut out, e.id)
+        region_push_u16_le(mut out, e.parent)
+        let k: u64 = 0u64
+        while k < 31u64 {
+            out.push(e.name[k])
+            k += 1u64
+        }
+        out.push(e.flags)
+        k = 0u64
+        while k < 128u64 {
+            out.push(0u8)
+            k += 1u64
+        }
+        i += 1u64
+    }
+    fs.write_file(path, out.view_of())
+}
+
+priv fn region_read_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn region_push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xFFu16).to_u8())
+    out.push(((v >> 8u16) & 0xFFu16).to_u8())
+}

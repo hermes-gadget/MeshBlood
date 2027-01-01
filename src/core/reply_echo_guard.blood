@@ -1,0 +1,72 @@
+// MeshBlood translation of upstream MeshCore src/helpers/ReplyEchoGuard.h.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+// Contract: docs/contract-drafts/slice15.md ("ReplyEchoGuard").
+//
+// ReplyEchoGuard remembers the last replies a node sent, as a 32-bit FNV-1a hash of each
+// reply's plaintext (timestamp, flags, text), so the same bytes coming back as a command
+// (the hash bytes swapped in, same shared secret) are recognised and refused. The ring has
+// SLOTS = 16 entries; a hash of zero is stored as 1 because zero marks an empty slot.
+//
+// Differences from upstream (also in the contract):
+//  * `hash` (private static upstream) is published as reply_echo_hash so the FNV-1a values
+//    can be pinned by tests; the ring's behaviour is unchanged.
+//  * `int _next` is u64 here (it is only ever 0..SLOTS-1 and indexes a fixed array).
+//  * SLOTS (private static const upstream) is published as REPLY_ECHO_GUARD_SLOTS.
+//  * `_hash` / `_next` are named `hashes` / `next` (Blood has no leading-underscore fields).
+namespace meshblood.core;
+
+// Upstream `static const int SLOTS = 16` (private): the ring holds the 16 most recent
+// replies. Published so callers and tests share the same count.
+pub const REPLY_ECHO_GUARD_SLOTS: u64 = 16
+
+// Upstream `static uint32_t hash(const uint8_t* p, size_t len)`: FNV-1a, 32-bit.
+// The 32-bit multiply wraps (C++ unsigned arithmetic); @overflow(wrap) gives Blood the
+// same wrapping add/multiply. A computed hash of zero is returned as 1, exactly
+// upstream's `return h ? h : 1;`, because a zero slot marks "empty".
+@overflow(wrap)
+pub fn reply_echo_hash(plain: [u8]) -> u32 {
+    let h: u32 = 2166136261u32
+    let n: u64 = plain.len()
+    let i: u64 = 0u64
+    while i < n {
+        h = (h ^ plain[i].to_u32()) * 16777619u32
+        i += 1u64
+    }
+    if h == 0u32 { 1u32 } else { h }
+}
+
+// Upstream class ReplyEchoGuard: the ring of reply hashes and the next slot to write.
+pub struct ReplyEchoGuard {
+    pub hashes: [u32; 16],
+    pub next: u64,
+}
+
+// Upstream `uint32_t _hash[SLOTS] = {}; int _next = 0;`: every slot empty (zero), next 0.
+pub fn ReplyEchoGuard.new() -> ReplyEchoGuard {
+    ReplyEchoGuard {
+        hashes: [0u32; 16],
+        next: 0u64,
+    }
+}
+
+// Upstream `void note(const uint8_t* plain, size_t len)`: record the reply's plaintext
+// hash in the next slot and advance the ring, wrapping at SLOTS.
+pub fn ReplyEchoGuard.note(mut g: ReplyEchoGuard, plain: [u8]) {
+    g.hashes[g.next] = reply_echo_hash(plain)
+    g.next = (g.next + 1u64) % REPLY_ECHO_GUARD_SLOTS
+}
+
+// Upstream `bool matches(const uint8_t* plain, size_t len) const`: true when the hash of
+// `plain` equals any stored slot. Empty slots are zero and a stored hash is never zero,
+// so an empty slot can never produce a false match.
+pub fn ReplyEchoGuard.matches(g: ReplyEchoGuard, plain: [u8]) -> bool {
+    let h: u32 = reply_echo_hash(plain)
+    let i: u64 = 0u64
+    while i < REPLY_ECHO_GUARD_SLOTS {
+        if g.hashes[i] == h {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}

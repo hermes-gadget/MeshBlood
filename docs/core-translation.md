@@ -856,3 +856,20 @@ upstream's test AES mock is a no-op), `Ed25519.h` (the `rweather/Crypto` class `
 includes; not vendored in the pinned tree) and `Stream.h` (mock Stream with `println` enabled).
 `tools/oracle` precedes `test/mocks` on the include path. Evidence:
 `docs/evidence/m2-slice7-oracle.txt`.
+
+### Slice 8 — `RNG::nextInt` and `SimpleMeshTables` storage (`Utils.h`/`Utils.cpp`, `SimpleMeshTables.h`)
+
+- `Rng` trait now mirrors upstream `class RNG` exactly: one method, `random(mut g: Self, mut dest: [u8])`.
+  Upstream's non-virtual `RNG::nextInt` (Utils.cpp 18-22) is the free function
+  `pub fn rng_next_int<G: Rng>(mut g: G, min: u32, max: u32) -> u32` in `utils.blood`
+  (little-endian u32 from `random()`, `(num % (max - min)) + min`, no guard — `max <= min` traps as
+  upstream divides by zero). `default_get_retransmit_delay` and `default_mesh_cad_fail_retry_delay`
+  call it.
+- `SimpleMeshTables.save_to<S: Stream>(t, mut s) -> bool` / `restore_from<S: Stream>(mut t, mut s) -> bool`
+  translate upstream's ESP32-only `saveTo(File)`/`restoreFrom(File)`: 1280 ring bytes (160 × 8-byte
+  packet hash) then the u32 next index little-endian. Upstream returns void; Blood returns whether
+  the full 1284 bytes moved. A restored index is taken modulo 160 (bounds guard: upstream would keep
+  any corrupted u32 and later index out of bounds).
+- Tests: `rng_next_int` (bytes 03 04 05 06 -> 0x06050403, % 5 = 3; min offset), save_to layout
+  (hash slot, next index LE), restore round trip plus ring continuation, short-stream failure.
+  Whole suite 179/179. Evidence: `docs/evidence/m2-slice8-tests.log`.

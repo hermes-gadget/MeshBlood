@@ -39,15 +39,12 @@ pub trait MeshTables {
 
 // Upstream Utils.h class RNG: the platform random source.
 pub trait Rng {
-    // Upstream RNG::nextInt(uint32_t _min, uint32_t _max) (Utils.cpp): draws one u32 from
-    // random() and returns (num % (_max - _min)) + _min, i.e. _min inclusive, _max exclusive.
-    // The modulo arithmetic is the implementation's; this trait only fixes the contract.
-    fn next_int(mut g: Self, min: u32, max: u32) -> u32;
-
     // Upstream RNG::random(uint8_t* dest, size_t sz) (pure virtual): fill dest with random
     // bytes. Slice length plays upstream's sz.
     fn random(mut g: Self, mut dest: [u8]);
 }
+// Upstream RNG::nextInt (Utils.cpp) is a non-virtual base method over random(); it is the
+// free function rng_next_int<G: Rng>(mut g, min, max) in utils.blood.
 
 // Upstream MeshCore.h class RTCClock: the real-time clock source (concrete there, a trait here
 // because the platform supplies it).
@@ -189,15 +186,15 @@ pub trait MeshHooks {
 pub fn default_get_retransmit_delay<R: Radio, G: Rng>(mut r: R, mut g: G, pkt: Packet) -> u32 {
     let air: u32 = r.get_est_airtime_for(pkt.get_raw_length().to_i64())
     let t: u32 = ((air * 52u32) / 50u32) / 2u32
-    g.next_int(0u32, 5u32) * t
+    rng_next_int(mut g, 0u32, 5u32) * t
 }
 
 // Mesh::getCADFailRetryDelay (Mesh.cpp 29-31), Mesh's override of the DispatcherHost hook:
 //   return _rng->nextInt(1, 4)*120;
-// 120 ms times a random 1..3 draw (next_int's max is exclusive).
+// 120 ms times a random 1..3 draw (rng_next_int's max is exclusive).
 @overflow(wrap)
 pub fn default_mesh_cad_fail_retry_delay<G: Rng>(mut g: G) -> u32 {
-    g.next_int(1u32, 4u32) * 120u32
+    rng_next_int(mut g, 1u32, 4u32) * 120u32
 }
 
 // ── Mesh state ───────────────────────────────────────────────────────────────

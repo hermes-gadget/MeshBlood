@@ -156,3 +156,56 @@ test "ring wraps after max packet hashes" {
     assert t.num_flood_dups() == 160u32
     assert t.num_direct_dups() == 0u32
 }
+
+// ── save_to / restore_from (upstream ESP32-only File serialisation, over Stream) ──
+
+test "save_to writes 1284 bytes and restore_from rebuilds the ring and its next index" {
+    let t: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let p1: meshblood.core.Packet = make_flood_packet(0x21u8)
+    let p2: meshblood.core.Packet = make_direct_packet(0x22u8)
+    meshblood.routing.SimpleMeshTables.mark_seen(mut t, p1)
+    meshblood.routing.SimpleMeshTables.mark_seen(mut t, p2)
+
+    let w: MockStream = MockStream.new()
+    assert meshblood.routing.SimpleMeshTables.save_to(t, mut w)
+    assert w.out.len() == 1284u64
+    // first hash slot: the packet hash of p1 followed by the p2 hash
+    let h1: [u8; 8] = [0u8; 8]
+    p1.calculate_packet_hash(mut h1)
+    assert w.out[0] == h1[0]
+    assert w.out[7] == h1[7]
+    // next index = 2, little-endian
+    assert w.out[1280] == 2u8
+    assert w.out[1281] == 0u8
+
+    let u: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let r: MockStream = MockStream.new()
+    r.buf = w.out.clone()
+    assert meshblood.routing.SimpleMeshTables.restore_from(mut u, mut r)
+    assert meshblood.routing.SimpleMeshTables.was_seen(mut u, p1)
+    assert meshblood.routing.SimpleMeshTables.was_seen(mut u, p2)
+    // the restored next index continues after slot 1
+    let p3: meshblood.core.Packet = make_flood_packet(0x23u8)
+    meshblood.routing.SimpleMeshTables.mark_seen(mut u, p3)
+    let w2: MockStream = MockStream.new()
+    assert meshblood.routing.SimpleMeshTables.save_to(u, mut w2)
+    assert w2.out[1280] == 3u8
+}
+
+test "restore_from fails on a short stream and leaves the table empty" {
+    let u: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let r: MockStream = MockStream.new()
+    let z: u64 = 0u64
+    while z < 200u64 {
+        r.buf.push(0u8)
+        z += 1u64
+    }
+    r.max_read = 100u64
+    assert !meshblood.routing.SimpleMeshTables.restore_from(mut u, mut r)
+    let p: meshblood.core.Packet = make_flood_packet(0x31u8)
+    meshblood.routing.SimpleMeshTables.mark_seen(mut u, p)
+    let w: MockStream = MockStream.new()
+    assert meshblood.routing.SimpleMeshTables.save_to(u, mut w)
+    // only the ring slot 0 is used even after a failed restore
+    assert w.out[1280] == 1u8
+}

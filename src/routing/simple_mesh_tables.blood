@@ -2,9 +2,9 @@
 // (pinned at 0ec908371c9e3e6c9244edff323990cfcf794a88).
 //
 // SimpleMeshTables is the default mesh::MeshTables implementation: a fixed ring of
-// packet-hash slots plus duplicate counters split by route type. The ESP32-only
-// restoreFrom/saveTo File serialisation is deferred to the storage/platform slice and is
-// not translated here (see docs/core-translation.md).
+// packet-hash slots plus duplicate counters split by route type. Upstream's ESP32-only
+// restoreFrom(File)/saveTo(File) serialisation is translated over the Stream trait
+// (save_to/restore_from): 1280 hash bytes then the u32 next index, little-endian.
 // Authored against the contract; not compiled or run by the author.
 namespace meshblood.routing;
 
@@ -127,4 +127,30 @@ impl meshblood.core.MeshTables for SimpleMeshTables {
     fn clear(mut t: Self, pkt: meshblood.core.Packet) {
         meshblood.routing.SimpleMeshTables.clear(mut t, pkt)
     }
+}
+
+// Upstream (ESP32 only): saveTo(File f) { f.write(_hashes, sizeof(_hashes)); f.write(&_next_idx, 4); }
+// Translated over meshblood.core.Stream; returns false unless all 1284 bytes were written.
+pub fn SimpleMeshTables.save_to<S: meshblood.core.Stream>(t: SimpleMeshTables, mut s: S) -> bool {
+    if s.write_bytes(t.hashes[0u64..1280u64]) != 1280u64 { return false }
+    let idx: [u8; 4] = [0u8; 4]
+    let n: u32 = t.next_idx.to_u32()
+    idx[0] = (n & 0xFFu32).to_u8()
+    idx[1] = ((n >> 8u32) & 0xFFu32).to_u8()
+    idx[2] = ((n >> 16u32) & 0xFFu32).to_u8()
+    idx[3] = ((n >> 24u32) & 0xFFu32).to_u8()
+    s.write_bytes(idx) == 4u64
+}
+
+// Upstream (ESP32 only): restoreFrom(File f) { f.read(_hashes, sizeof(_hashes)); f.read(&_next_idx, 4); }
+// Returns false unless all 1284 bytes were read. The restored index is taken modulo
+// MAX_PACKET_HASHES: upstream would store any corrupted u32 and later index the ring out of
+// bounds; the ring has 160 slots so only the residue is meaningful (bounds guard).
+pub fn SimpleMeshTables.restore_from<S: meshblood.core.Stream>(mut t: SimpleMeshTables, mut s: S) -> bool {
+    if s.read_bytes(mut t.hashes[0u64..1280u64]) != 1280u64 { return false }
+    let idx: [u8; 4] = [0u8; 4]
+    if s.read_bytes(mut idx) != 4u64 { return false }
+    let n: u32 = idx[0].to_u32() | (idx[1].to_u32() << 8u32) | (idx[2].to_u32() << 16u32) | (idx[3].to_u32() << 24u32)
+    t.next_idx = (n % MAX_PACKET_HASHES.to_u32()).to_u64()
+    true
 }

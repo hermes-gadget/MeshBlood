@@ -55,15 +55,8 @@ pub fn MockRng.new(next: u32) -> MockRng {
 }
 
 impl meshblood.core.Rng for MockRng {
-    // upstream RNG::nextInt: random() % (max - min) + min
-    fn next_int(mut g: Self, min: u32, max: u32) -> u32 {
-        if max <= min {
-            return min
-        }
-        min + g.next % (max - min)
-    }
-
-    // Fills dest with the low byte of `next`, counting up.
+    // Fills dest with the low byte of `next`, counting up (upstream RNG only declares
+    // random(); nextInt is the free function rng_next_int in utils.blood).
     fn random(mut g: Self, mut dest: [u8]) {
         let i: u64 = 0u64
         while i < dest.len() {
@@ -1118,4 +1111,16 @@ test "mesh: create_ack and create_multi_ack lay out the payload" {
     assert a2.payload_len == 5u16
     assert a2.payload[1] == 0x78u8
     assert a2.payload[4] == 0x12u8
+}
+
+// ── Utils.rng_next_int (upstream RNG::nextInt) ──────────────────────────────
+
+test "rng_next_int draws a little-endian u32 from random and applies min + num % (max-min)" {
+    // MockRng.random fills dest[i] with the low byte of `next`, counting up per byte.
+    // next = 3 -> bytes 03 04 05 06 -> num = 0x06050403
+    let g: MockRng = MockRng.new(3u32)
+    assert meshblood.core.rng_next_int(mut g, 0u32, 5u32) == 3u32      // 101002243 % 5
+    assert g.next == 7u32                                               // four bytes drawn
+    let g2: MockRng = MockRng.new(3u32)
+    assert meshblood.core.rng_next_int(mut g2, 10u32, 12u32) == 11u32   // odd -> 1, + 10
 }

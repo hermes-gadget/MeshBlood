@@ -1,0 +1,13 @@
+# Slice 8 test record (controller run: Utils RNG::nextInt + SimpleMeshTables save_to/restore_from)
+# date: 2027-01-01T18:59:22Z
+# compiler: /tmp/blood-cb
+# ---
+# simple_mesh_tables_tests.blood + stream_tests.blood (MockStream):
+ok listed=0 picked=20 executed=0 passed=20 failed=0 skipped=0 refused=0 cached=20
+# mesh_tests.blood + dispatcher_tests.blood (rng_next_int test uses MockRng):
+ok listed=0 picked=60 executed=0 passed=60 failed=0 skipped=0 refused=0 cached=60
+# whole unit suite:
+ok listed=0 picked=179 executed=0 passed=179 failed=0 skipped=0 refused=0 cached=179
+# ---
+# check: ok on src/core/mesh_hooks.blood src/core/utils.blood src/routing/simple_mesh_tables.blood
+# lint: only the two pre-existing manual_for_else advice notes on SimpleMeshTables.was_seen/clear

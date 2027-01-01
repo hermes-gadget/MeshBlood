@@ -297,3 +297,14 @@ pub fn print_hex<S: Stream>(mut s: S, src: [u8]) {
         i += 1u64
     }
 }
+
+// Upstream RNG::nextInt(uint32_t _min, uint32_t _max) (Utils.cpp 18-22):
+//   uint32_t num; random((uint8_t*) &num, 4); return (num % (_max - _min)) + _min;
+// _min inclusive, _max exclusive; draws one little-endian u32 from the platform random source.
+// Upstream divides without a guard, so _max <= _min traps here too (division by zero).
+pub fn rng_next_int<G: Rng>(mut g: G, min: u32, max: u32) -> u32 {
+    let b: [u8; 4] = [0u8; 4]
+    g.random(mut b)
+    let num: u32 = b[0].to_u32() | (b[1].to_u32() << 8u32) | (b[2].to_u32() << 16u32) | (b[3].to_u32() << 24u32)
+    (num % (max - min)) + min
+}

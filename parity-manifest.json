@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T22:04:07Z",
+  "generated_at": "2027-01-01T22:13:16Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T22:04:07Z"
+    "latest_observed_checked_at": "2027-01-01T22:13:16Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -4112,6 +4112,7 @@
       "build_flags": [],
       "tests": [
         "meshblood.tests.node_prefs: custom dynamic prefs round trip inside the custom object",
+        "meshblood.tests.node_prefs: custom key access falls back to the real radio FEM gains",
         "meshblood.tests.node_prefs: default values match upstream initialisers",
         "meshblood.tests.node_prefs: dirty flag ORs radio, gps and custom only",
         "meshblood.tests.node_prefs: gps accessors report unset values as none",
@@ -4120,6 +4121,7 @@
         "meshblood.tests.node_prefs: load_serial rejects a malformed token",
         "meshblood.tests.node_prefs: load_serial rejects truncated and unterminated input",
         "meshblood.tests.node_prefs: load_serial restores only the nested objects present",
+        "meshblood.tests.node_prefs: loading a legacy custom FEM key updates the radio and drops it from custom",
         "meshblood.tests.node_prefs: radio accessors write the parent fields and mark dirty",
         "meshblood.tests.node_prefs: repeat enable toggles disable_fwd",
         "meshblood.tests.node_prefs: save -> load -> save is byte-identical",
@@ -4127,11 +4129,12 @@
         "meshblood.tests.node_prefs: strings truncate at the upstream buffer sizes"
       ],
       "evidence": [
-        "docs/evidence/m3-slice14-15-tests.log"
+        "docs/evidence/m3-slice14-15-tests.log",
+        "docs/evidence/m3-review1-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "02e819c7798ac7457759d922a69fcb3f3cdbb10d",
-      "notes": "Host-verified at 02e819c (worker draft folded into docs/core-translation.md slices 14/15; KAT corrections: GRP_TXT=0x05, putClient path_len=0xFF, eviction slot).",
+      "last_verified_commit": "ca99ddd4b6073236d1e719b73827c0e95948cc3c",
+      "notes": "Host-verified at ca99ddd: custom(&radio) KeyValueStore fallback implemented (RadioPrefsFallback owns the radio = custom.fallback.values; radio serialised from custom.fallback; get_radio/set_radio). Review-1 finding B1 fixed and tested (dynamic get/set, legacy custom FEM key load, dirty, save).",
       "upstream_blob": "9150cccc95158c296a86fc4fb1fc4b93dd620fbb"
     },
     {
@@ -4611,14 +4614,16 @@
       "build_flags": [],
       "tests": [
         "meshblood.tests.interfaces: BaseSerialInterface frames a write and drains a receive buffer",
+        "meshblood.tests.interfaces: MeshEventListener mutable arguments reach the caller",
         "meshblood.tests.interfaces: MeshEventListener receives typed events through the trait"
       ],
       "evidence": [
-        "docs/evidence/m3-slice17-tests.log"
+        "docs/evidence/m3-slice17-tests.log",
+        "docs/evidence/m3-review1-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "bba1fb088d296d45e8236addc6a41b8b5823def7",
-      "notes": "Host-verified at bba1fb0.",
+      "last_verified_commit": "ca99ddd4b6073236d1e719b73827c0e95948cc3c",
+      "notes": "Host-verified at ca99ddd: on_channel_message_recv/on_discovered_contact take mut channel_details/contact (upstream non-const refs); listener mutation verified to reach the caller. Review-1 finding B2 fixed.",
       "upstream_blob": "86c4e03f0e3267878b697245b7ec931d55b3806b"
     },
     {

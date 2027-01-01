@@ -7,7 +7,7 @@ RF interoperability.
 | Board / target | compile-link | host simulation | device boot | peripherals | real functionality | RF interoperability | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Heltec WiFi LoRa 32 V4 (ESP32-S3) — priority target | not started | not started | not started | not started | not started | not started | Lab board on the Raspberry Pi; RF disabled by default |
-| Other upstream ESP32 variants (96 variant directories) | not started | not started | not started | not started | not started | not started | No hardware allocated |
+| Other upstream ESP32 variants (44 other variant directories) | not started | not started | not started | not started | not started | not started | No hardware allocated |
 | STM32 variants | not started | not started | not started | not started | not started | not started | No hardware allocated |
 | nRF52 variants | not started | not started | not started | not started | not started | not started | No hardware allocated |
 | rp2040 variants | not started | not started | not started | not started | not started | not started | No hardware allocated |
@@ -16,8 +16,8 @@ RF interoperability.
 
 ## Upstream target families
 
-The pinned upstream tree contains 97 variant directories under `variants/` and 55 board
-definitions under `boards/`, spanning ESP32, STM32, nRF52 and RP2040 families (see
+The pinned upstream tree contains 97 variant directories under `variants/` (45 ESP32, 42 nRF52,
+6 STM32, 4 RP2040) and 51 board JSON definitions plus 4 linker scripts under `boards/` (see
 `parity-manifest.json` entries `VAR-*` and `BOARD-*`). Which of those are in scope for each role is
 recorded there per entry.
 

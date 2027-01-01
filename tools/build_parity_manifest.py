@@ -23,6 +23,7 @@ SCHEMA_VERSION = 1
 
 # subsystem -> (id prefix)
 PREFIX = {
+    "ci": "CI",
     "core": "CORE",
     "helpers": "HELP",
     "role:companion_radio": "ROLE-COMPANION",
@@ -55,6 +56,8 @@ def git(upstream: str, *args: str) -> str:
 def classify(path: str) -> tuple[str, str | None]:
     """Return (subsystem, area) for an upstream-relative path."""
     parts = path.split("/")
+    if path.startswith(".github/"):
+        return "ci", None
     if path.startswith("src/helpers/"):
         if len(parts) >= 3 and "." not in parts[2]:
             return "helpers", parts[2]
@@ -110,8 +113,6 @@ def main() -> int:
     commit_subject = git(upstream, "log", "-1", "--format=%s")
 
     files = git(upstream, "ls-files").splitlines()
-    exclude_prefixes = (".github/",)
-    files = [f for f in files if not f.startswith(exclude_prefixes)]
 
     counters: dict[str, int] = {}
     entries = []
@@ -130,10 +131,17 @@ def main() -> int:
                 "kind": kind_for(rel),
                 "lines": count_lines(os.path.join(upstream, rel)),
                 "status": "inventoried",
-                "destination": None,
                 "requirement": None,
+                "behaviour": None,
+                "destination": None,
+                "symbols": [],
+                "roles": [],
+                "platforms": [],
+                "build_flags": [],
                 "tests": [],
                 "evidence": [],
+                "reviewer": None,
+                "last_verified_commit": None,
                 "notes": "",
             }
         )
@@ -201,7 +209,10 @@ def write_markdown(manifest: dict, path: str) -> None:
     lines.append("# MeshBlood parity ledger\n")
     lines.append(
         "Generated from `parity-manifest.json`, the machine-readable ledger of record. "
-        "Every requirement in MeshBlood maps to one entry here.\n"
+        "Every pinned upstream path has an inventory entry here. An entry in `inventoried` state is "
+        "an inventory row, not a completed requirement: the requirement-level fields (behaviour, "
+        "symbols, roles, platforms, build flags, tests, evidence, reviewer, last verified commit) "
+        "are filled in as translation lands.\n"
     )
     lines.append("## Pinned upstream\n")
     lines.append(f"- Repository: {u['repo']}")

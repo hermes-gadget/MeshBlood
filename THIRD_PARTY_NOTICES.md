@@ -103,21 +103,90 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### Nordic nRF5 SDK (`lib/nrf52`) — vendor SDK
 
-`lib/nrf52/s140_nrf52_7.3.0_API` is the Nordic SoftDevice S140 API header set, redistributed by
-upstream under Nordic's own licence terms. It is not modified by MeshBlood.
+`lib/nrf52/s140_nrf52_7.3.0_API` and `lib/nrf52/include` are the Nordic SoftDevice S140 API header
+sets, redistributed by upstream under Nordic's own licence terms (the pinned upstream tree ships no
+separate licence file for them). They are not modified by MeshBlood.
 
-## External build dependencies named by upstream `platformio.ini`
+## External build dependencies named by the pinned upstream build files
 
-These libraries are not vendored in the MeshBlood repository; where a Blood translation
-re-implements behaviour that upstream obtains from them, the corresponding licence obligation is
-recorded here and in `parity-manifest.json` when the port lands.
+None of these are vendored in the MeshBlood repository. The pinned `platformio.ini` and variant
+`platformio.ini` files name the platforms, frameworks and libraries below; each keeps its own
+upstream licence. Where a Blood translation re-implements behaviour that upstream obtains from one
+of them, the corresponding licence obligation is recorded here and in `parity-manifest.json` when
+the port lands.
 
-- `jgromes/RadioLib @ 7.8.1`
-- `rweather/Crypto @ ^0.4.0`
+### Platforms and frameworks
+
+- `platformio/espressif32@6.11.0`
+- pioarduino ESP32 platform (used by some ESP32 variants):
+  `https://github.com/pioarduino/platform-espressif32/releases/download/53.03.13-1/platform-espressif32.zip`
+- `ststm32@19.7.1`
+- `nordicnrf52` (PlatformIO)
+- maxgerhardt Raspberry Pi platform (RP2040 variants):
+  `https://github.com/maxgerhardt/platform-raspberrypi.git#4e22a0dcdd94eead72fdf56ea59a3d7c8aa2f379`
+- `framework-arduinoadafruitnrf52` — MeshCore's fork of Adafruit_nRF52_Arduino:
+  `https://github.com/meshcore-dev/Adafruit_nRF52_Arduino#d541301665b40959682252911e57b11df3ee651a`
+- `toolchain-gccarmnoneeabi` (PlatformIO ARM toolchain package, via the STM32/nRF52 platforms)
+- `platform = native` for the host unit tests
+
+### Libraries (`lib_deps`)
+
+- `adafruit/Adafruit AHTX0 @ ^2.0.5`
+- `adafruit/Adafruit BME280 Library @ ^2.3.0`
+- `adafruit/Adafruit BME680 Library @ ^2.0.4`
+- `adafruit/Adafruit BMP085 Library @ ^1.2.4`
+- `adafruit/Adafruit BMP280 Library @ ^2.6.8`
+- `adafruit/Adafruit BusIO @ ^1.17.2`
+- `adafruit/Adafruit DRV2605 Library @ ^1.2.4`
+- `adafruit/Adafruit EPD @ 4.6.1`
+- `adafruit/Adafruit GFX Library @ ^1.12.1`
+- `adafruit/Adafruit INA219 @ ^1.2.3`
+- `adafruit/Adafruit INA260 Library @ ^1.5.3`
+- `adafruit/Adafruit INA3221 Library @ ^1.0.1`
+- `adafruit/Adafruit LIS3DH @ ^1.2.4`
+- `adafruit/Adafruit MLX90614 Library @ ^2.1.5`
+- `adafruit/Adafruit NeoPixel @ ^1.10.0` / `@ ^1.12.3`
+- `adafruit/Adafruit SH110X @ ^2.1.13` / `@ ~2.1.13` / `@ ^2.1.14`
+- `adafruit/Adafruit SHT4x Library @ ^1.0.4`
+- `adafruit/Adafruit SHTC3 Library @ ^1.0.1`
+- `adafruit/Adafruit SSD1306 @ ^2.5.13`
+- `adafruit/Adafruit ST7735 and ST7789 Library @ ^1.11.0`
+- `adafruit/Adafruit_VL53L0X @ ^1.2.4`
 - `adafruit/RTClib @ ^2.1.3`
-- `melopero/Melopero RV3028 @ ^1.1.0`
+- `arduino-libraries/Arduino_LPS22HB @ ^1.0.2`
+- `artronshop/ArtronShop_RX8130CE @ 1.0.0`
+- `bakercp/CRC32 @ ^2.0.0`
+- `bodmer/TFT_eSPI @ ^2.4.31`
+- `boschsensortec/BSEC Software Library @ ^1.8.1492`
+- `densaugeo/base64 @ ~1.4.0`
 - `electroniccats/CayenneLPP @ 1.6.1`
-- platformio/espressif32 @ 6.11.0 toolchain and framework packages
+- `end2endzone/NonBlockingRTTTL @ ^1.3.0`
+- `ESP32Async/ESPAsyncWebServer @ 3.10.3`
+- `finitespace/BME280 @ ^3.0.0`
+- `google/googletest @ 1.17.0`
+- `jgromes/RadioLib @ 7.8.1`
+- `lewisxhe/XPowersLib @ ^0.2.7`
+- `lovyan03/LovyanGFX @ ^1.2.7`
+- `maxpromer/PCA9557-arduino`
+- `melopero/Melopero RV3028 @ ^1.1.0`
+- `olikraus/U8g2 @ ^2.35.19`
+- `robtillaart/INA226 @ ^0.6.4` / `@ ^0.6.6`
+- `rweather/Crypto @ ^0.4.0`
+- `sensirion/Sensirion I2C SHT4x @ ^1.1.2`
+- `sparkfun/SparkFun u-blox GNSS Arduino Library @ ^2.2.27`
+- `stevemarple/MicroNMEA @ ^2.0.6` / `@ ~2.0.6`
+- `zinggjm/GxEPD2 @ 1.6.2` / `@ 1.6.9`
+- `SPI`, `Wire`, `SubGhz` (platform-provided libraries)
+- `file://arch/esp32/AsyncElegantOTA`, `file://arch/stm32/Adafruit_LittleFS_stm32` (in-tree, notices above)
+- Git/pinned archives: `adafruit/Adafruit_SPA06_003` 1.0.2,
+  `liamcottle/ESP32-CH390#47b401f1de546118b03c18b5689dedec45871f2d`,
+  `NMIoT/meshsolar#dfc5330dad443982e6cdd37a61d33fc7252f468b`,
+  `oltaco/CustomLFS#0.2.3`,
+  `Quency-D/heltec-eink-modules#563dd41fd850a1bc3039b8723da4f3a20fe1c800`,
+  `Quency-D/heltec-meshpocket-v2-power` v0.2.0,
+  `RAKWireless/RAK13800-W5100S` 1.0.2,
+  `SoulOfNoob/GxEPD2`,
+  `todd-herbert/heltec-eink-modules#9207eb6ab2b96f66298e0488740218c17b006af7`
 
 ## Blood
 

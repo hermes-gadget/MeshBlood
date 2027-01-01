@@ -1,0 +1,162 @@
+// Differential scenario test: the same eight steps (A-H) as the C++ oracle
+// tools/oracle/dispatcher_oracle.cpp, which runs the unmodified upstream
+// src/Dispatcher.cpp + src/Packet.cpp with equivalent mocks. Every expected value below is
+// copied from the oracle trace recorded in docs/evidence/m2-slice3-tests.log.
+namespace meshblood.tests;
+
+priv fn diff_load_advert(mut r: MockRadio) {
+    r.recv_bytes.push(0x11u8)
+    r.recv_bytes.push(0x00u8)
+    r.recv_bytes.push(0x05u8)
+    r.recv_bytes.push(1u8)
+    r.recv_bytes.push(2u8)
+    r.recv_bytes.push(3u8)
+    r.recv_bytes.push(4u8)
+    r.recv_bytes.push(5u8)
+    r.deliver = true
+}
+
+// Hex of the bytes the mock radio was last asked to send.
+priv fn diff_last_tx(r: MockRadio) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n: u64 = r.send_started.len()
+    let k: u64 = r.send_len.to_u64()
+    if k == 0u64 || k > n {
+        return out
+    }
+    let i: u64 = n - k
+    while i < n {
+        out.push(r.send_started[i])
+        i += 1u64
+    }
+    out
+}
+
+priv fn diff_bytes_are(data: [u8], want: [u8]) -> bool {
+    if data.len() != want.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < data.len() {
+        if data[i] != want[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+test "dispatcher differential: oracle scenario steps A to H" {
+    let c = MockClock.new(0u64)
+    let r = MockRadio.new()
+    r.est_airtime_per_byte = 2u32
+    r.last_snr = 6.0f32
+    r.last_rssi = 0.0f32 - 90.0f32
+    r.score = 0.5f32
+    let m = MockManager.new()
+    let h = MockHost.new()
+    h.action = meshblood.core.action_retransmit_delayed(1u8, 250u32)
+    let d = meshblood.core.Dispatcher.new(0u64)
+
+    // ---- step A: t=0 begin + loop ----
+    meshblood.core.Dispatcher.begin(mut d, mut h, mut r, mut c, mut m)
+    meshblood.core.Dispatcher.r#loop(mut d, mut h, mut r, mut c, mut m)
+    assert d.n_sent_flood == 0u32 && d.n_recv_flood == 0u32
+    assert d.total_air_time == 0u64 && d.rx_air_time == 0u64
+    assert d.tx_budget_ms == 1800000u64
+    assert d.next_tx_time == 0u64
+    assert d.err_flags == 0u16
+    assert r.calibrate_calls == 0u32
+
+    // ---- step B: t=1000 loop -> first noise-floor calibration ----
+    c.now = 1000u64
+    meshblood.core.Dispatcher.r#loop(mut d, mut h, mut r, mut c, mut m)
+    assert r.calibrate_calls == 1u32
+    assert d.next_floor_calib_time == 3000u64
+    assert d.tx_budget_ms == 1800000u64
+
+    // ---- step C: t=1000 send a flood TXT packet, loop -> send starts ----
+    let p = make_txt_packet()
+    meshblood.core.Dispatcher.send_packet(mut d, mut c, mut m, move p, 1u8, 0u32)
+    meshblood.core.Dispatcher.r#loop(mut d, mut h, mut r, mut c, mut m)
+    assert r.send_len == 7i64
+    let want_tx_c: [u8; 7] = [0x09u8, 0x00u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8]
+    assert diff_bytes_are(diff_last_tx(r), want_tx_c)
+    // header 0x09 = FLOOD | (TXT_MSG << 2), path_len 0, payload 1..5
+    assert d.outbound_start == 1000u64
+    assert d.outbound_expiry == 1021u64
+    assert d.tx_budget_ms == 1800000u64
+
+    // ---- step D: t=1100 send completes ----
+    c.now = 1100u64
+    r.send_complete = true
+    meshblood.core.Dispatcher.r#loop(mut d, mut h, mut r, mut c, mut m)
+    assert d.n_sent_flood == 1u32
+    assert d.n_sent_direct == 0u32
+    assert d.total_air_time == 100u64
+    assert d.tx_budget_ms == 1799900u64
+    assert d.next_tx_time == 1100u64
+    assert r.on_send_finished_calls == 1u32
+    assert h.log_tx_calls == 1u64
+    assert m.free_count == 1u64
+    assert d.outbound is .None
+
+    // ---- step E: t=1200 a flood advert arrives (delay 19 < 50 -> immediate) ----
+    c.now = 1200u64
+    r.send_complete = false
+    diff_load_advert(mut r)
+    meshblood.core.Dispatcher.r#loop(mut d, mut h, mut r, mut c, mut m)
+    assert d.n_recv_flood == 1u32
+    assert d.rx_air_time == 16u64
+    assert d.tx_budget_ms == 1799900u64
+    assert h.on_recv_calls == 1u64
+    assert h.last_recv_header == 0x11u8
+    assert h.last_recv_payload_len == 6u16
+    assert h.last_rx_raw_len == 8i64
+    assert m.out_packets.len() == 2u64
+    assert m.out_packets.len() - m.out_next == 1u64
+    assert m.out_priority[1] == 1u8
+    assert m.out_sched[1] == 1450u64
+    assert m.in_packets.len() == 0u64
+
+    // ---- step F: t=1450 the queued retransmit is sent ----
+    c.now = 1450u64
+    meshblood.core.Dispatcher.r#loop(mut d, mut h, mut r, mut c, mut m)
+    assert r.send_len == 8i64
+    let want_tx_f: [u8; 8] = [0x11u8, 0x00u8, 0x05u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8]
+    assert diff_bytes_are(diff_last_tx(r), want_tx_f)
+    assert d.outbound_start == 1450u64
+    assert d.outbound_expiry == 1474u64
+    assert d.tx_budget_ms == 1800000u64
+    assert d.next_tx_time == 1100u64
+
+    // ---- step G: t=1500 the retransmit completes ----
+    c.now = 1500u64
+    r.send_complete = true
+    meshblood.core.Dispatcher.r#loop(mut d, mut h, mut r, mut c, mut m)
+    assert d.n_sent_flood == 2u32
+    assert d.total_air_time == 150u64
+    assert d.tx_budget_ms == 1799950u64
+    assert d.next_tx_time == 1500u64
+    assert m.free_count == 2u64
+    assert h.log_tx_calls == 2u64
+    assert h.log_tx_fail_calls == 0u64
+    assert d.outbound is .None
+
+    // ---- step H: t=3001 second noise-floor calibration ----
+    c.now = 3001u64
+    r.send_complete = false
+    meshblood.core.Dispatcher.r#loop(mut d, mut h, mut r, mut c, mut m)
+    assert r.calibrate_calls == 2u32
+    assert d.next_floor_calib_time == 5001u64
+    assert d.tx_budget_ms == 1799950u64
+
+    // ---- oracle logs line ----
+    assert h.log_rx_raw_calls == 1u64
+    assert h.log_rx_calls == 1u64
+    assert h.log_tx_calls == 2u64
+    assert h.log_tx_fail_calls == 0u64
+    assert m.free_count == 2u64
+    assert h.on_recv_calls == 1u64
+    assert h.action == 0x020000FAu32
+}

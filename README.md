@@ -45,9 +45,10 @@ revisions.
 
 ## Related repositories
 
-- [hermes-gadget/Blood-ESP32](https://github.com/hermes-gadget/Blood-ESP32) — the project to add
-  the ESP32-S3 target and embedded runtime to the Blood compiler that MeshBlood is intended to
-  build on. No ESP32 target exists yet and no Blood-ESP32 release or pin has been selected.
+- [hermes-gadget/Blood-ESP32](https://github.com/hermes-gadget/Blood-ESP32) — adds the ESP32-S3 target
+  and freestanding runtime to the Blood compiler. At pin `04de073` it emits Xtensa IR and builds a
+  static library that links into an ESP-IDF app; three tiny Blood programs boot on a Heltec WiFi
+  LoRa 32 V4. No MeshCore translation, peripheral or radio code exists yet.
 
 ## Licence
 

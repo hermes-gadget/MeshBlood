@@ -1,0 +1,279 @@
+// Unit tests for slice 6: meshblood.core.Stream, Utils.print_hex and the
+// Identity/LocalIdentity Stream overloads.
+// Contract: docs/core-translation.md, "Slice 6 — Stream port: src/core/stream.blood".
+// Expected behaviour: upstream src/Identity.cpp (readFrom/writeTo/printTo) and
+// src/Utils.cpp (Utils::printHex).
+// Authored against the contract; NOT compiled or run by the author (the
+// controller compiles and records the result).
+namespace meshblood.tests;
+
+// ── MockStream ───────────────────────────────────────────────────────────────
+
+// In-memory Stream: `buf` + `pos` is the read source and its cursor, `out`
+// collects everything written. `max_read` caps one read_bytes call (short-read
+// testing) and `max_write` caps one write_bytes call (short-write testing); both
+// default to a limit far above any buffer used here.
+pub struct MockStream {
+    pub buf: Vec<u8>,
+    pub pos: u64,
+    pub out: Vec<u8>,
+    pub max_read: u64,
+    pub max_write: u64,
+}
+
+pub fn MockStream.new() -> MockStream {
+    MockStream {
+        buf: [],
+        pos: 0u64,
+        out: [],
+        max_read: 0xFFFF_FFFFu64,
+        max_write: 0xFFFF_FFFFu64,
+    }
+}
+
+impl meshblood.core.Stream for MockStream {
+    // Copies min(src remaining, buf.len(), max_read) bytes from buf[pos..] into
+    // the caller's buffer, advances pos, and returns the count.
+    fn read_bytes(mut s: Self, mut buf: [u8]) -> u64 {
+        let remaining: u64 = if s.pos < s.buf.len() { s.buf.len() - s.pos } else { 0u64 }
+        let n: u64 = remaining
+        if n > buf.len() { n = buf.len() }
+        if n > s.max_read { n = s.max_read }
+        let i: u64 = 0u64
+        while i < n {
+            buf[i] = s.buf[s.pos + i]
+            i += 1u64
+        }
+        s.pos = s.pos + n
+        n
+    }
+
+    // Appends all of data to out (capped at max_write) and returns the count.
+    fn write_bytes(mut s: Self, data: [u8]) -> u64 {
+        let n: u64 = if data.len() < s.max_write { data.len() } else { s.max_write }
+        let i: u64 = 0u64
+        while i < n {
+            s.out.push(data[i])
+            i += 1u64
+        }
+        n
+    }
+
+    fn print_byte(mut s: Self, b: u8) {
+        s.out.push(b)
+    }
+
+    fn print_str(mut s: Self, t: str) {
+        let i: u64 = 0u64
+        while i < t.len() {
+            s.out.push(t.byte(i))
+            i += 1u64
+        }
+    }
+
+    // Arduino println(): CR then LF.
+    fn println(mut s: Self) {
+        s.out.push(0x0Du8)
+        s.out.push(0x0Au8)
+    }
+}
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+// Fresh mock whose read buffer holds a copy of everything `w` wrote, with its
+// reads capped at max_read. Leaves `w` usable.
+priv fn st_reader_from(w: MockStream, max_read: u64) -> MockStream {
+    let r: MockStream = MockStream.new()
+    let i: u64 = 0u64
+    while i < w.out.len() {
+        r.buf.push(w.out[i])
+        i += 1u64
+    }
+    r.max_read = max_read
+    r
+}
+
+// True when `out` is exactly the bytes of `expected`.
+priv fn st_out_is(out: [u8], expected: str) -> bool {
+    if out.len() != expected.len() { return false }
+    let i: u64 = 0u64
+    while i < out.len() {
+        if out[i] != expected.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+// True when out[start .. start+len] is exactly the bytes of `expected`.
+priv fn st_out_range_is(out: [u8], start: u64, len: u64, expected: str) -> bool {
+    if len != expected.len() { return false }
+    if start + len > out.len() { return false }
+    let i: u64 = 0u64
+    while i < len {
+        if out[start + i] != expected.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+// Fixed 32-byte seed (1..=32) for the round-trip and print tests.
+priv fn st_seed() -> [u8; 32] {
+    let s: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        s[i] = (i + 1u64).to_u8()
+        i += 1u64
+    }
+    s
+}
+
+// An Identity carrying the public key derived from the fixed seed.
+priv fn st_identity(l: meshblood.core.LocalIdentity) -> meshblood.core.Identity {
+    meshblood.core.Identity.from_hex(meshblood.core.to_hex(l.pub_key[0u64..32u64]))
+}
+
+// ── print_hex ────────────────────────────────────────────────────────────────
+
+test "stream: print_hex writes uppercase hex with no terminator" {
+    let m: MockStream = MockStream.new()
+    let src: [u8; 3] = [0xABu8, 0x00u8, 0xFFu8]
+    meshblood.core.print_hex(mut m, src[0u64..3u64])
+    assert m.out.len() == 6u64
+    assert st_out_is(m.out.view_of(), "AB00FF")
+
+    // Empty source writes nothing.
+    let e: MockStream = MockStream.new()
+    let empty: [u8; 0] = []
+    meshblood.core.print_hex(mut e, empty)
+    assert e.out.len() == 0u64
+}
+
+// ── Identity ─────────────────────────────────────────────────────────────────
+
+test "stream: identity write_to and read_from round trip" {
+    let l: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(st_seed())
+    let id: meshblood.core.Identity = st_identity(l)
+    let pub_hex: str = meshblood.core.to_hex(id.pub_key[0u64..32u64])
+
+    // write_to emits exactly the 32 public-key bytes.
+    let w: MockStream = MockStream.new()
+    assert meshblood.core.Identity.write_to(id, mut w)
+    assert w.out.len() == 32u64
+    assert meshblood.core.to_hex(w.out.view_of()) == pub_hex
+
+    // read_from consumes those bytes into a fresh Identity.
+    let r: MockStream = st_reader_from(w, 0xFFFF_FFFFu64)
+    let got: meshblood.core.Identity = meshblood.core.Identity.new()
+    assert meshblood.core.Identity.read_from(mut got, mut r)
+    assert r.pos == 32u64
+    assert got.matches(id)
+    assert meshblood.core.to_hex(got.pub_key[0u64..32u64]) == pub_hex
+}
+
+test "stream: identity print_to writes the bare hex key" {
+    let l: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(st_seed())
+    let id: meshblood.core.Identity = st_identity(l)
+    let m: MockStream = MockStream.new()
+    meshblood.core.Identity.print_to(id, mut m)
+    assert m.out.len() == 64u64
+    assert st_out_is(m.out.view_of(), meshblood.core.to_hex(id.pub_key[0u64..32u64]))
+}
+
+// ── LocalIdentity ────────────────────────────────────────────────────────────
+
+test "stream: local identity write_to_stream and read_from_stream round trip" {
+    let l: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(st_seed())
+    let pub_hex: str = meshblood.core.to_hex(l.pub_key[0u64..32u64])
+    let prv_hex: str = meshblood.core.to_hex(l.prv_key[0u64..64u64])
+
+    // Layout is pub_key (32 bytes) then prv_key (64 bytes), 96 in total.
+    let w: MockStream = MockStream.new()
+    assert meshblood.core.LocalIdentity.write_to_stream(l, mut w)
+    assert w.out.len() == 96u64
+    assert meshblood.core.to_hex(w.out.view_of()[0u64..32u64]) == pub_hex
+    assert meshblood.core.to_hex(w.out.view_of()[32u64..96u64]) == prv_hex
+
+    // read_from_stream rebuilds the same pair from the published bytes.
+    let r: MockStream = st_reader_from(w, 0xFFFF_FFFFu64)
+    let got: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+    assert meshblood.core.LocalIdentity.read_from_stream(mut got, mut r)
+    assert r.pos == 96u64
+    assert meshblood.core.to_hex(got.pub_key[0u64..32u64]) == pub_hex
+    assert meshblood.core.to_hex(got.prv_key[0u64..64u64]) == prv_hex
+}
+
+test "stream: local identity print_to_stream writes exact labelled text" {
+    let l: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(st_seed())
+    let pub_hex: str = meshblood.core.to_hex(l.pub_key[0u64..32u64])
+    let prv_hex: str = meshblood.core.to_hex(l.prv_key[0u64..64u64])
+    let expected: str = "pub_key: $pub_hex\r\nprv_key: $prv_hex\r\n"
+
+    let m: MockStream = MockStream.new()
+    meshblood.core.LocalIdentity.print_to_stream(l, mut m)
+    assert m.out.len() == expected.len()
+    assert st_out_is(m.out.view_of(), expected)
+}
+
+// ── short reads and short writes ─────────────────────────────────────────────
+
+test "stream: a short read fails read_from and read_from_stream without a second read" {
+    let l: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(st_seed())
+    let w: MockStream = MockStream.new()
+    assert meshblood.core.LocalIdentity.write_to_stream(l, mut w)
+
+    // Identity: only 10 of 32 bytes arrive -> false. The 10 bytes read are in
+    // pub_key (upstream readBytes writes what it read before the length check).
+    let r1: MockStream = st_reader_from(w, 10u64)
+    let got_id: meshblood.core.Identity = meshblood.core.Identity.new()
+    assert !meshblood.core.Identity.read_from(mut got_id, mut r1)
+    assert r1.pos == 10u64
+    let k: u64 = 0u64
+    while k < 10u64 {
+        assert got_id.pub_key[k] == l.pub_key[k]
+        k += 1u64
+    }
+    assert got_id.pub_key[10u64] == 0u8
+    assert got_id.pub_key[31u64] == 0u8
+
+    // LocalIdentity: the public-key read fails, so the 64-byte private-key read
+    // is not attempted (pos stays at 10) and prv_key stays zeroed.
+    let r2: MockStream = st_reader_from(w, 10u64)
+    let got_l: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+    assert !meshblood.core.LocalIdentity.read_from_stream(mut got_l, mut r2)
+    assert r2.pos == 10u64
+    k = 0u64
+    while k < 10u64 {
+        assert got_l.pub_key[k] == l.pub_key[k]
+        k += 1u64
+    }
+    assert got_l.pub_key[10u64] == 0u8
+    k = 0u64
+    while k < 64u64 {
+        assert got_l.prv_key[k] == 0u8
+        k += 1u64
+    }
+}
+
+test "stream: a short write fails write_to and short-circuits write_to_stream" {
+    let l: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(st_seed())
+    let id: meshblood.core.Identity = st_identity(l)
+
+    // Identity: the stream accepts only 16 of 32 bytes -> false.
+    let w1: MockStream = MockStream.new()
+    w1.max_write = 16u64
+    assert !meshblood.core.Identity.write_to(id, mut w1)
+    assert w1.out.len() == 16u64
+
+    // LocalIdentity: pub_key written (32), prv_key write capped at 40 -> false.
+    let w2: MockStream = MockStream.new()
+    w2.max_write = 40u64
+    assert !meshblood.core.LocalIdentity.write_to_stream(l, mut w2)
+    assert w2.out.len() == 72u64
+
+    // LocalIdentity: the pub_key write itself is capped at 16, so the prv_key
+    // write is skipped -> false with only 16 bytes written.
+    let w3: MockStream = MockStream.new()
+    w3.max_write = 16u64
+    assert !meshblood.core.LocalIdentity.write_to_stream(l, mut w3)
+    assert w3.out.len() == 16u64
+}

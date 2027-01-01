@@ -58,7 +58,9 @@ applications, and to alter it and redistribute it freely, subject to the followi
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### AsyncElegantOTA (`arch/esp32/AsyncElegantOTA`) — MIT licence
+### AsyncElegantOTA (`arch/esp32/AsyncElegantOTA`) — MIT licence, with one LGPL file
+
+The directory's `LICENSE` is MIT:
 
 Copyright (c) 2019 Ayush Sharma
 
@@ -76,6 +78,11 @@ NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPO
 NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
 DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+**Exception:** `arch/esp32/AsyncElegantOTA/src/Hash.h` is `Copyright (c) 2015 Markus Sattler`
+(part of the esp8266 Arduino core) and is licensed under the GNU Lesser General Public License,
+version 2.1 or (at your option) any later version (LGPL-2.1-or-later). It is not covered by the
+MIT terms above.
 
 ### littlefs (`arch/stm32/Adafruit_LittleFS_stm32/src/littlefs`) — BSD-3-Clause
 
@@ -215,11 +222,27 @@ code is derived from them yet.
 | `Copyright (c) 2024 by Heltec AutoMation` | 1 | `src/helpers/ui/ST7789Spi.h` |
 | `@copyright Copyright (c) 2021` (author Bernd Giesecke, RAKwireless) | 1 | `src/helpers/sensors/RAK12035_SoilMoisture.h` |
 
-Licence text carried in the files themselves: the ThingPulse/Heltec `OLEDDisplay.*` and
-`ST7789Spi.h` headers and the Adafruit `Adafruit_LittleFS.cpp` / `InternalFileSystem.cpp` headers
-carry the MIT permission notice in full; the Nordic `lib/nrf52` headers carry the Nordic
-Semiconductor ASA 5-clause licence text (see `lib/nrf52/include/ble.h`); the Seeed/Arduino/Adafruit
-`variant.cpp` files carry the Arduino-style notices reproduced above.
+Licence classification of the headers (from the licence text in the files themselves):
+
+- **LGPL-2.1-or-later — 20 files.** `arch/esp32/AsyncElegantOTA/src/Hash.h` (Markus Sattler) and
+  19 variant files — the `variant.cpp` / `variant.h` pairs of `gat562_30s_mesh_kit`,
+  `gat562_mesh_evb_pro`, `gat562_mesh_tracker_pro`, `gat562_mesh_watch13`,
+  `lilygo_t_impulse_plus`, `muziworks_r1_neo`, `nano_g2_ultra`, `rak3401`, `rak4631`, plus
+  `variants/meshtiny/variant.cpp` (no `variant.h`). These carry the GNU Lesser General Public
+  License v2.1-or-later text with the Arduino LLC / Sandeep Mistry / Adafruit copyright notices.
+  They are the LGPL exception to the MIT classification of the AsyncElegantOTA directory.
+- **MIT (stated in the file).** 18 variant files carry `Copyright (C) 2023 Seeed K.K.` with MIT
+  terms; the ThingPulse/Heltec `OLEDDisplay.*` and `ST7789Spi.h` headers and the Adafruit
+  `Adafruit_LittleFS.cpp` / `InternalFileSystem.cpp` headers carry the MIT permission notice in full.
+- **Nordic Semiconductor ASA 5-clause licence.** `lib/nrf52` headers (see `lib/nrf52/include/ble.h`).
+- The remaining variant `variant.cpp` / `variant.h` files (37 of the 97 variant cpp/h files carry a
+  copyright line) match the Arduino-style notices above; only the 19 variant files listed in the
+  LGPL bullet include the LGPL paragraph.
+
+Obligation note for translation: LGPL-2.1-or-later source is not relicensed by MeshBlood's MIT
+licence. If a Blood translation is derived from any of these 20 LGPL files, the derived work must
+keep the LGPL notice and terms and remain distributable under LGPL-2.1-or-later; nothing in this
+repository has been derived from them yet.
 
 ## Blood
 

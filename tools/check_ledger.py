@@ -22,6 +22,7 @@ REQUIRED_FIELDS = {
     "area",
     "upstream_path",
     "upstream_commit",
+    "upstream_blob",
     "kind",
     "lines",
     "status",
@@ -38,6 +39,11 @@ REQUIRED_FIELDS = {
     "last_verified_commit",
     "notes",
 }
+LIST_FIELDS = ("symbols", "roles", "platforms", "build_flags", "tests", "evidence")
+STR_OR_NONE_FIELDS = ("requirement", "behaviour", "destination", "reviewer",
+                      "last_verified_commit", "area", "kind")
+VERIFIED_STATUSES = {"host verified", "hardware verified"}
+JUSTIFIED_STATUSES = {"blocked", "not applicable"}
 
 
 def tree_files(root: str) -> set[str]:
@@ -80,24 +86,51 @@ def main() -> int:
     seen_paths: set[str] = set()
     counts: dict[str, int] = {}
     lines = 0
+    by_subsystem: dict[str, dict] = {}
 
     for i, e in enumerate(entries):
         missing = REQUIRED_FIELDS - set(e)
         if missing:
             errors.append(f"entry {i} missing fields: {sorted(missing)}")
             continue
-        if e["id"] in seen_ids:
-            errors.append(f"duplicate id: {e['id']}")
-        seen_ids.add(e["id"])
+        eid = e["id"]
+        if eid in seen_ids:
+            errors.append(f"duplicate id: {eid}")
+        seen_ids.add(eid)
         if e["upstream_path"] in seen_paths:
             errors.append(f"duplicate upstream_path: {e['upstream_path']}")
         seen_paths.add(e["upstream_path"])
         if e["status"] not in ALLOWED_STATUS:
-            errors.append(f"{e['id']}: unknown status {e['status']!r}")
+            errors.append(f"{eid}: unknown status {e['status']!r}")
         if e["upstream_commit"] != upstream_commit:
-            errors.append(f"{e['id']}: upstream_commit differs from pinned commit")
+            errors.append(f"{eid}: upstream_commit differs from pinned commit")
+        if not isinstance(e["lines"], int) or isinstance(e["lines"], bool):
+            errors.append(f"{eid}: lines must be an integer")
+            e_lines = 0
+        else:
+            e_lines = e["lines"]
+        if not isinstance(e["notes"], str):
+            errors.append(f"{eid}: notes must be a string")
+        for f in LIST_FIELDS:
+            v = e.get(f)
+            if not isinstance(v, list) or any(not isinstance(x, str) for x in v):
+                errors.append(f"{eid}: {f} must be a list of strings")
+        for f in STR_OR_NONE_FIELDS:
+            v = e.get(f)
+            if v is not None and not isinstance(v, str):
+                errors.append(f"{eid}: {f} must be a string or null")
+        if e["status"] in VERIFIED_STATUSES:
+            if not (e.get("evidence") or []):
+                errors.append(f"{eid}: status {e['status']!r} requires evidence")
+            if not e.get("last_verified_commit"):
+                errors.append(f"{eid}: status {e['status']!r} requires last_verified_commit")
+        if e["status"] in JUSTIFIED_STATUSES and not (e.get("notes") or "").strip():
+            errors.append(f"{eid}: status {e['status']!r} requires notes")
         counts[e["status"]] = counts.get(e["status"], 0) + 1
-        lines += int(e.get("lines") or 0)
+        lines += e_lines
+        sub = by_subsystem.setdefault(e["subsystem"], {"entries": 0, "lines": 0})
+        sub["entries"] += 1
+        sub["lines"] += e_lines
 
     totals = m["totals"]
     if totals.get("entries") != len(entries):
@@ -106,6 +139,8 @@ def main() -> int:
         errors.append(f"totals.lines={totals.get('lines')} != {lines}")
     if totals.get("by_status") != counts:
         errors.append(f"totals.by_status={totals.get('by_status')} != {counts}")
+    if totals.get("by_subsystem") != by_subsystem:
+        errors.append("totals.by_subsystem does not match the entries")
 
     if args.tree_root:
         expected = tree_files(args.tree_root)

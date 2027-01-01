@@ -45,8 +45,9 @@ revisions.
 
 ## Related repositories
 
-- [hermes-gadget/Blood-ESP32](https://github.com/hermes-gadget/Blood-ESP32) — the Blood compiler and
-  embedded runtime work that provides the ESP32-S3 target MeshBlood will build on.
+- [hermes-gadget/Blood-ESP32](https://github.com/hermes-gadget/Blood-ESP32) — the project to add
+  the ESP32-S3 target and embedded runtime to the Blood compiler that MeshBlood is intended to
+  build on. No ESP32 target exists yet and no Blood-ESP32 release or pin has been selected.
 
 ## Licence
 

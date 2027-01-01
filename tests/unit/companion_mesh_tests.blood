@@ -1,0 +1,475 @@
+// Source-derived host fixtures. No board, network or real identity material.
+namespace meshblood.tests;
+
+priv struct CompanionTestFile { path: str, data: Vec<u8> }
+priv struct CompanionTestFs { files: Vec<CompanionTestFile> }
+
+impl meshblood.core.FileStore for CompanionTestFs {
+    fn mkdir(mut s: Self, path: str) -> bool { true }
+    fn exists(s: Self, path: str) -> bool {
+        for i in 0u64..s.files.len() { if s.files[i].path == path { return true } }
+        false
+    }
+    fn read_file(mut s: Self, path: str, mut dest: [u8]) -> u64 {
+        for i in 0u64..s.files.len() {
+            if s.files[i].path != path { continue }
+            let n: u64 = std.num.min(dest.len(), s.files[i].data.len())
+            for j in 0u64..n { dest[j] = s.files[i].data[j] }
+            return n
+        }
+        0u64
+    }
+    fn write_file(mut s: Self, path: str, data: [u8]) -> bool {
+        let b: Vec<u8> = []
+        for i in 0u64..data.len() { b.push(data[i]) }
+        let c = CompanionTestFile { path: path.clone(), data: b }
+        for i in 0u64..s.files.len() {
+            if s.files[i].path == path {
+                s.files[i] = c
+                return true
+            }
+        }
+        s.files.push(move c)
+        true
+    }
+}
+impl meshblood.core.CompanionFileOps for CompanionTestFs {
+    fn remove_file(mut s: Self, path: str) -> bool {
+        for i in 0u64..s.files.len() {
+            if s.files[i].path == path {
+                let _ = s.files.try_remove(i)
+                return true
+            }
+        }
+        false
+    }
+    fn format_filesystem(mut s: Self) -> bool { s.files.truncate(0u64)
+        true }
+    fn storage_used_kb(s: Self) -> u32 { 12u32 }
+    fn storage_total_kb(s: Self) -> u32 { 96u32 }
+}
+
+priv struct CompanionTestSerial { online: bool, tx: Vec<Vec<u8>>, rx: Vec<u8> }
+impl meshblood.core.BaseSerialInterface for CompanionTestSerial {
+    fn enable(mut s: Self) { s.online = true }
+    fn disable(mut s: Self) { s.online = false }
+    fn is_enabled(s: Self) -> bool { s.online }
+    fn is_connected(s: Self) -> bool { s.online }
+    fn r#loop(mut s: Self) {}
+    fn is_write_busy(s: Self) -> bool { false }
+    fn write_frame(mut s: Self, src: [u8], len: u64) -> u64 {
+        if !s.online { return 0u64 }
+        let b: Vec<u8> = []
+        for i in 0u64..len { b.push(src[i]) }
+        s.tx.push(move b)
+        len
+    }
+    fn check_recv_frame(mut s: Self, mut dest: [u8]) -> u64 {
+        let n: u64 = std.num.min(dest.len(), s.rx.len())
+        for i in 0u64..n { dest[i] = s.rx[i] }
+        s.rx.truncate(0u64)
+        n
+    }
+}
+
+@derive(Copy)
+priv struct CompanionTestListener { messages: u64, queue_size: i64, controls: u64, confirms: u64 }
+impl meshblood.core.MeshEventListener for CompanionTestListener {
+    fn on_message_recv(mut l: Self, mut pkt: meshblood.core.Packet, from: meshblood.core.ContactInfo, txt_type: u8, sender_timestamp: u32, text: [u8]) { l.messages += 1u64 }
+    fn on_channel_message_recv(mut l: Self, mut pkt: meshblood.core.Packet, mut channel_details: meshblood.core.ChannelDetails, text: [u8]) {}
+    fn on_queue_size_changed(mut l: Self, msgcount: i64) { l.queue_size = msgcount }
+    fn on_discovered_contact(mut l: Self, mut contact: meshblood.core.ContactInfo, is_new: bool, path_len: u8, path: [u8]) { contact.flags = contact.flags | 1u8 }
+    fn on_control_data_recv(mut l: Self, pkt: meshblood.core.Packet) { l.controls += 1u64 }
+    fn on_channel_data_recv(mut l: Self, mut pkt: meshblood.core.Packet, channel: meshblood.core.GroupChannel, data_type: u16, data: [u8]) {}
+    fn on_ack_recv(mut l: Self, ack_crc: u32) { l.confirms += 1u64 }
+    fn on_unhandled_request(mut l: Self, contact: meshblood.core.ContactInfo, sender_timestamp: u32, data: [u8], mut reply: [u8]) -> u8 { 0u8 }
+    fn on_unhandled_response(mut l: Self, from: meshblood.core.ContactInfo, tag: u32, data: [u8]) -> bool { false }
+    fn on_trace_recv(mut l: Self, mut pkt: meshblood.core.Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8) {}
+    fn on_raw_data_recv(mut l: Self, mut pkt: meshblood.core.Packet) {}
+}
+
+@derive(Copy)
+priv struct CompanionTestAir { ms: u32 }
+impl meshblood.core.AirtimeEstimator for CompanionTestAir {
+    fn get_est_airtime_for(s: Self, len: i64) -> u32 { len.to_u32() * s.ms }
+}
+
+@derive(Copy)
+priv struct CompanionTestPlatform { now: u32, lat: f64, lon: f64, tx: i8, permissions: u8 }
+impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
+    fn manufacturer(p: Self) -> str { "Synthetic" }
+    fn max_tx_power(p: Self) -> i8 { 20i8 }
+    fn get_epoch(mut p: Self) -> u32 { p.now }
+    fn set_epoch(mut p: Self, epoch: u32) { p.now = epoch }
+    fn set_location(mut p: Self, lat: f64, lon: f64) { p.lat = lat
+        p.lon = lon }
+    fn radio_params_changed(mut p: Self, prefs: meshblood.core.RadioPrefs) { p.tx = prefs.tx_power_dbm }
+    fn battery_mv(mut p: Self) -> u16 { 4000u16 }
+    fn mcu_temp(p: Self) -> Option<f32> { Option.None }
+    fn sensor_lpp(mut p: Self, permissions: u8, mut out: [u8]) -> u64 { p.permissions = permissions
+        0u64 }
+    fn adc_multiplier(mut p: Self, multiplier: f32) -> bool { true }
+    fn cli_variant(mut p: Self, command: str, sender_timestamp: u32, mut prefs: meshblood.core.NodePrefs) -> Option<str> { Option.None }
+    fn reboot_device(mut p: Self) {}
+    fn power_off_device(mut p: Self) {}
+    fn radio_packet_totals(p: Self) -> [u32; 3] { [0u32; 3] }
+    fn rescue_write(mut p: Self, text: str) {}
+}
+
+impl meshblood.core.CliSensors for CompanionTestPlatform {
+    fn location(s: Self) -> meshblood.core.GuardReference { meshblood.core.GuardReference.new(s.lat, s.lon) }
+    fn get_num_settings(s: Self) -> i32 { 0i32 }
+    fn get_setting_name(s: Self, idx: i32) -> Option<str> { Option.None }
+    fn get_setting_value(s: Self, idx: i32) -> Option<str> { Option.None }
+    fn set_setting_value(mut s: Self, key: str, value: str) -> bool { false }
+    fn has_gps(s: Self) -> bool { false }
+    fn gps_status(mut s: Self) -> meshblood.core.CliGpsStatus { meshblood.core.CliGpsStatus { on: false, active: false, hardware_enabled: Option.None, period: 0u32, has_valid_fix: false, current_fix_valid: false, lat_e6: 0i32, lon_e6: 0i32, satellites: 0i32, last_fix_age: 0u32, acquisition_age: 0u32 } }
+    fn gps_set_on(mut s: Self, enabled: bool) {  }
+    fn gps_set_period(mut s: Self, seconds: u32) {  }
+    fn gps_get_first_fix_timeout(s: Self) -> u32 { 0u32 }
+    fn gps_set_first_fix_timeout(mut s: Self, seconds: u32) {  }
+    fn gps_sync_time(mut s: Self) {  }
+    fn gps_start_once(mut s: Self) -> bool { false }
+    fn gps_fix_stats(s: Self) -> meshblood.core.CliGpsFixStats { meshblood.core.CliGpsFixStats { last_ttff_ms: 0u32, max_ttff_ms: 0u32, consecutive_fixes: 0u32, consecutive_misses: 0u32 } }
+    fn gps_diagnostics(mut s: Self) -> str { "" }
+    fn has_guard(s: Self) -> bool { false }
+    fn gps_guard_set_reference(mut s: Self, reference: meshblood.core.GuardReference) {  }
+    fn gps_guard_set_fence(mut s: Self, metres: u32) {  }
+    fn gps_guard_set_enabled(mut s: Self, enabled: bool) {  }
+    fn gps_guard_clock_set_manually(mut s: Self) {  }
+    fn gps_guard_status(mut s: Self) -> str { "" }
+    fn gps_guard_has_time_alert(s: Self) -> bool { false }
+    fn gps_clock_offset(mut s: Self) -> Option<i32> { Option.None }
+    fn gps_timestamp(mut s: Self) -> u32 { 0u32 }
+    fn gps_guard_accept_alerted_time(mut s: Self, offset: i32, timestamp: u32) -> bool { false }
+    fn gps_apply_time_now(mut s: Self) -> bool { false }
+    fn gps_guard_fence(s: Self) -> u32 { 0u32 }
+    fn gps_guard_reference(s: Self) -> meshblood.core.GuardReference { meshblood.core.GuardReference.new(0.0f64, 0.0f64) }
+}
+
+impl meshblood.core.CommonCliCallbacks for CompanionTestPlatform {
+    fn save_prefs(mut c: Self, mut prefs: meshblood.core.CliNodePrefs) {  }
+    fn get_firmware_ver(mut c: Self) -> str { "" }
+    fn get_build_date(mut c: Self) -> str { "" }
+    fn get_role(mut c: Self) -> str { "" }
+    fn format_file_system(mut c: Self) -> bool { false }
+    fn send_self_advertisement(mut c: Self, delay_millis: i32, flood: bool) {  }
+    fn update_advert_timer(mut c: Self, interval: u8) {  }
+    fn update_flood_advert_timer(mut c: Self, interval: u8) {  }
+    fn set_logging_on(mut c: Self, enable: bool) {  }
+    fn erase_log_file(mut c: Self) {  }
+    fn dump_log_file(mut c: Self) {  }
+    fn set_tx_power(mut c: Self, power_dbm: i8) { c.tx = power_dbm }
+    fn format_neighbors_reply(mut c: Self) -> str { "" }
+    fn remove_neighbor(mut c: Self, pubkey: [u8]) {  }
+    fn format_stats_reply(mut c: Self) -> str { "" }
+    fn format_radio_stats_reply(mut c: Self) -> str { "" }
+    fn format_packet_stats_reply(mut c: Self) -> str { "" }
+    fn get_self_id(mut c: Self) -> meshblood.core.LocalIdentity { meshblood.core.LocalIdentity.new() }
+    fn save_identity(mut c: Self, new_id: meshblood.core.LocalIdentity) {  }
+    fn clear_stats(mut c: Self) {  }
+    fn apply_temp_radio_params(mut c: Self, freq: f32, bw: f32, sf: u8, cr: u8, timeout_mins: i32) {  }
+    fn start_regions_load(mut c: Self) {  }
+    fn save_regions(mut c: Self, regions: meshblood.core.RegionMap) -> bool { false }
+    fn on_default_region_changed(mut c: Self, entry: Option<meshblood.core.RegionEntry>) {  }
+    fn set_bridge_state(mut c: Self, enable: bool) {  }
+    fn restart_bridge(mut c: Self, bridge: meshblood.core.CliBridgePrefs) {  }
+    fn set_rx_boosted_gain(mut c: Self, enable: bool) -> bool { false }
+    fn config_side_detectors(mut c: Self, side_det_sfs: [u8], num: u8, bw: f32) -> bool { false }
+}
+
+priv fn comp_fixture() -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, CompanionTestSerial, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
+    let fs = CompanionTestFs { files: [] }
+    let serial = CompanionTestSerial { online: true, tx: [], rx: [] }
+    let listener = CompanionTestListener { messages: 0u64, queue_size: 0i64, controls: 0u64, confirms: 0u64 }
+    let platform = CompanionTestPlatform { now: 100u32, lat: 0.0f64, lon: 0.0f64, tx: 0i8, permissions: 0u8 }
+    let store = meshblood.core.CompanionDataStore.new("/identity", 0u64)
+    let app = meshblood.core.CompanionMesh.new(move store, move fs, move serial, move listener, move platform)
+    let air = CompanionTestAir { ms: 10u32 }
+    let clock = MockClock.new(1000u64)
+    let rng = MockRng.new(7u32)
+    let pool = meshblood.core.StaticPoolPacketManager.new(16u64)
+    let id = meshblood.core.LocalIdentity.new()
+    id.pub_key[0u64] = 66u8
+    let role = meshblood.core.CompanionRole.new(move id, move rng, move clock, move pool, move air, move app, 4u64)
+    let tables = meshblood.routing.SimpleMeshTables.new()
+    let radio = MockRadio.new()
+    meshblood.core.CompanionNode.new(move role, move tables, move radio)
+}
+
+priv fn comp_contact() -> meshblood.core.ContactInfo {
+    let c = meshblood.core.ContactInfo.new()
+    c.id.pub_key[0u64] = 7u8
+    c.id.pub_key[1u64] = 8u8
+    c.typ = meshblood.core.ADV_TYPE_CHAT
+    c.lastmod = 55u32
+    c.sync_since = 44u32
+    c.out_path_len = 0u8
+    c.gps_lat = -1234i32
+    c.gps_lon = 5678i32
+    c.set_name("Synthetic")
+    c
+}
+
+priv fn comp_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+priv fn comp_load_radio(mut radio: MockRadio, pkt: meshblood.core.Packet) {
+    let raw: [u8; 255] = [0u8; 255]
+    let len: u64 = pkt.write_to(mut raw).to_u64()
+    radio.recv_bytes.truncate(0u64)
+    for i in 0u64..len { radio.recv_bytes.push(raw[i]) }
+    radio.deliver = true
+}
+
+test "companion: contacts3 uses exact offsets and skips transient entries" {
+    let n = comp_fixture()
+    let c = comp_contact()
+    assert n.host.role.chat.add_contact(c)
+    assert n.host.role.save_contacts()
+    let raw = meshblood.core.companion_read_image(mut n.host.role.chat.app.fs, "/contacts3", 300u64)
+    assert raw.len() == 152u64
+    assert raw[0u64] == 7u8
+    assert raw[64u64] == meshblood.core.ADV_TYPE_CHAT
+    assert meshblood.core.companion_u32_at(raw.view_of(), 67u64) == 44u32
+    assert meshblood.core.companion_u32_at(raw.view_of(), 148u64) == 5678u32
+    n.host.role.restore_tables()
+    assert n.host.role.chat.get_num_contacts() == 1i64
+    assert n.host.role.chat.contacts[8u64].gps_lat == -1234i32
+    assert n.host.role.chat.app.platform.now == 56u32
+}
+
+test "companion: channels2 restores a 16-byte PSK and recomputes its hash" {
+    let n = comp_fixture()
+    let cmd: [u8; 50] = [0u8; 50]
+    cmd[0u64] = meshblood.core.CMD_SET_CHANNEL
+    cmd[1u64] = 1u8
+    cmd[2u64] = 90u8
+    cmd[34u64] = 17u8
+    n.handle_cmd_frame(cmd)
+    assert n.host.role.chat.app.serial.tx[0u64][0u64] == meshblood.core.RESP_CODE_OK
+    let raw = meshblood.core.companion_read_image(mut n.host.role.chat.app.fs, "/channels2", 300u64)
+    assert raw.len() == 272u64
+    assert raw[72u64] == 90u8
+    assert raw[104u64] == 17u8
+    let hash: u8 = n.host.role.chat.channels[1u64].channel.hash[0u64]
+    n.host.role.restore_tables()
+    assert n.host.role.chat.channels[1u64].channel.hash[0u64] == hash
+    n.handle_cmd_frame([meshblood.core.CMD_GET_CHANNEL, 1u8])
+    assert n.host.role.chat.app.serial.tx[1u64].len() == 50u64
+    assert n.host.role.chat.app.serial.tx[1u64][34u64] == 17u8
+}
+
+test "companion: v14 device query runs through the serial poll" {
+    let n = comp_fixture()
+    n.host.role.chat.app.serial.rx = [meshblood.core.CMD_DEVICE_QUERY, 14u8]
+    n.r#loop()
+    let frame: [u8] = n.host.role.chat.app.serial.tx[0u64].view_of()
+    assert frame.len() == 82u64
+    assert comp_eq(frame[0u64..4u64], [13u8, 14u8, 16u8, 4u8])
+    assert frame[20u64] == 83u8
+    assert frame[60u64] == 118u8
+    assert n.host.role.chat.app.app_target_ver == 14u8
+}
+
+test "companion: binary tuning changes survive a prefs reload" {
+    let n = comp_fixture()
+    n.handle_cmd_frame([meshblood.core.CMD_SET_TUNING_PARAMS, 16u8, 39u8, 0u8, 0u8, 208u8, 7u8, 0u8, 0u8])
+    let restore = meshblood.core.NodePrefs.new()
+    assert meshblood.core.CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut restore)
+    assert restore.get_radio().airtime_factor == 2.0f32
+    n.handle_cmd_frame([meshblood.core.CMD_GET_TUNING_PARAMS])
+    assert comp_eq(n.host.role.chat.app.serial.tx[1u64].view_of(), [23u8, 16u8, 39u8, 0u8, 0u8, 208u8, 7u8, 0u8, 0u8])
+}
+
+test "companion: CLI reflects correlation prefix and persists a new name" {
+    let n = comp_fixture()
+    let b = std.bytes.Bytes.new()
+    b.push_byte(meshblood.core.CMD_RUN_CLI_COMMAND)
+    b.push_str("ab|set name Delta")
+    n.handle_cmd_frame(b.view_of())
+    assert comp_eq(n.host.role.chat.app.serial.tx[0u64].view_of(), [29u8, 97u8, 98u8, 124u8, 79u8, 75u8])
+    assert n.host.role.chat.app.prefs.node_name[0u64] == 68u8
+    let restore = meshblood.core.NodePrefs.new()
+    assert meshblood.core.CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut restore)
+    assert restore.node_name[4u64] == 97u8
+}
+
+test "companion: invalid hash mode preserves stored mode" {
+    let n = comp_fixture()
+    n.handle_cmd_frame([meshblood.core.CMD_SET_PATH_HASH_MODE, 0u8, 2u8])
+    n.handle_cmd_frame([meshblood.core.CMD_SET_PATH_HASH_MODE, 0u8, 3u8])
+    assert n.host.role.chat.app.prefs.get_radio().path_hash_mode == 2u8
+    assert comp_eq(n.host.role.chat.app.serial.tx[1u64].view_of(), [1u8, 6u8])
+}
+
+test "companion: advert includes location only when configured" {
+    let n = comp_fixture()
+    let buf: [u8; 32] = [0u8; 32]
+    let size: u8 = meshblood.core.companion_advert_data(n.host.role.chat.app.prefs, 1.25f64, -2.5f64, mut buf)
+    let parsed = meshblood.core.AdvertDataParser.new(buf, size)
+    assert parsed.get_type() == meshblood.core.ADV_TYPE_CHAT
+    assert !parsed.has_lat_lon()
+    n.host.role.chat.app.prefs.gps.advert_loc_policy = meshblood.core.ADVERT_LOC_SHARE
+    let size2: u8 = meshblood.core.companion_advert_data(n.host.role.chat.app.prefs, 1.25f64, -2.5f64, mut buf)
+    let parsed2 = meshblood.core.AdvertDataParser.new(buf, size2)
+    assert parsed2.get_int_lat() == 1250000i32
+    assert parsed2.get_int_lon() == -2500000i32
+    assert parsed2.name_len() == 6u64
+}
+
+test "companion: direct radio message queues a v3 frame and sends multipart ACK first" {
+    let n = comp_fixture()
+    n.host.role.chat.app.app_target_ver = 3u8
+    n.host.role.chat.app.prefs.custom.fallback.values.multi_acks = 1u8
+    let c = comp_contact()
+    c.shared_secret_valid = true
+    c.shared_secret = [9u8; 32]
+    assert n.host.role.chat.add_contact(c)
+    n.host.role.chat.contacts[8u64].shared_secret_valid = true
+    let recipient = meshblood.core.Identity.from_bytes(n.host.mesh.self_id.pub_key)
+    let payload: [u8; 7] = [42u8, 0u8, 0u8, 0u8, 0u8, 72u8, 105u8]
+    let pkt = meshblood.core.Mesh.create_datagram(n.host.mesh, mut n.host.role, mut n.d, meshblood.core.PAYLOAD_TYPE_TXT_MSG, recipient, [9u8; 32], payload)
+    let .Some(packet) = pkt else { assert false
+        return }
+    packet.header = (meshblood.core.PAYLOAD_TYPE_TXT_MSG << meshblood.core.PH_TYPE_SHIFT) | meshblood.core.ROUTE_TYPE_DIRECT
+    packet.payload[1u64] = 7u8
+    // The sender hash is outside the encrypted body, so a synthetic peer can
+    // reuse a fixture key without creating production identities.
+    comp_load_radio(mut n.radio, packet)
+    n.host.role.pkt_free(move packet)
+    n.r#loop()
+    assert n.host.role.chat.app.offline_queue.len() == 1u64
+    assert n.host.role.chat.app.listener.messages == 1u64
+    assert n.host.role.chat.app.serial.tx[0u64][0u64] == meshblood.core.PUSH_CODE_LOG_RX_DATA
+    assert n.host.role.chat.app.serial.tx[1u64][0u64] == meshblood.core.PUSH_CODE_MSG_WAITING
+    assert n.host.role.pkt_outbound_count(4294967295u64) == 2i64
+    n.handle_cmd_frame([meshblood.core.CMD_SYNC_NEXT_MESSAGE])
+    assert comp_eq(n.host.role.chat.app.serial.tx[2u64].view_of(), [16u8, 0u8, 0u8, 0u8, 7u8, 8u8, 0u8, 0u8, 0u8, 0u8, 255u8, 0u8, 42u8, 0u8, 0u8, 0u8, 72u8, 105u8])
+}
+
+test "companion: MeshNode can use the real role hook for raw control" {
+    let n = comp_fixture()
+    let host = move n.host
+    let h = meshblood.core.MeshNodeHost.new(move host.role, move host.mesh)
+    let node = meshblood.core.MeshNode.new(move h, move n.d, move n.radio)
+    let pkt = meshblood.core.Packet.new()
+    pkt.header = (meshblood.core.PAYLOAD_TYPE_CONTROL << meshblood.core.PH_TYPE_SHIFT) | meshblood.core.ROUTE_TYPE_DIRECT
+    pkt.payload_len = 1u16
+    pkt.payload[0u64] = 128u8
+    comp_load_radio(mut node.radio, pkt)
+    node.r#loop()
+    assert node.host.role.chat.app.listener.controls == 1u64
+    assert comp_eq(node.host.role.chat.app.serial.tx[0u64].view_of(), [142u8, 0u8, 0u8, 0u8, 128u8])
+}
+
+test "companion: offline overflow evicts the oldest channel entry before any direct message" {
+    let n = comp_fixture()
+    n.host.role.chat.app.add_offline([meshblood.core.RESP_CODE_CONTACT_MSG_RECV, 1u8])
+    n.host.role.chat.app.add_offline([meshblood.core.RESP_CODE_CHANNEL_MSG_RECV_V3, 2u8])
+    for i in 0u64..14u64 { n.host.role.chat.app.add_offline([meshblood.core.RESP_CODE_CONTACT_MSG_RECV, 3u8]) }
+    n.host.role.chat.app.add_offline([meshblood.core.RESP_CODE_CONTACT_MSG_RECV, 4u8])
+    n.host.role.chat.app.add_offline([meshblood.core.RESP_CODE_CONTACT_MSG_RECV, 5u8])
+    assert n.host.role.chat.app.offline_queue.len() == 16u64
+    assert n.host.role.chat.app.offline_queue[0u64][1u64] == 1u8
+    assert n.host.role.chat.app.offline_queue[1u64][1u64] == 3u8
+    assert n.host.role.chat.app.offline_queue[15u64][1u64] == 4u8
+}
+
+test "companion: timeout formula uses only the low six path bits" {
+    let n = comp_fixture()
+    assert n.host.role.chat.app.calc_flood_timeout_millis_for(20u32) == 820u32
+    assert n.host.role.chat.app.calc_direct_timeout_millis_for(20u32, 66u8) == 1610u32
+    assert meshblood.core.companion_rx_delay(0.0f32, 0.5f32, 100u32) == 0i64
+    assert meshblood.core.companion_rx_delay(10.0f32, 0.85f32, 100u32) == 0i64
+}
+
+test "companion: default scope and forced unscoped retain selected hash width" {
+    let n = comp_fixture()
+    n.host.role.chat.app.prefs.companion.default_scope_key[0u64] = 7u8
+    n.host.role.chat.app.prefs.custom.fallback.values.path_hash_mode = 1u8
+    let pkt = meshblood.core.Packet.new()
+    let scoped = n.host.role.chat.app.send_flood_scoped(8i64, mut pkt, 0u32)
+    assert scoped.hash_size == 2u8
+    let .Some(codes) = scoped.codes else { assert false
+        return }
+    assert codes[0u64] != 0u16 && codes[1u64] == 0u16
+    n.handle_cmd_frame([meshblood.core.CMD_SET_FLOOD_SCOPE_KEY, 1u8])
+    let plain = n.host.role.chat.app.send_flood_scoped(8i64, mut pkt, 0u32)
+    assert plain.hash_size == 2u8 && plain.codes.is_none()
+}
+
+test "companion: telemetry contact permissions respect the inverse request mask" {
+    let n = comp_fixture()
+    n.host.role.chat.app.prefs.companion.telemetry_mode_base = meshblood.core.TELEM_MODE_ALLOW_FLAGS
+    n.host.role.chat.app.prefs.companion.telemetry_mode_loc = meshblood.core.TELEM_MODE_ALLOW_ALL
+    n.host.role.chat.app.callback_contact.flags = 2u8
+    let reply: [u8; 16] = [0u8; 16]
+    assert n.host.role.chat.app.on_contact_request(8i64, 42u32, [3u8, 1u8], mut reply) == 0u8
+    assert n.host.role.chat.app.on_contact_request(8i64, 42u32, [3u8, 0u8], mut reply) == 8u8
+    assert n.host.role.chat.app.platform.permissions == 3u8
+    assert comp_eq(reply[0u64..8u64], [42u8, 0u8, 0u8, 0u8, 1u8, 116u8, 1u8, 144u8])
+}
+
+test "companion: legacy prefs migration reads the full GPS interval" {
+    let n = comp_fixture()
+    let raw: [u8; 140] = [0u8; 140]
+    raw[62u64] = 1u8
+    raw[86u64] = 44u8
+    raw[87u64] = 1u8
+    raw[90u64] = 2u8
+    raw[93u64] = 88u8
+    raw[124u64] = 4u8
+    assert n.host.role.chat.app.fs.write_file("/new_prefs", raw)
+    let prefs = meshblood.core.NodePrefs.new()
+    assert meshblood.core.CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut prefs)
+    assert prefs.gps.gps_interval == 300u32
+    assert prefs.companion.autoadd_config == 2u8
+    assert prefs.companion.default_scope_name[0u64] == 88u8
+    assert prefs.companion.default_scope_key[0u64] == 4u8
+    assert prefs.is_repeat_en()
+    assert n.host.role.chat.app.fs.exists("/prefs.json")
+    assert n.host.role.chat.app.fs.exists("/new_prefs")
+}
+
+test "companion: flood and direct retransmit use different inclusive bounds" {
+    let n = comp_fixture()
+    let pkt = meshblood.core.Packet.new()
+    pkt.header = meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD
+    pkt.payload_len = 8u16
+    assert n.host.role.get_retransmit_delay(pkt) == 16u32
+    n.host.role.chat.rng.next = 7u32
+    assert n.host.role.get_direct_retransmit_delay(pkt) == 69u32
+}
+
+test "companion: remote CLI uses the contact permission bit and queues denied requests" {
+    let n = comp_fixture()
+    let pkt = meshblood.core.Packet.new()
+    let reply: [u8; 40] = [0u8; 40]
+    let c = comp_contact()
+    n.host.role.chat.app.callback_contact = c
+    let cmd = std.bytes.of_str("get name")
+    assert n.host.role.chat.app.on_cli_command_recv(8i64, mut pkt, 33u32, cmd.view_of(), mut reply) == 0u64
+    assert n.host.role.chat.app.offline_queue[0u64][8u64] == meshblood.core.TXT_TYPE_CLI_COMMAND
+    n.host.role.chat.app.callback_contact.flags = 16u8
+    assert n.host.role.chat.app.on_cli_command_recv(8i64, mut pkt, 33u32, cmd.view_of(), mut reply) == 8u64
+    assert comp_eq(reply[0u64..8u64], std.bytes.of_str("> NONAME"))
+    assert n.host.role.chat.app.offline_queue.len() == 1u64
+}
+
+test "companion: region wire name and scope key are retained independently" {
+    let n = comp_fixture()
+    let cmd: [u8; 48] = [0u8; 48]
+    cmd[0u64] = meshblood.core.CMD_SET_DEFAULT_FLOOD_SCOPE
+    cmd[1u64] = 88u8
+    cmd[32u64] = 5u8
+    n.handle_cmd_frame(cmd)
+    n.handle_cmd_frame([meshblood.core.CMD_GET_DEFAULT_FLOOD_SCOPE])
+    assert n.host.role.chat.app.serial.tx[1u64].len() == 48u64
+    assert n.host.role.chat.app.serial.tx[1u64][0u64] == meshblood.core.RESP_CODE_DEFAULT_FLOOD_SCOPE
+    assert n.host.role.chat.app.serial.tx[1u64][1u64] == 88u8
+    assert n.host.role.chat.app.serial.tx[1u64][32u64] == 5u8
+}

@@ -1,0 +1,1166 @@
+// Unit tests for meshblood.core.RepeaterMesh (src/roles/repeater_mesh.blood), the simple
+// repeater application role translated from examples/simple_repeater/MyMesh.{h,cpp} and
+// RateLimiter.h.
+//
+// Mocks: reuses the shared pub mocks from dispatcher_tests.blood / mesh_tests.blood
+// (MockClock, MockRadio, MockManager, MockRng, MockRtc, MeshTestHost) and the shared
+// SimpleMeshTables; the board / sensors / radio driver / filesystem doubles are local to
+// this file. Role and Mesh/Dispatcher are held as sibling fields of RpRig, exactly the
+// shape a MeshNode driver uses.
+//
+// Authored against the contract and upstream; NOT compiled or run by the author.
+namespace meshblood.tests;
+
+// ── test doubles ─────────────────────────────────────────────────────────────
+
+@derive(Copy)
+priv struct RpTestBoard {
+    pub adc: f32,
+    pub batt_mv: u16,
+    pub temp: f32,
+}
+
+pub fn RpTestBoard.new() -> RpTestBoard {
+    RpTestBoard { adc: 0.0f32, batt_mv: 4200u16, temp: 25.0f32 }
+}
+
+impl meshblood.core.StatsBoard for RpTestBoard {
+    fn get_batt_milli_volts(b: Self) -> u16 { b.batt_mv }
+}
+
+impl meshblood.core.RepeaterBoard for RpTestBoard {
+    fn get_mcu_temperature(b: Self) -> f32 { b.temp }
+}
+
+impl meshblood.core.CliBoard for RpTestBoard {
+    fn handle_command(mut b: Self, command: str, sender_timestamp: u32, mut prefs: meshblood.core.CliNodePrefs) -> Option<str> {
+        let _ = b
+        let _ = command
+        let _ = sender_timestamp
+        let _ = prefs
+        Option.None
+    }
+    fn power_off(mut b: Self) { let _ = b }
+    fn reboot(mut b: Self) { let _ = b }
+    fn start_ota_update(mut b: Self, name: str) -> Option<str> {
+        let _ = b
+        let _ = name
+        Option.None
+    }
+    fn get_manufacturer_name(b: Self) -> str {
+        let _ = b
+        "Test repeater board"
+    }
+    fn get_batt_millivolts(mut b: Self) -> u16 { b.batt_mv }
+    fn usb_power(b: Self) -> Option<bool> {
+        let _ = b
+        Option.Some(true)
+    }
+    fn solar_charger(b: Self) -> Option<bool> {
+        let _ = b
+        Option.None
+    }
+    fn is_external_powered(mut b: Self) -> bool {
+        let _ = b
+        true
+    }
+    fn is_charger_active(mut b: Self) -> bool {
+        let _ = b
+        false
+    }
+    fn get_bootloader_version(mut b: Self) -> Option<str> {
+        let _ = b
+        Option.None
+    }
+    fn set_adc_multiplier(mut b: Self, multiplier: f32) -> bool {
+        b.adc = multiplier
+        true
+    }
+    fn get_adc_multiplier(b: Self) -> f32 { b.adc }
+    fn get_reset_reason_string(mut b: Self) -> str {
+        let _ = b
+        "reset"
+    }
+    fn get_shutdown_reason_string(mut b: Self) -> str {
+        let _ = b
+        "off"
+    }
+    fn get_boot_voltage(mut b: Self) -> u16 {
+        let _ = b
+        0u16
+    }
+}
+
+// Sensor manager double: optional one LPP temperature entry (channel 2, 25.0 C).
+priv struct RpTestSensors {
+    pub has_gps: bool,
+    pub value: str,
+    pub emit_sensor: bool,
+}
+
+pub fn RpTestSensors.new() -> RpTestSensors {
+    RpTestSensors { has_gps: false, value: "old", emit_sensor: false }
+}
+
+impl meshblood.core.RepeaterSensors for RpTestSensors {
+    fn query_sensors(mut s: Self, perm_mask: u8, mut dest: [u8]) -> u64 {
+        if perm_mask == 0u8 {
+            return 0u64      // no sensor permission bits: base telemetry only
+        }
+        if !s.emit_sensor || dest.len() < 4u64 {
+            return 0u64
+        }
+        s.emit_sensor = false   // append once per query, like a sensor manager snapshot
+        dest[0u64] = 2u8
+        dest[1u64] = 103u8
+        dest[2u64] = 0u8
+        dest[3u64] = 250u8      // 25.0 C
+        4u64
+    }
+}
+
+impl meshblood.core.CliSensors for RpTestSensors {
+    fn location(s: Self) -> meshblood.core.GuardReference {
+        let _ = s
+        meshblood.core.GuardReference.new(0.0f64, 0.0f64)
+    }
+    fn get_num_settings(s: Self) -> i32 {
+        let _ = s
+        1i32
+    }
+    fn get_setting_name(s: Self, idx: i32) -> Option<str> {
+        let _ = s
+        if idx == 0i32 { Option.Some("test") } else { Option.None }
+    }
+    fn get_setting_value(s: Self, idx: i32) -> Option<str> {
+        if idx == 0i32 { Option.Some(s.value.clone()) } else { Option.None }
+    }
+    fn set_setting_value(mut s: Self, key: str, value: str) -> bool {
+        if key != "test" {
+            return false
+        }
+        s.value = value.clone()
+        true
+    }
+    fn has_gps(s: Self) -> bool { s.has_gps }
+    fn gps_status(mut s: Self) -> meshblood.core.CliGpsStatus {
+        meshblood.core.CliGpsStatus {
+            on: false, active: false, hardware_enabled: Option.None, period: 0u32,
+            has_valid_fix: false, current_fix_valid: false, lat_e6: 0i32, lon_e6: 0i32,
+            satellites: 0i32, last_fix_age: 0u32, acquisition_age: 0u32,
+        }
+    }
+    fn gps_set_on(mut s: Self, enabled: bool) { let _ = s; let _ = enabled }
+    fn gps_set_period(mut s: Self, seconds: u32) { let _ = s; let _ = seconds }
+    fn gps_get_first_fix_timeout(s: Self) -> u32 {
+        let _ = s
+        0u32
+    }
+    fn gps_set_first_fix_timeout(mut s: Self, seconds: u32) { let _ = s; let _ = seconds }
+    fn gps_sync_time(mut s: Self) { let _ = s }
+    fn gps_start_once(mut s: Self) -> bool {
+        let _ = s
+        false
+    }
+    fn gps_fix_stats(s: Self) -> meshblood.core.CliGpsFixStats {
+        let _ = s
+        meshblood.core.CliGpsFixStats { last_ttff_ms: 0u32, max_ttff_ms: 0u32, consecutive_fixes: 0u32, consecutive_misses: 0u32 }
+    }
+    fn gps_diagnostics(mut s: Self) -> str {
+        let _ = s
+        ""
+    }
+    fn has_guard(s: Self) -> bool {
+        let _ = s
+        false
+    }
+    fn gps_guard_set_reference(mut s: Self, reference: meshblood.core.GuardReference) { let _ = s; let _ = reference }
+    fn gps_guard_set_fence(mut s: Self, metres: u32) { let _ = s; let _ = metres }
+    fn gps_guard_set_enabled(mut s: Self, enabled: bool) { let _ = s; let _ = enabled }
+    fn gps_guard_clock_set_manually(mut s: Self) { let _ = s }
+    fn gps_guard_status(mut s: Self) -> str {
+        let _ = s
+        ""
+    }
+    fn gps_guard_has_time_alert(s: Self) -> bool {
+        let _ = s
+        false
+    }
+    fn gps_clock_offset(mut s: Self) -> Option<i32> {
+        let _ = s
+        Option.None
+    }
+    fn gps_timestamp(mut s: Self) -> u32 {
+        let _ = s
+        0u32
+    }
+    fn gps_guard_accept_alerted_time(mut s: Self, offset: i32, timestamp: u32) -> bool {
+        let _ = s
+        let _ = offset
+        let _ = timestamp
+        false
+    }
+    fn gps_apply_time_now(mut s: Self) -> bool {
+        let _ = s
+        false
+    }
+    fn gps_guard_fence(s: Self) -> u32 {
+        let _ = s
+        0u32
+    }
+    fn gps_guard_reference(s: Self) -> meshblood.core.GuardReference {
+        let _ = s
+        meshblood.core.GuardReference.new(0.0f64, 0.0f64)
+    }
+}
+
+@derive(Copy)
+priv struct RpTestRadio {
+    pub rssi: f32,
+    pub snr: f32,
+    pub recv: u32,
+    pub sent: u32,
+    pub errors: u32,
+    pub rx_gain: bool,
+    pub resets: u32,
+    pub params_calls: u32,
+    pub tx_power: i8,
+    pub last_freq: f32,
+}
+
+pub fn RpTestRadio.new() -> RpTestRadio {
+    RpTestRadio {
+        rssi: -80.0f32, snr: 6.0f32, recv: 0u32, sent: 0u32, errors: 0u32, rx_gain: false,
+        resets: 0u32, params_calls: 0u32, tx_power: 20i8, last_freq: 0.0f32,
+    }
+}
+
+impl meshblood.core.RepeaterRadioDriver for RpTestRadio {
+    fn set_params(mut d: Self, freq: f32, bw: f32, sf: u8, cr: u8) {
+        let _ = bw
+        let _ = sf
+        let _ = cr
+        d.params_calls += 1u32
+        d.last_freq = freq
+    }
+    fn set_tx_power(mut d: Self, dbm: i8) { d.tx_power = dbm }
+    fn set_rx_boosted_gain_mode(mut d: Self, enable: bool) -> bool {
+        d.rx_gain = enable
+        true
+    }
+    fn get_rx_boosted_gain_mode(d: Self) -> bool { d.rx_gain }
+    fn reset_stats(mut d: Self) { d.resets += 1u32 }
+}
+
+impl meshblood.core.RadioDriverStats for RpTestRadio {
+    fn get_last_rssi(d: Self) -> f32 { d.rssi }
+    fn get_last_snr(d: Self) -> f32 { d.snr }
+    fn get_packets_recv(d: Self) -> u32 { d.recv }
+    fn get_packets_sent(d: Self) -> u32 { d.sent }
+    fn get_packets_recv_errors(d: Self) -> u32 { d.errors }
+}
+
+@derive(Copy)
+priv struct RpTestAirtime {
+    pub per_byte: u32,
+}
+
+pub fn RpTestAirtime.new() -> RpTestAirtime {
+    RpTestAirtime { per_byte: 100u32 }
+}
+
+impl meshblood.core.AirtimeEstimator for RpTestAirtime {
+    fn get_est_airtime_for(s: Self, len: i64) -> u32 {
+        len.to_u32() * s.per_byte
+    }
+}
+
+@derive(Copy)
+priv struct RpTestRtc {
+    pub now: u32,
+}
+
+pub fn RpTestRtc.new(now: u32) -> RpTestRtc {
+    RpTestRtc { now: now }
+}
+
+impl meshblood.core.RtcClock for RpTestRtc {
+    fn get_current_time(mut c: Self) -> u32 { c.now }
+}
+
+impl meshblood.core.CliClock for RpTestRtc {
+    fn set_current_time(mut c: Self, epoch: u32) { c.now = epoch }
+}
+
+// Memory filesystem modelling the files the repeater touches.
+priv struct RpTestFs {
+    pub json: Vec<u8>,
+    pub has_json: bool,
+    pub com_prefs: Vec<u8>,
+    pub has_com: bool,
+    pub regions: Vec<u8>,
+    pub has_regions: bool,
+    pub acl: Vec<u8>,
+    pub has_acl: bool,
+    pub identity: Vec<u8>,
+    pub has_identity: bool,
+    pub log: Vec<u8>,
+    pub has_log: bool,
+    pub formatted: u32,
+    pub removes: u32,
+}
+
+pub fn RpTestFs.new() -> RpTestFs {
+    RpTestFs {
+        json: [], has_json: false, com_prefs: [], has_com: false, regions: [], has_regions: false,
+        acl: [], has_acl: false, identity: [], has_identity: false, log: [], has_log: false,
+        formatted: 0u32, removes: 0u32,
+    }
+}
+
+priv fn rp_fs_copy(mut dest: [u8], src: [u8]) -> u64 {
+    let n: u64 = std.num.min(dest.len(), src.len())
+    let i: u64 = 0u64
+    while i < n {
+        dest[i] = src[i]
+        i += 1u64
+    }
+    n
+}
+
+priv fn rp_fs_set(mut dest: Vec<u8>, src: [u8]) {
+    dest.truncate(0u64)
+    let i: u64 = 0u64
+    while i < src.len() {
+        dest.push(src[i])
+        i += 1u64
+    }
+}
+
+impl meshblood.core.FileStore for RpTestFs {
+    fn mkdir(mut s: Self, path: str) -> bool {
+        let _ = s
+        let _ = path
+        true
+    }
+    fn exists(s: Self, path: str) -> bool {
+        if path == "/prefs.json" { return s.has_json }
+        if path == "/com_prefs" { return s.has_com }
+        if path == "/regions2" { return s.has_regions }
+        if path == "/s_contacts" { return s.has_acl }
+        if path == "/identity/_main.id" { return s.has_identity }
+        if path == "/packet_log" { return s.has_log }
+        false
+    }
+    fn read_file(mut s: Self, path: str, mut dest: [u8]) -> u64 {
+        if path == "/prefs.json" && s.has_json { return rp_fs_copy(mut dest, s.json.view_of()) }
+        if path == "/com_prefs" && s.has_com { return rp_fs_copy(mut dest, s.com_prefs.view_of()) }
+        if path == "/regions2" && s.has_regions { return rp_fs_copy(mut dest, s.regions.view_of()) }
+        if path == "/s_contacts" && s.has_acl { return rp_fs_copy(mut dest, s.acl.view_of()) }
+        if path == "/identity/_main.id" && s.has_identity { return rp_fs_copy(mut dest, s.identity.view_of()) }
+        if path == "/packet_log" && s.has_log { return rp_fs_copy(mut dest, s.log.view_of()) }
+        0u64
+    }
+    fn write_file(mut s: Self, path: str, data: [u8]) -> bool {
+        if path == "/prefs.json" {
+            rp_fs_set(mut s.json, data)
+            s.has_json = true
+            return true
+        }
+        if path == "/com_prefs" {
+            rp_fs_set(mut s.com_prefs, data)
+            s.has_com = true
+            return true
+        }
+        if path == "/regions2" {
+            rp_fs_set(mut s.regions, data)
+            s.has_regions = true
+            return true
+        }
+        if path == "/s_contacts" {
+            rp_fs_set(mut s.acl, data)
+            s.has_acl = s.acl.len() > 0u64
+            return true
+        }
+        if path == "/identity/_main.id" {
+            rp_fs_set(mut s.identity, data)
+            s.has_identity = true
+            return true
+        }
+        if path == "/packet_log" {
+            rp_fs_set(mut s.log, data)
+            s.has_log = true
+            return true
+        }
+        false
+    }
+}
+
+impl meshblood.core.RepeaterFileOps for RpTestFs {
+    fn remove_file(mut fs: Self, path: str) -> bool {
+        fs.removes += 1u32
+        if path == "/packet_log" { fs.has_log = false; fs.log.truncate(0u64) }
+        true
+    }
+    fn format_filesystem(mut fs: Self) -> bool {
+        fs.formatted += 1u32
+        fs.has_json = false
+        fs.has_com = false
+        fs.has_regions = false
+        fs.has_acl = false
+        fs.has_log = false
+        true
+    }
+}
+
+// OutboundTotal is not part of the dispatcher's PacketManager trait; the role's statistics
+// need it (StatsFormatHelper.format_core_stats), so the shared MockManager is tied to it.
+impl meshblood.core.OutboundTotal for MockManager {
+    fn get_outbound_total(m: Self) -> i64 {
+        let n: i64 = m.out_packets.len().to_i64() - m.out_next.to_i64()
+        n
+    }
+}
+
+// ── rig (role + mesh + dispatcher as siblings) ───────────────────────────────
+
+priv fn rp_seed_of(b: u8) -> [u8; 32] {
+    let s: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        s[i] = b.wrapping_add(i.to_u8())
+        i += 1u64
+    }
+    s
+}
+
+priv fn rp_self_id() -> meshblood.core.LocalIdentity {
+    let id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(rp_seed_of(7u8))
+    id.pub_key[0u64] = 0x42u8
+    id
+}
+
+priv struct RpRig {
+    pub role: meshblood.core.RepeaterMesh<RpTestFs, RpTestBoard, RpTestSensors, RpTestRtc, MockRng, MockClock, MockManager, RpTestAirtime, RpTestRadio>,
+    pub mesh: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables>,
+    pub d: meshblood.core.Dispatcher,
+}
+
+priv fn rp_rig_with_fs(move fs: RpTestFs) -> RpRig {
+    let role = meshblood.core.RepeaterMesh.new(move rp_self_id(), move MockRng.new(1u32), move MockClock.new(1000u64),
+        move MockManager.new(), move RpTestAirtime.new(), move RpTestRtc.new(1700000000u32), move RpTestBoard.new(),
+        move RpTestSensors.new(), move RpTestRadio.new(), move fs)
+    let mesh: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(meshblood.routing.SimpleMeshTables.new())
+    mesh.self_id = rp_self_id()
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    RpRig { role: role, mesh: mesh, d: d }
+}
+
+priv fn rp_rig() -> RpRig {
+    rp_rig_with_fs(move RpTestFs.new())
+}
+
+// Add one ACL entry and return its index.
+priv fn rp_add_client(mut rig: RpRig, pub_first: u8, perms: u8) -> i64 {
+    let pk: [u8; 32] = [0u8; 32]
+    pk[0u64] = pub_first
+    let i: u64 = 1u64
+    while i < 32u64 {
+        pk[i] = i.to_u8()
+        i += 1u64
+    }
+    let c: meshblood.core.ClientInfo = meshblood.core.ClientInfo.new()
+    c.id = meshblood.core.Identity.from_bytes(pk)
+    c.permissions = perms
+    c.out_path_len = meshblood.core.OUT_PATH_UNKNOWN
+    rig.role.acl.clients.push(c)
+    (rig.role.acl.clients.len() - 1u64).to_i64()
+}
+
+// A flood packet of payload type `typ` with `path_len` as the encoded path byte.
+priv fn rp_flood_packet(typ: u8, path_len: u16) -> meshblood.core.Packet {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.header = meshblood.core.ROUTE_TYPE_FLOOD | (typ << meshblood.core.PH_TYPE_SHIFT)
+    p.path_len = path_len
+    p
+}
+
+// ── RateLimiter ──────────────────────────────────────────────────────────────
+
+test "repeater: rate limiter window allows maximum then denies until expiry" {
+    // Upstream starts with _start_timestamp = 0, so the first window is [0, secs):
+    // now=100 is inside it, and the window expires at 120, not at 100+120.
+    let l: meshblood.core.RateLimiter = meshblood.core.RateLimiter.new(4u16, 120u32)
+    assert(meshblood.core.RateLimiter.allow(mut l, 100u32))
+    assert(meshblood.core.RateLimiter.allow(mut l, 100u32))
+    assert(meshblood.core.RateLimiter.allow(mut l, 100u32))
+    assert(meshblood.core.RateLimiter.allow(mut l, 100u32))
+    // 5th in the same window is denied
+    assert(!meshblood.core.RateLimiter.allow(mut l, 100u32))
+    // still inside the first window [0, 120)
+    assert(!meshblood.core.RateLimiter.allow(mut l, 119u32))
+    // window expired -> restarts at now with count 1
+    assert(meshblood.core.RateLimiter.allow(mut l, 120u32))
+    assert(meshblood.core.RateLimiter.allow(mut l, 121u32))
+    assert(meshblood.core.RateLimiter.allow(mut l, 122u32))
+    assert(meshblood.core.RateLimiter.allow(mut l, 123u32))
+    assert(!meshblood.core.RateLimiter.allow(mut l, 124u32))
+    assert(l.count == 5u16 && l.start_timestamp == 120u32)
+}
+
+// ── advert data ──────────────────────────────────────────────────────────────
+
+test "repeater: self advert carries the repeater type, name and prefs coordinates" {
+    let rig: RpRig = rp_rig()
+    let pkt: Option<meshblood.core.Packet> = meshblood.core.RepeaterMesh.create_self_advert(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.mgr.alloc_count == 1u64)
+    match pkt {
+        .Some(p) => {
+            // pub_key(32) emitted_timestamp(4) signature(64) app_data
+            assert(p.payload_len.to_u64() > 100u64)
+            let k: u64 = 0u64
+            while k < 32u64 {
+                assert(p.payload[k] == rig.role.self_id.pub_key[k])
+                k += 1u64
+            }
+            let app_len: u64 = p.payload_len.to_u64() - 100u64
+            let parser = meshblood.core.AdvertDataParser.new(p.payload[100u64..100u64 + app_len], app_len.to_u8())
+            assert(parser.is_valid())
+            assert(parser.get_type() == meshblood.core.ADV_TYPE_REPEATER)
+            assert(parser.has_name())
+            assert(parser.get_lat() == 0.0f64)
+            let expected: [u8; 8] = [114u8, 101u8, 112u8, 101u8, 97u8, 116u8, 101u8, 114u8]   // "repeater"
+            assert(parser.name_len() == 8u64)
+            let i: u64 = 0u64
+            while i < 8u64 {
+                assert(parser.name_byte(i) == expected[i])
+                i += 1u64
+            }
+        },
+        .None => { assert false }
+    }
+}
+
+test "repeater: constructor defaults and ver/role CLI replies" {
+    let rig: RpRig = rp_rig()
+    assert(rig.role.prefs.advert_interval == 1u8 && rig.role.prefs.flood_advert_interval == 47u8)
+    assert(rig.role.prefs.repeat.flood_max == 64u8 && rig.role.prefs.repeat.flood_max_advert == 8u8)
+    assert(rig.role.prefs.repeat.loop_detect == meshblood.core.LOOP_DETECT_MINIMAL)
+    assert(rig.role.prefs.repeat.disable_fwd == 0u8)
+    let r1: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "ver")
+    assert(r1 == "v1.19.0 (Build: 3 Dec 2026)")
+    let r2: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "get role")
+    assert(r2 == "> repeater")
+    let r3: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "board")
+    assert(r3 == "Test repeater board")
+}
+
+// ── forwarding policy ────────────────────────────────────────────────────────
+
+test "repeater: allow_packet_forward honours disable_fwd, scope, hop limit and loop detect" {
+    let rig: RpRig = rp_rig()
+    let p: meshblood.core.Packet = rp_flood_packet(meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0u16)
+    // no resolved scope (NULL) refuses flood forwarding
+    assert(!meshblood.core.RepeaterMesh.allow_packet_forward(rig.role, p))
+    rig.role.recv_pkt_region = meshblood.core.REGION_REF_WILDCARD
+    assert(meshblood.core.RepeaterMesh.allow_packet_forward(rig.role, p))
+    // set repeat off -> disable_fwd
+    let r: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "set repeat off")
+    assert(r == "OK - repeat is now OFF")
+    assert(rig.role.prefs.repeat.disable_fwd == 1u8)
+    assert(!meshblood.core.RepeaterMesh.allow_packet_forward(rig.role, p))
+    let r2: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "set repeat on")
+    assert(r2 == "OK - repeat is now ON")
+    assert(meshblood.core.RepeaterMesh.allow_packet_forward(rig.role, p))
+
+    // hop limit: with flood_max 4, a 4-hop flood packet is refused
+    rig.role.prefs.repeat.flood_max = 4u8
+    let over: meshblood.core.Packet = rp_flood_packet(meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0u16)
+    meshblood.core.Packet.set_path_hash_size_and_count(mut over, 1u8, 4u8)
+    assert(!meshblood.core.RepeaterMesh.allow_packet_forward(rig.role, over))
+    rig.role.prefs.repeat.flood_max = 64u8
+    assert(meshblood.core.RepeaterMesh.allow_packet_forward(rig.role, over))
+
+    // loop detect: this node already once in the path; minimal allows, strict refuses
+    let looped: meshblood.core.Packet = rp_flood_packet(meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0u16)
+    meshblood.core.Packet.set_path_hash_size_and_count(mut looped, 1u8, 1u8)
+    looped.path[0u64] = rig.role.self_id.pub_key[0u64]
+    assert(meshblood.core.RepeaterMesh.allow_packet_forward(rig.role, looped))
+    rig.role.prefs.repeat.loop_detect = meshblood.core.LOOP_DETECT_STRICT
+    assert(!meshblood.core.RepeaterMesh.allow_packet_forward(rig.role, looped))
+    rig.role.prefs.repeat.loop_detect = meshblood.core.LOOP_DETECT_OFF
+    assert(meshblood.core.RepeaterMesh.allow_packet_forward(rig.role, looped))
+}
+
+test "repeater: retransmit delays scale by airtime and the prefs factors" {
+    let rig: RpRig = rp_rig()
+    rig.role.prefs.custom.fallback.values.tx_delay_factor = 0.5f32
+    rig.role.prefs.custom.fallback.values.direct_tx_delay_factor = 0.3f32
+    let p: meshblood.core.Packet = rp_flood_packet(meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0u16)
+    p.payload_len = 10u16
+    // raw length = 2 + 0 + 10 = 12; airtime 12 * 100 = 1200; t = 600 -> delay in [0, 5*600]
+    let dly: u32 = meshblood.core.RepeaterMesh.get_retransmit_delay(mut rig.role, p)
+    assert(dly <= 3000u32)
+    assert(rig.role.rng.next == 5u32)   // one next_int draw (4 bytes)
+    let dd: u32 = meshblood.core.RepeaterMesh.get_direct_retransmit_delay(mut rig.role, p)
+    assert(dd <= 1800u32)
+    assert(rig.role.rng.next == 9u32)
+    // direct delay factor 0 disables the spread
+    rig.role.prefs.custom.fallback.values.direct_tx_delay_factor = 0.0f32
+    assert(meshblood.core.RepeaterMesh.get_direct_retransmit_delay(mut rig.role, p) == 0u32)
+    // extra acks follow multi_acks; calc_rx_delay is 0 when rx_delay_base is 0
+    rig.role.prefs.custom.fallback.values.multi_acks = 2u8
+    assert(meshblood.core.RepeaterMesh.extra_ack_transmit_count(rig.role) == 2u8)
+    assert(meshblood.core.RepeaterMesh.calc_rx_delay(rig.role, 0.5f32, 1000u32) == 0i64)
+}
+
+// ── ACL / regions through the CLI ───────────────────────────────────────────
+
+test "repeater: setperm adds an ACL entry and get acl prints it" {
+    let rig: RpRig = rp_rig()
+    let hex: str = "0102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F20"
+    let r: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "setperm ${hex} 3")
+    assert(r == "OK")
+    assert(meshblood.core.ClientACL.get_num_clients(rig.role.acl) == 1i64)
+    let c: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(rig.role.acl, 0i64)
+    assert(c.permissions == 3u8)
+    assert(c.id.pub_key[0u64] == 1u8 && c.id.pub_key[31u64] == 32u8)
+    assert(rig.role.dirty_contacts_expiry != 0u32)
+    let r2: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "get acl")
+    assert(r2 == "")
+    assert(rig.role.serial_log.len() > 0u64)
+    assert(rig.role.serial_log.starts_with("ACL:\n03 0102030405"))
+    // upstream fromHex("zz") succeeds with zero bytes (hexVal maps non-hex to 0), then
+    // applyPermissions rejects a 1-byte key for a non-guest role -> "Err - invalid params"
+    let bad: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "setperm zz 3")
+    assert(bad == "Err - invalid params")
+    let bad2: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "setperm abc")
+    assert(bad2 == "Err - bad params")
+    // get acl is serial-only (sender_timestamp == 0)
+    // not the ts==0 admin form: falls through to CommonCLI's get handler -> "??: acl" upstream
+    let r3: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 5u32, "get acl")
+    assert(r3 == "??: acl")
+}
+
+test "repeater: lazy ACL save happens when the expiry timer passes" {
+    let rig: RpRig = rp_rig()
+    let hex: str = "0102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F20"
+    let _ = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "setperm ${hex} 3")
+    assert(rig.role.dirty_contacts_expiry == 1000u32 + 5000u32)
+    assert(!rig.role.fs.has_acl)
+    rig.role.clock.now = 6001u64
+    meshblood.core.RepeaterMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.fs.has_acl)
+    assert(rig.role.dirty_contacts_expiry == 0u32)
+    assert(rig.role.fs.acl.len() > 0u64)
+}
+
+test "repeater: region CLI commands, save to disk and default scope" {
+    let rig: RpRig = rp_rig()
+    let r1: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "region put Home")
+    assert(r1 == "OK - (flood allowed)")
+    let r2: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "region put Sub Home")
+    assert(r2 == "OK - (flood allowed)")
+    let r3: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "region save")
+    assert(r3 == "OK")
+    assert(rig.role.fs.has_regions)
+    assert(rig.role.prefs.discovery_mod_timestamp == 1700000000u32)
+    let r4: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "region default Home")
+    assert(r4 == " default scope is now Home")
+    assert(!rig.role.default_scope.is_null())
+    assert(rig.role.region_map.default_id != 0u16)
+    let r5: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "region list allowed")
+    assert(r5 == "*,Home,Sub")
+    let r6: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "region list denied")
+    assert(r6 == "-none-")
+    let r7: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "region remove Home")
+    assert(r7 == "Err - not empty")
+    let r8: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "region def Home|1")
+    assert(r8.len() > 0u64)
+}
+
+test "repeater: region load rebuilds the map from indented lines" {
+    let rig: RpRig = rp_rig()
+    let start: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "region load")
+    assert(start == "" && rig.role.region_load_active)
+    let l1: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, " A")
+    assert(l1 == "")
+    let l2: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, " B F")
+    assert(l2 == "")
+    assert(rig.role.region_map.regions.len() == 0u64)   // still editing temp_map
+    let done: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "")
+    assert(done == "OK - loaded 2 regions")
+    assert(!rig.role.region_load_active)
+    assert(rig.role.region_map.regions.len() == 2u64)
+    assert(rig.role.region_map.regions[0u64].name_is("A"))
+    assert((rig.role.region_map.regions[0u64].flags & meshblood.core.REGION_DENY_FLOOD) != 0u8)
+    assert(rig.role.region_map.regions[1u64].name_is("B"))
+    assert(rig.role.region_map.regions[1u64].flags == 0u8)
+}
+
+// ── stats ────────────────────────────────────────────────────────────────────
+
+test "repeater: stats-core, stats-radio and stats-packets replies" {
+    let rig: RpRig = rp_rig()
+    let core: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "stats-core")
+    assert(core == "{\"battery_mv\":4200,\"uptime_secs\":1,\"errors\":0,\"queue_len\":0}")
+    rig.role.noise_floor = -90i64
+    let radio: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "stats-radio")
+    assert(radio == "{\"noise_floor\":-90,\"last_rssi\":-80,\"last_snr\":6.00,\"tx_air_secs\":0,\"rx_air_secs\":0}")
+    rig.role.radio_driver.recv = 3u32
+    rig.role.radio_driver.sent = 4u32
+    rig.role.radio_driver.errors = 1u32
+    let pk: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "stats-packets")
+    assert(pk == "{\"recv\":3,\"sent\":4,\"flood_tx\":0,\"direct_tx\":0,\"flood_rx\":0,\"direct_rx\":0,\"recv_errors\":1}")
+    // stats-* are serial-only
+    let over: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 9u32, "stats-core")
+    assert(over == "Unknown command")
+}
+
+test "repeater: REQ_TYPE_GET_STATUS returns the 56-byte RepeaterStats record" {
+    let rig: RpRig = rp_rig()
+    let idx: i64 = rp_add_client(mut rig, 0x11u8, 3u8)
+    rig.role.uptime_millis = 52u64 * 1000u64   // 52 s uptime (accumulated by the loop)
+    rig.role.noise_floor = -80i64
+    rig.role.radio_driver.recv = 10u32
+    rig.role.radio_driver.sent = 20u32
+    rig.role.radio_driver.errors = 2u32
+    rig.role.err_events = 0u16
+    let payload: [u8; 1] = [1u8]
+    let stats: meshblood.core.RepeaterDispatchStats = meshblood.core.RepeaterDispatchStats.new()
+    stats.err_flags = 0u16
+    stats.total_air_ms = 7000u64
+    stats.rx_air_ms = 3000u64
+    stats.n_sent_flood = 5u32
+    stats.n_sent_direct = 6u32
+    stats.n_recv_flood = 7u32
+    stats.n_recv_direct = 8u32
+    stats.n_direct_dups = 2u32
+    stats.n_flood_dups = 3u32
+    let out: Vec<u8> = meshblood.core.RepeaterMesh.handle_request(mut rig.role, idx, 0x44332211u32, payload, meshblood.core.REGION_REF_NONE, stats)
+    assert(out.len() == 60u64)
+    assert(out[0u64] == 0x11u8 && out[1u64] == 0x22u8 && out[2u64] == 0x33u8 && out[3u64] == 0x44u8)
+    assert(out[4u64] == 0x68u8 && out[5u64] == 0x10u8)          // 4200 mV
+    assert(out[6u64] == 0u8 && out[7u64] == 0u8)                // queue len 0
+    assert(out[8u64] == 0xB0u8 && out[9u64] == 0xFFu8)          // noise floor -80
+    assert(out[12u64] == 10u8)                                  // packets recv
+    assert(out[16u64] == 20u8)                                  // packets sent
+    assert(out[20u64] == 7u8)                                   // air secs 7000ms/1000
+    assert(out[24u64] == 52u8)                                  // uptime secs
+    assert(out[28u64] == 5u8 && out[32u64] == 6u8 && out[36u64] == 7u8 && out[40u64] == 8u8)
+    assert(out[48u64] == 2u8 && out[50u64] == 3u8)              // dups at 44/46 within the record
+    assert(out[52u64] == 3u8)                                   // rx air secs
+    assert(out[56u64] == 2u8)                                   // recv errors
+    // wrong requester role cannot read the ACL list (guest)
+    let guest: i64 = rp_add_client(mut rig, 0x22u8, 0u8)
+    let req: [u8; 3] = [5u8, 0u8, 0u8]
+    let denied: Vec<u8> = meshblood.core.RepeaterMesh.handle_request(mut rig.role, guest, 7u32, req, meshblood.core.REGION_REF_NONE, stats)
+    assert(denied.len() == 0u64)   // GET_ACCESS_LIST refused -> typed handler returns empty
+    let allowed: Vec<u8> = meshblood.core.RepeaterMesh.handle_request(mut rig.role, idx, 7u32, req, meshblood.core.REGION_REF_NONE, stats)
+    assert(allowed.len() == 4u64 + 7u64)   // one admin entry: 6-byte pubkey prefix + permissions
+    assert(allowed[4u64] == 0x11u8 && allowed[8u64] == 4u8 && allowed[9u64] == 5u8 && allowed[10u64] == 3u8)
+}
+
+test "repeater: REQ_TYPE_GET_TELEMETRY_DATA encodes voltage and MCU temperature" {
+    let rig: RpRig = rp_rig()
+    let idx: i64 = rp_add_client(mut rig, 0x11u8, 3u8)
+    rig.role.board.batt_mv = 4200u16
+    rig.role.board.temp = 21.5f32
+    let payload: [u8; 2] = [3u8, 0xFFu8]   // ~0xFF => all sensors allowed (mask 0)
+    let stats: meshblood.core.RepeaterDispatchStats = meshblood.core.RepeaterDispatchStats.new()
+    let out: Vec<u8> = meshblood.core.RepeaterMesh.handle_request(mut rig.role, idx, 1u32, payload, meshblood.core.REGION_REF_NONE, stats)
+    assert(out.len() == 12u64)             // 4 tag + 4 voltage + 4 temperature
+    assert(out[4u64] == 1u8 && out[5u64] == 116u8)   // TELEM_CHANNEL_SELF, LPP_VOLTAGE
+    assert(out[6u64] == 0x01u8 && out[7u64] == 0xA3u8)   // 4200 mV -> 4.2f*100 = 419.99997 -> int truncation 419 = 0x01A3 (CayenneLPP addVoltage)
+    assert(out[8u64] == 1u8 && out[9u64] == 103u8)   // LPP_TEMPERATURE
+    assert(out[10u64] == 0x00u8 && out[11u64] == 0xD7u8)   // 21.5 C
+    // guest: forced mask 0 even when the requester asks for all sensors
+    let guest: i64 = rp_add_client(mut rig, 0x22u8, 0u8)
+    let all: [u8; 2] = [3u8, 0x00u8]   // ~0x00 => 0xFF
+    rig.role.sensors.emit_sensor = true
+    let out2: Vec<u8> = meshblood.core.RepeaterMesh.handle_request(mut rig.role, guest, 1u32, all, meshblood.core.REGION_REF_NONE, stats)
+    assert(out2.len() == 12u64)            // sensor entry suppressed (mask 0)
+    // admin with the full mask appends the sensor entry (channel 2, 25.0 C)
+    rig.role.sensors.emit_sensor = true
+    let out3: Vec<u8> = meshblood.core.RepeaterMesh.handle_request(mut rig.role, idx, 2u32, all, meshblood.core.REGION_REF_NONE, stats)
+    assert(out3.len() == 16u64)
+    // upstream order: addVoltage, querySensors, addTemperature -> sensor entry at 8..11, MCU temp at 12..15
+    assert(out3[8u64] == 2u8 && out3[9u64] == 103u8 && out3[11u64] == 250u8)
+    assert(out3[12u64] == 1u8 && out3[13u64] == 103u8 && out3[15u64] == 215u8)
+}
+
+// ── anon requests / login ────────────────────────────────────────────────────
+
+test "repeater: login with the admin password creates an ACL entry and replies 13 bytes" {
+    let rig: RpRig = rp_rig()
+    let pk: [u8; 32] = [0u8; 32]
+    pk[0u64] = 0x33u8
+    let sender: meshblood.core.Identity = meshblood.core.Identity.from_bytes(pk)
+    let secret: [u8; 32] = [0u8; 32]
+    let pw: [u8; 9] = [112u8, 97u8, 115u8, 115u8, 119u8, 111u8, 114u8, 100u8, 0u8]   // "password"
+    let reply: Vec<u8> = meshblood.core.RepeaterMesh.handle_login_req(mut rig.role, sender, secret, 100u32, pw[0u64..8u64], false)
+    assert(reply.len() == 13u64)
+    assert(reply[4u64] == 0u8)        // RESP_SERVER_LOGIN_OK
+    assert(reply[6u64] == 1u8)        // isAdmin
+    assert(reply[7u64] == 3u8)        // PERM_ACL_ADMIN
+    assert(reply[12u64] == 2u8)       // FIRMWARE_VER_LEVEL
+    assert(meshblood.core.ClientACL.get_num_clients(rig.role.acl) == 1i64)
+    assert(rig.role.dirty_contacts_expiry != 0u32)
+    // same timestamp replays are refused
+    let again: Vec<u8> = meshblood.core.RepeaterMesh.handle_login_req(mut rig.role, sender, secret, 100u32, pw[0u64..8u64], false)
+    assert(again.len() == 0u64)
+    // wrong password refused
+    let bad: [u8; 5] = [119u8, 114u8, 111u8, 110u8, 103u8]
+    let sender2: meshblood.core.Identity = meshblood.core.Identity.from_bytes(rp_seed_of(9u8))
+    let r2: Vec<u8> = meshblood.core.RepeaterMesh.handle_login_req(mut rig.role, sender2, secret, 200u32, bad[0u64..5u64], false)
+    assert(r2.len() == 0u64)
+}
+
+test "repeater: anonymous clock/owner/regions replies and the anon rate limit" {
+    let rig: RpRig = rp_rig()
+    let zi: u64 = 0u64
+    while zi < 32u64 {
+        rig.role.prefs.node_name[zi] = 0u8
+        zi += 1u64
+    }
+    rig.role.prefs.node_name[0u64] = 65u8   // "A"
+    let data: [u8; 1] = [0u8]              // reply path len 0
+    let r1: Vec<u8> = meshblood.core.RepeaterMesh.handle_anon_clock_req(mut rig.role, 0x11223344u32, data)
+    assert(r1.len() == 9u64)
+    assert(r1[0u64] == 0x44u8 && r1[3u64] == 0x11u8)
+    assert(r1[4u64] == 0u8 && r1[5u64] == 0xF1u8)   // RTC 1700000000 = 0x6553F100
+    assert(r1[8u64] == 0u8)
+    // disable_fwd sets bit 7 of the features byte
+    rig.role.prefs.repeat.disable_fwd = 1u8
+    let r2: Vec<u8> = meshblood.core.RepeaterMesh.handle_anon_clock_req(mut rig.role, 1u32, data)
+    assert(r2[8u64] == 0x80u8)
+    // 4 calls per 180 s window: the 5th is refused
+    let r3: Vec<u8> = meshblood.core.RepeaterMesh.handle_anon_clock_req(mut rig.role, 2u32, data)
+    assert(r3.len() == 9u64)
+    let r4: Vec<u8> = meshblood.core.RepeaterMesh.handle_anon_clock_req(mut rig.role, 3u32, data)
+    assert(r4.len() == 9u64)
+    let r5: Vec<u8> = meshblood.core.RepeaterMesh.handle_anon_clock_req(mut rig.role, 4u32, data)
+    assert(r5.len() == 0u64)
+    // owner info: name "\n" owner_info
+    rig.role.rtc.now = 1700000200u32
+    let owner: [u8; 2] = [1u8, 0u8]   // path len 1, one path byte
+    let o: Vec<u8> = meshblood.core.RepeaterMesh.handle_anon_owner_req(mut rig.role, 0xAAu32, owner)
+    assert(o.len() == 8u64 + 2u64)    // "A\n" + empty owner info
+    assert(o[8u64] == 65u8 && o[9u64] == 10u8)
+    assert(rig.role.reply_path_len == 1u8)
+}
+
+// ── peer data / replies ──────────────────────────────────────────────────────
+
+test "repeater: peer REQ is queued and flush sends a scoped PATH return" {
+    let rig: RpRig = rp_rig()
+    let idx: i64 = rp_add_client(mut rig, 0x11u8, 3u8)
+    let hash: [u8; 1] = [0x11u8]
+    let n: i64 = meshblood.core.RepeaterMesh.search_peers(mut rig.role, hash)
+    assert(n == 1i64 && rig.role.matching_peer_indexes[0u64] == idx)
+    let secret: [u8; 32] = [0u8; 32]
+    let p: meshblood.core.Packet = rp_flood_packet(meshblood.core.PAYLOAD_TYPE_REQ, 2u16)
+    p.path[0u64] = 0xAAu8
+    p.path[1u64] = 0xBBu8
+    let data: [u8; 5] = [5u8, 0u8, 0u8, 0u8, 7u8]   // timestamp 5, REQ_TYPE_GET_OWNER_INFO
+    meshblood.core.RepeaterMesh.recv_peer_data(mut rig.role, mut p, meshblood.core.PAYLOAD_TYPE_REQ, 0i64, secret, data)
+    assert(rig.role.pending_requests.len() == 1u64)
+    assert(rig.role.pending_sends.len() == 0u64)
+    meshblood.core.RepeaterMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.pending_requests.len() == 0u64)
+    assert(rig.role.mgr.out_packets.len() == 1u64)
+    assert(rig.role.mgr.out_priority[0u64] == 2u8)             // PATH flood priority
+    assert(rig.role.mgr.out_sched[0u64] == 1000u64 + 300u64)   // SERVER_RESPONSE_DELAY
+    assert(rig.role.mgr.out_packets[0u64].payload_type() == meshblood.core.PAYLOAD_TYPE_PATH)
+    let c: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(rig.role.acl, idx)
+    assert(c.last_req_timestamp == 5u32)
+    // a replay of the same timestamp is not served
+    meshblood.core.RepeaterMesh.recv_peer_data(mut rig.role, mut p, meshblood.core.PAYLOAD_TYPE_REQ, 0i64, secret, data)
+    assert(rig.role.pending_requests.len() == 0u64)
+}
+
+test "repeater: admin CLI over the air replies with a CLI_DATA datagram and echoes are ignored" {
+    let rig: RpRig = rp_rig()
+    let idx: i64 = rp_add_client(mut rig, 0x11u8, 3u8)
+    let hash: [u8; 1] = [0x11u8]
+    let _ = meshblood.core.RepeaterMesh.search_peers(mut rig.role, hash)
+    let secret: [u8; 32] = [0u8; 32]
+    let p: meshblood.core.Packet = rp_flood_packet(meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0u16)
+    // timestamp 9, flags CLI_COMMAND, text "ver"
+    let data: [u8; 8] = [9u8, 0u8, 0u8, 0u8, 12u8, 118u8, 101u8, 114u8]
+    meshblood.core.RepeaterMesh.recv_peer_data(mut rig.role, mut p, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0i64, secret, data)
+    assert(rig.role.pending_sends.len() == 1u64)
+    let s: meshblood.core.RepeaterSend = rig.role.pending_sends[0u64]
+    assert(s.kind == meshblood.core.RepeaterSendKind.Datagram)
+    assert(s.typ == meshblood.core.PAYLOAD_TYPE_TXT_MSG)
+    assert(s.delay_millis == 600u32)   // CLI_REPLY_DELAY_MILLIS
+    assert(s.data.len() == 5u64 + 27u64)
+    assert(s.data[5u64] == 118u8)      // 'v' of the "ver" reply
+    // 5-byte header: unique timestamp != sender timestamp, then CLI_DATA flags
+    let ts: u32 = s.data[0u64].to_u32() | (s.data[1u64].to_u32() << 8u32) | (s.data[2u64].to_u32() << 16u32) | (s.data[3u64].to_u32() << 24u32)
+    assert(ts != 9u32)
+    assert(s.data[4u64] == (meshblood.core.TXT_TYPE_CLI_DATA << 2u8))
+    assert(rig.role.reply_echo.matches(s.data.view_of()))
+    // replaying the same command is answered by the is_retry path (no second reply)
+    let before: u64 = rig.role.pending_sends.len()
+    let _ = meshblood.core.RepeaterMesh.recv_peer_data(mut rig.role, mut p, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0i64, secret, data)
+    assert(rig.role.pending_sends.len() == before)
+    // our own CLI reply reflected back as a command is refused by the echo guard
+    let echoed: meshblood.core.RepeaterSend = rig.role.pending_sends[0u64].clone()
+    let _ = meshblood.core.RepeaterMesh.recv_peer_data(mut rig.role, mut p, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0i64, secret, echoed.data.view_of())
+    assert(rig.role.pending_sends.len() == before)
+    // a plain text message also gets a TXT ACK
+    let plain: [u8; 8] = [10u8, 0u8, 0u8, 0u8, 0u8, 104u8, 105u8, 0u8]
+    meshblood.core.RepeaterMesh.recv_peer_data(mut rig.role, mut p, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0i64, secret, plain)
+    assert(rig.role.pending_sends.len() == before + 2u64)
+    let ack: meshblood.core.RepeaterSend = rig.role.pending_sends[before]
+    assert(ack.kind == meshblood.core.RepeaterSendKind.Ack)
+    assert(ack.delay_millis == 200u32)   // TXT_ACK_DELAY
+    assert(ack.data.len() == 4u64)
+    let c: meshblood.core.ClientInfo = meshblood.core.ClientACL.get_client_by_idx(rig.role.acl, idx)
+    assert(c.last_timestamp == 10u32)
+}
+
+test "repeater: non-admin peer text is ignored and invalid UTF-8 raises the diag flag" {
+    let rig: RpRig = rp_rig()
+    let _ = rp_add_client(mut rig, 0x44u8, 1u8)   // read-only
+    let hash: [u8; 1] = [0x44u8]
+    let _ = meshblood.core.RepeaterMesh.search_peers(mut rig.role, hash)
+    let secret: [u8; 32] = [0u8; 32]
+    let p: meshblood.core.Packet = rp_flood_packet(meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0u16)
+    let data: [u8; 8] = [1u8, 0u8, 0u8, 0u8, 12u8, 118u8, 101u8, 114u8]
+    meshblood.core.RepeaterMesh.recv_peer_data(mut rig.role, mut p, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0i64, secret, data)
+    assert(rig.role.pending_sends.len() == 0u64)
+    // admin with a bad UTF-8 payload sets ERR_EVENT_DIAG1
+    let idx: i64 = rp_add_client(mut rig, 0x55u8, 3u8)
+    let hash2: [u8; 1] = [0x55u8]
+    let _ = meshblood.core.RepeaterMesh.search_peers(mut rig.role, hash2)
+    let bad: [u8; 8] = [2u8, 0u8, 0u8, 0u8, 12u8, 0xFFu8, 0xFEu8, 0u8]
+    meshblood.core.RepeaterMesh.recv_peer_data(mut rig.role, mut p, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0i64, secret, bad)
+    assert(rig.role.err_events == meshblood.core.ERR_EVENT_DIAG1)
+    let _ = idx
+}
+
+// ── control data / neighbours ────────────────────────────────────────────────
+
+test "repeater: control DISCOVER_REQ queues a zero-hop response with a widened delay" {
+    let rig: RpRig = rp_rig()
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.header = meshblood.core.ROUTE_TYPE_DIRECT | (meshblood.core.PAYLOAD_TYPE_CONTROL << meshblood.core.PH_TYPE_SHIFT)
+    p.payload[0u64] = 0x80u8        // CTL_TYPE_NODE_DISCOVER_REQ, prefix_only 0
+    p.payload[1u64] = 1u8 << (meshblood.core.ADV_TYPE_REPEATER & 7u8)
+    p.payload[2u64] = 0x78u8
+    p.payload[3u64] = 0x56u8
+    p.payload[4u64] = 0x34u8
+    p.payload[5u64] = 0x12u8
+    p.payload_len = 10u16
+    p.snr = 20i8
+    meshblood.core.RepeaterMesh.recv_control_data(mut rig.role, mut p)
+    assert(rig.role.pending_sends.len() == 1u64)
+    let s: meshblood.core.RepeaterSend = rig.role.pending_sends[0u64]
+    assert(s.kind == meshblood.core.RepeaterSendKind.Control)
+    assert(s.data.len() == 38u64)
+    assert(s.data[0u64] == (0x90u8 | meshblood.core.ADV_TYPE_REPEATER))
+    assert(s.data[1u64] == 20u8)    // inbound SNR x4
+    assert(s.data[2u64] == 0x78u8 && s.data[5u64] == 0x12u8)
+    assert(s.data[6u64] == rig.role.self_id.pub_key[0u64])
+    // delay is getRetransmitDelay(resp) * 4 (an RNG draw happened at hook time)
+    assert(s.delay_millis % 4u32 == 0u32)
+    assert(rig.role.rng.next == 5u32)
+    meshblood.core.RepeaterMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.mgr.out_packets.len() == 1u64)
+    assert(rig.role.mgr.out_packets[0u64].payload_type() == meshblood.core.PAYLOAD_TYPE_CONTROL)
+    assert(rig.role.mgr.out_packets[0u64].path_len == 0u16)
+    // hidden node: both advert timers 0 disables discovery answers
+    rig.role.prefs.advert_interval = 0u8
+    rig.role.prefs.flood_advert_interval = 0u8
+    meshblood.core.RepeaterMesh.recv_control_data(mut rig.role, mut p)
+    assert(rig.role.pending_sends.len() == 0u64)
+}
+
+test "repeater: neighbours are recorded, formatted, listed over REQ and removable" {
+    let rig: RpRig = rp_rig()
+    rig.role.rtc.now = 1010u32
+    let id1: meshblood.core.Identity = meshblood.core.Identity.from_bytes(rp_seed_of(21u8))
+    let id2: meshblood.core.Identity = meshblood.core.Identity.from_bytes(rp_seed_of(22u8))
+    meshblood.core.RepeaterMesh.put_neighbour(mut rig.role, id1, 100u32, 6.0f32)   // snr*4 = 24
+    rig.role.rtc.now = 1020u32
+    meshblood.core.RepeaterMesh.put_neighbour(mut rig.role, id2, 200u32, 7.5f32)   // snr*4 = 30
+    let text: str = meshblood.core.RepeaterMesh.format_neighbors_reply(mut rig.role)
+    // newest heard first (id2), then id1; secs ago = 0 and 10, snr x4
+    assert(text.starts_with("${meshblood.core.to_hex(id2.pub_key[0u64..4u64])}:0:30\n"))
+    // remove by pubkey prefix
+    meshblood.core.RepeaterMesh.remove_neighbor(mut rig.role, id1.pub_key[0u64..4u64])
+    rig.role.rtc.now = 1020u32
+    let text2: str = meshblood.core.RepeaterMesh.format_neighbors_reply(mut rig.role)
+    assert(text2 == "${meshblood.core.to_hex(id2.pub_key[0u64..4u64])}:0:30")
+    // REQ_TYPE_GET_NEIGHBOURS with prefix 4 and count 4
+    let idx: i64 = rp_add_client(mut rig, 0x11u8, 3u8)
+    let payload: [u8; 7] = [6u8, 0u8, 4u8, 0u8, 0u8, 0u8, 4u8]
+    let stats: meshblood.core.RepeaterDispatchStats = meshblood.core.RepeaterDispatchStats.new()
+    let out: Vec<u8> = meshblood.core.RepeaterMesh.handle_request(mut rig.role, idx, 3u32, payload, meshblood.core.REGION_REF_NONE, stats)
+    assert(out.len() == 4u64 + 4u64 + 9u64)   // tag + counts + one 4+4+1 entry
+    assert(out[4u64] == 1u8)                  // neighbours_count = 1
+    assert(out[6u64] == 1u8)                  // results_count = 1
+    assert(out[8u64] == id2.pub_key[0u64])
+    assert(out[16u64] == 30u8)                // snr byte after prefix(4) + heard_ago(4)
+    meshblood.core.RepeaterMesh.remove_neighbor(mut rig.role, id2.pub_key[0u64..4u64])
+    assert(meshblood.core.RepeaterMesh.format_neighbors_reply(mut rig.role) == "-none-")
+}
+
+test "repeater: on_advert_recv records only zero-hop repeater adverts that are not shares" {
+    let rig: RpRig = rp_rig()
+    let id: meshblood.core.Identity = meshblood.core.Identity.from_bytes(rp_seed_of(31u8))
+    let app: [u8; 32] = [0u8; 32]
+    let builder = meshblood.core.AdvertDataBuilder.new(meshblood.core.ADV_TYPE_REPEATER)
+    builder.set_name("peer")
+    let n: u8 = builder.encode_to(mut app)
+    let p: meshblood.core.Packet = rp_flood_packet(meshblood.core.PAYLOAD_TYPE_ADVERT, 0u16)   // zero hops (hash size 1, count 0)
+    meshblood.core.RepeaterMesh.recv_advert(mut rig.role, mut p, id, 55u32, app[0u64..n.to_u64()])
+    assert(rig.role.neighbours[0u64].heard_timestamp == 1700000000u32)
+    assert(rig.role.neighbours[0u64].advert_timestamp == 55u32)
+    assert(rig.role.neighbours[0u64].id.matches(id))
+    // a 1-hop advert is not a neighbour
+    let p2: meshblood.core.Packet = rp_flood_packet(meshblood.core.PAYLOAD_TYPE_ADVERT, 0u16)
+    meshblood.core.Packet.set_path_hash_size_and_count(mut p2, 1u8, 1u8)
+    meshblood.core.RepeaterMesh.recv_advert(mut rig.role, mut p2, id, 56u32, app[0u64..n.to_u64()])
+    assert(rig.role.neighbours[0u64].advert_timestamp == 55u32)
+    // a chat advert is not kept
+    let app2: [u8; 32] = [0u8; 32]
+    let builder2 = meshblood.core.AdvertDataBuilder.new(meshblood.core.ADV_TYPE_CHAT)
+    builder2.set_name("chat")
+    let n2: u8 = builder2.encode_to(mut app2)
+    let p3: meshblood.core.Packet = rp_flood_packet(meshblood.core.PAYLOAD_TYPE_ADVERT, 0u16)
+    meshblood.core.RepeaterMesh.recv_advert(mut rig.role, mut p3, id, 57u32, app2[0u64..n2.to_u64()])
+    assert(rig.role.neighbours[0u64].advert_timestamp == 55u32)
+}
+
+// ── loop / adverts / persistence ─────────────────────────────────────────────
+
+test "repeater: loop sends a zero-hop advert when the local timer expires" {
+    let rig: RpRig = rp_rig()
+    meshblood.core.RepeaterMesh.begin(mut rig.role)
+    // advert_interval 1 -> 2 minutes; next_local_advert = 1000 + 120000
+    assert(rig.role.next_local_advert == 121000u32)
+    rig.role.clock.now = 121001u64
+    meshblood.core.RepeaterMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.mgr.out_packets.len() == 1u64)
+    assert(rig.role.mgr.out_packets[0u64].payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT)
+    assert(rig.role.mgr.out_packets[0u64].is_route_direct())
+    assert(rig.role.next_local_advert == 121001u32 + 120000u32)
+    assert(rig.role.uptime_millis == 121001u64)
+}
+
+test "repeater: advert.zerohop CLI callback queues a delayed zero-hop advert" {
+    let rig: RpRig = rp_rig()
+    let r: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "advert.zerohop")
+    assert(r == "OK - zerohop advert sent")
+    assert(rig.role.mgr.out_packets.len() == 1u64)
+    assert(rig.role.mgr.out_sched[0u64] == 1000u64 + 1500u64)
+    assert(rig.role.mgr.out_packets[0u64].payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT)
+    // advert (flood) uses the default scope and path_hash_mode + 1
+    rig.role.mgr.out_packets.truncate(0u64)
+    rig.role.mgr.out_sched.truncate(0u64)
+    rig.role.mgr.out_priority.truncate(0u64)
+    rig.role.mgr.out_next = 0u64
+    let r2: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "advert")
+    assert(r2 == "OK - Advert sent")
+    assert(rig.role.mgr.out_packets.len() == 1u64)
+    assert(rig.role.mgr.out_packets[0u64].is_route_flood())
+    assert(rig.role.mgr.out_priority[0u64] == 3u8)   // ADVERT priority
+}
+
+test "repeater: prefs and identity persist across begin" {
+    let rig: RpRig = rp_rig()
+    let r: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "set name MyRep")
+    assert(r == "OK")
+    assert(rig.role.fs.has_json)
+    let r2: str = meshblood.core.RepeaterMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "set advert.interval 60")
+    assert(r2 == "OK" && rig.role.prefs.advert_interval == 30u8)
+    // identity: absent -> generated from the RNG and saved
+    assert(meshblood.core.RepeaterMesh.load_or_create_identity(mut rig.role))
+    assert(rig.role.fs.has_identity && rig.role.fs.identity.len() == 96u64)
+    let saved_pub: [u8; 32] = rig.role.self_id.pub_key
+
+    // second role over a copy of the same files
+    let fs2: RpTestFs = RpTestFs.new()
+    rp_fs_set(mut fs2.json, rig.role.fs.json.view_of())
+    fs2.has_json = true
+    rp_fs_set(mut fs2.identity, rig.role.fs.identity.view_of())
+    fs2.has_identity = true
+    let rig2: RpRig = rp_rig_with_fs(move fs2)
+    meshblood.core.RepeaterMesh.begin(mut rig2.role)
+    let name: str = meshblood.core.repeater_cstr(rig2.role.prefs.node_name[0u64..32u64])
+    assert(name == "MyRep")
+    assert(rig2.role.prefs.advert_interval == 30u8)
+    assert(meshblood.core.RepeaterMesh.load_identity(mut rig2.role))
+    assert(rig2.role.self_id.pub_key[0u64] == saved_pub[0u64])
+    assert(rig2.role.self_id.pub_key[31u64] == saved_pub[31u64])
+}
+
+// ── end to end through MeshNode + MockRadio ─────────────────────────────────
+
+test "repeater: MeshNode loop records a flood repeater advert as neighbour and forwards it" {
+    // Peer advert frame, signed by the peer identity via Mesh.create_advert.
+    let ptables: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let pm: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(ptables)
+    let peer_id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(rp_seed_of(9u8))
+    pm.self_id = peer_id.clone()
+    let ph: MeshTestHost = MeshTestHost.new()
+    let pd: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let prtc: MockRtc = MockRtc.new(0x01020304u32)
+    let app: [u8; 32] = [0u8; 32]
+    let builder = meshblood.core.AdvertDataBuilder.new(meshblood.core.ADV_TYPE_REPEATER)
+    builder.set_name("peer")
+    let n: u8 = builder.encode_to(mut app)
+    let frame: Option<meshblood.core.Packet> = meshblood.core.Mesh.create_advert(pm, mut ph, mut pd, mut prtc, peer_id.clone(), app[0u64..n.to_u64()])
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    match frame {
+        .Some(p) => { pkt = p },
+        .None => { assert false }
+    }
+    pkt.header = meshblood.core.ROUTE_TYPE_FLOOD | (meshblood.core.PAYLOAD_TYPE_ADVERT << meshblood.core.PH_TYPE_SHIFT)
+    pkt.path_len = 0u16
+
+    // Repeater node: role + mesh in MeshNodeHost, dispatcher, mock radio.
+    let role = meshblood.core.RepeaterMesh.new(move rp_self_id(), move MockRng.new(3u32), move MockClock.new(1000u64),
+        move MockManager.new(), move RpTestAirtime.new(), move RpTestRtc.new(1700000000u32), move RpTestBoard.new(),
+        move RpTestSensors.new(), move RpTestRadio.new(), move RpTestFs.new())
+    let tables: meshblood.routing.SimpleMeshTables = meshblood.routing.SimpleMeshTables.new()
+    let mesh: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(tables)
+    mesh.self_id = rp_self_id()
+    let host: meshblood.core.MeshNodeHost<meshblood.core.RepeaterMesh<RpTestFs, RpTestBoard, RpTestSensors, RpTestRtc, MockRng, MockClock, MockManager, RpTestAirtime, RpTestRadio>, meshblood.routing.SimpleMeshTables> = meshblood.core.MeshNodeHost.new(move role, move mesh)
+    let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
+    let radio: MockRadio = MockRadio.new()
+    radio.est_airtime_per_byte = 0u32
+    radio.score = 0.5f32
+    radio.last_snr = 6.0f32
+    radio.last_rssi = -90.0f32
+    let node: meshblood.core.MeshNode<meshblood.core.RepeaterMesh<RpTestFs, RpTestBoard, RpTestSensors, RpTestRtc, MockRng, MockClock, MockManager, RpTestAirtime, RpTestRadio>, meshblood.routing.SimpleMeshTables, MockRadio> = meshblood.core.MeshNode.new(move host, move d, move radio)
+
+    let buf: [u8; 256] = [0u8; 256]
+    let flen: u8 = meshblood.core.Packet.write_to(pkt, mut buf)
+    let i: u64 = 0u64
+    while i < flen.to_u64() {
+        node.radio.recv_bytes.push(buf[i])
+        i += 1u64
+    }
+    node.radio.deliver = true
+
+    meshblood.core.MeshNode.begin(mut node)
+    meshblood.core.MeshNode.r#loop(mut node)
+    meshblood.core.RepeaterMesh.r#loop(mut node.host.role, mut node.host.mesh, mut node.d)
+    meshblood.core.RepeaterMesh.flush(mut node.host.role, mut node.host.mesh, mut node.d)
+
+    assert(node.d.n_recv_flood == 1u32)
+    // on_advert_recv recorded the zero-hop repeater neighbour
+    assert(node.host.role.neighbours[0u64].heard_timestamp == 1700000000u32)
+    assert(node.host.role.neighbours[0u64].advert_timestamp == 0x01020304u32)
+    assert(node.host.role.neighbours[0u64].id.matches(meshblood.core.Identity.from_bytes(peer_id.pub_key)))
+    // allowPacketForward true: the forward is queued at priority 1 with this node's hash
+    // appended to the path
+    assert(node.host.role.mgr.out_packets.len() == 1u64)
+    assert(node.host.role.mgr.out_priority[0u64] == 1u8)
+    assert(node.host.role.mgr.out_packets[0u64].path_len == 1u16)
+    assert(node.host.role.mgr.out_packets[0u64].path[0u64] == node.host.mesh.self_id.pub_key[0u64])
+}

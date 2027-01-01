@@ -28,8 +28,9 @@ encryptThenMAC/MACThenDecrypt, RNG::nextInt), `UTF8Helpers`, `RoutingPolicy`, `S
 `IdentityStore`/`KeyValueStore`, `ConfigSerializer`/`DynamicConfigSerializer`,
 `CompanionNodePrefs`/`CommonRadioPrefs`/`CommonGpsPrefs`, `ClientACL`, `RegionMap`,
 `TransportKeyStore`, `StatsFormatHelper`, `ReplyEchoGuard`, `CommonCLI`, `BaseChatMesh` (with
-the `ChatMeshApp` callbacks), `MeshEventListener` and `BaseSerialInterface` interface traits.
-343 Blood tests (host), 20 packet + 29 identity + 22 crypto + 41 advert + 20 text-format golden
+the `ChatMeshApp` callbacks), `MeshEventListener` and `BaseSerialInterface` interface traits; M4 role
+work has started with the `companion_radio` and `simple_repeater` roles (`src/roles/`).
+384 Blood tests (host), 20 packet + 29 identity + 22 crypto + 41 advert + 20 text-format golden
 vector lines and C++ oracle harnesses linking unmodified upstream sources. Astra M2 review 2
 passed at `a585379` and M3 review 2 passed at `41d702a` (both host-only); the M3 gate
 evidence summary is [docs/gates/M3.md](docs/gates/M3.md).

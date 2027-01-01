@@ -3317,3 +3317,267 @@ pub fn txtdata_vectors() -> Vec<TxtDataVector>
   `is_connected`, `r#loop`, `is_write_busy`, `write_frame`, `check_recv_frame`) and
   `MAX_FRAME_SIZE = 176` (+4 transport-code bytes upstream note).
 - Tests: `tests/unit/interfaces_tests.blood` 2 (dummy listener + dummy serial framing).
+
+#### Slice 18 contract (folded from the worker draft, 2027-01-01)
+
+> Controller note: the modules live in namespace `meshblood.core` (the worker draft and its tests said `meshblood.roles`; renamed so core types resolve without qualification). Controller fixes: generic role structs declare `+ Discard` on their type parameters (struct headers do not get it implicitly); duplicate REQ_TYPE_*/RESP_SERVER_LOGIN_OK constants removed from repeater (reused from base_chat_mesh.blood); explicit `.clone()`s for moved values; `mut r` on format_neighbors_reply; RepeaterCliFlags struct replacing two bool params; test expectations corrected against upstream (path_len zero-hop encoding, rate limiter initial window [0, secs), CayenneLPP addVoltage truncation 4.2f*100=419, telemetry order voltage/sensors/temp, fromHex("zz")=zeros, "get acl" fallthrough to CommonCLI "??: acl", uptime from loop-accumulated uptime_millis, ACL 6-byte pubkey prefix bytes).
+
+# Slice 18 draft — companion radio
+
+Status: authored for controller integration; uncompiled and unverified. Pinned MeshCore: `0ec908371c9e3e6c9244edff323990cfcf794a88`. Scope is `examples/companion_radio/DataStore.{h,cpp}` and `MyMesh.{h,cpp}`, not Arduino `main.cpp`.
+
+`meshblood.roles` owns the companion application, serial protocol, role-specific dispatcher policy and storage codecs. `BaseChatMesh` owns contacts/channels/peer secrets; the application must not keep a second authoritative table. `Mesh` and Dispatcher remain siblings of the hook host. The companion dispatcher adapter is required because the existing `MeshNodeHost` installs fixed dispatcher defaults; wiring the role into an unmodified `MeshNode` is useful for receive tests but does not install companion dispatcher policy. Receive-time sends use `BaseChatMesh.flush_pending` after dispatch.
+
+The controller must run the host tests before folding this contract into the main translation document. The M5 crypto deployment gate in [crypto-assurance.md](../crypto-assurance.md) applies to signed adverts, signed serial data, encrypted chat/requests and transport scope codes. Do not deploy or claim security based on these host paths.
+
+## Public surface
+
+- `CompanionDataStore.new(identity_dir: str, packed_blob_records: u64)` selects per-blob files (`0`) or a fixed ARM record count (`20` or `100`). `begin`, `load_main_identity`/`save_main_identity`, `get_blob_by_key`/`put_blob_by_key`/`delete_blob_by_key`, and `migrate_secondary` use explicit generic storage parameters. `load_contacts`/`save_contacts`, `load_channels`/`save_channels`, `load_prefs`/`save_prefs` reuse `FileStore`; `CompanionFileOps` adds removal, format, and used/total KiB. The four `DataStoreHost` methods load or emit one contact/channel. Standalone image codecs let an owning role read/write its own storage without passing that role beside a borrow of its `fs` field.
+- `CompanionMesh<F,Q,L,P>.new(store, fs, serial, listener, platform)` implements `ChatMeshApp`. `prefs` is the canonical companion `NodePrefs`; the CLI drives shared radio/GPS helpers directly against it, not a second `CliNodePrefs`. `handle_cli` handles correlation prefixes; `add_offline` and `queue_message` implement the serial mailbox. `listen` allows suppressing the listener without moving it out of the app.
+- `CompanionRole<G,C,M,A,F,Q,L,P>.new(id, rng, clock, mgr, airtime, app, channels)` owns `BaseChatMesh` and implements `MeshHooks`, `HostServices`, `DataStoreHost`. Hooks pass short-lived contact/channel context into `ChatMeshApp`, whose signatures only otherwise expose indexes or group keys. ACKs store the destination public key, not a pointer or a mutable roster index; role lookup remaps after contact removal. A direct ACK gets a multipart predecessor when `multi_acks != 0` because the base helper otherwise calls its own zero-count hook.
+- `CompanionHost<…,T>` owns `role` and `Mesh<T>`. Its `DispatcherHost` override supplies airtime budget, receive delay, interference threshold, CAD, AGC, and raw RX logging. `CompanionNode<…,T,R>.new(role,tables,radio)` owns this host, Dispatcher, and radio. `begin(fallback_name)`, `start_interface`, `r#loop`, `has_pending_work`, `handle_cmd_frame(frame)`, `advance_contacts`, `create_self_advert`, and `feed_rescue` form the driver API. Hooks queue base pending sends; the driver flushes after the Dispatcher pass. The underlying `MeshNode` can drive `CompanionRole`, but its fixed dispatcher defaults omit companion logging and timing.
+- `CompanionPlatform` binds manufacturer, TX limit, time set/read, location update, radio settings, battery/MCU temperature, sensor LPP, ADC setting, board CLI, power actions, radio counters, and rescue output. It also implements `CliSensors` and the subset of `CommonCliCallbacks` called by common radio commands. `BaseSerialInterface` is already framed; USB/BLE/Wi-Fi codecs, connection state, and I/O are not emulated by the role. `MeshEventListener` keeps mutable event arguments where the core contract permits it. The `Radio` and `AirtimeEstimator` bindings must share configuration.
+
+## Persistence and wire details
+
+- `/contacts3`: 152 bytes per record, no header: public key, 32-byte name, type, flags, reserved byte, LE32 `sync_since`, encoded path length, LE32 remote advert time, 64 path bytes, then LE32 `lastmod`, latitude and longitude. The companion filter omits type-zero entries. `/channels2`: 68 bytes per record, LE32 zero/reserved, 32 name bytes, 32 key bytes. Restore uses the base channel setter to recompute the hash. The on-wire set/get-channel commands accept/emit 16 key bytes, not 32.
+- `/prefs.json` uses `ConfigSerializer<NodePrefs>`. When absent, `/new_prefs` overlays short little-endian reads on defaults and is retained after migration. Pinned `DataStore.cpp` reads the GPS interval using `sizeof(uint32_t)`, despite the stale offsets in comments for following fields. Legacy scope name begins at 93, scope key at 124, and the full read is 140 bytes. Identity files use pub32 then expanded-prv64, as in the upstream Stream API.
+- ESP32/RP2040 blob filenames use up to eight key bytes uppercase hex. ARM `/adv_blobs` uses 180-byte stride: LE32 time, seven-byte prefix, size byte, 166 data bytes, two struct padding bytes. The first matching prefix replaces in place; otherwise the oldest timestamp wins. ARM delete returns true without modifying the store, matching upstream. The host port writes complete images; late partial writes and corrupt-data handling differ from pointer-based streaming. Migration preserves sources when the target write fails and does not overwrite an existing authoritative secondary data file.
+- The constants match upstream's complete set of 59 commands, 30 replies, 17 pushes, six errors, and three stats subtypes. Valid command frames remain little-endian with v3 message framing selected by the v14 device-query request's target byte. Frames above 176 bytes, out-of-bounds offsets and malformed paths are rejected or bounded instead of reading stale buffer contents. Unused name padding is zero. Invalid UTF-8 at text-only API boundaries becomes empty rather than exposing an invalid `str`. The 16-slot offline mailbox evicts the oldest channel entry first and otherwise discards new arrivals; the waiting push still follows upstream even when the frame is dropped.
+- Repeat defaults off; explicit repeat activation in set-radio requires an allowed frequency. RX delay uses the pinned configurable `pow(base, 0.85f - score)` expression; flood/direct retry sample `[0, 5 * truncate(airtime * factor)]` without adding transport code bytes to the estimated length. Flood timeout is `500 + 16 * airtime`; direct is `500 + (6 * airtime + 250) * ((path & 63) + 1)`. Dirty contacts wait 5 s with strict wrap-aware 32-bit expiry. Base `onSendTimeout` remains a no-op.
+
+## Open parity and integration items
+
+- The existing BaseChatMesh allocator and advertised capacity are fixed to 32 permanent contacts (eight transient), not the upstream companion's default 100 or a board override. The datastore codec can read/write files at the upstream default size, but the role's load callback will stop or evict under its smaller effective capacity. Parameterizing the core allocator is outside this worker's assigned files.
+- Upstream companion uses `ContactInfo.flags` for remote CLI/telemetry, not `ClientACL`. It uses a send override and default scope tuple, not a `RegionMap`. No unpinned `ClientACL`/`RegionMap` management CLI was invented. Tests cover the actual contact permission and the regional scope frames.
+- Key export/import select the upstream disabled branch; no opt-in enabled branch was translated. Startup takes a caller-provided fallback identity rather than implementing board RNG/identity retries. No device key or production ID appears in the tests. `Public`'s pinned, published interoperability PSK is not a private credential.
+- Optional Wi-Fi/display/buzzer commands, filesystem rescue `ls`/`cat`/`rm`, raw console echo, post-reset delay, boot-built default scope and board-specific radio/GPS startup defaults are either to be supplied by the M5 binding or not implemented. Shared radio/GPS helper behavior and own CLI command formatting need differential review, including TZ/ADC formatting. `format_filesystem` and `reboot_device` are only platform callbacks; no Arduino integration is included.
+- Node uses one logical filesystem; physical multi-volume routing, mount and locking order, and LittleFS traversal/stat reporting are M5. Call `migrate_secondary` before initializing an empty secondary `/adv_blobs` if the old blob records need copying.
+- Inherited core constraints still apply (known delivery/buffer behavior, pending replies flushed after Dispatcher, base imported-advert behavior). Contact-share command checks the blob and packet allocation before replying; the reply still does not attest RF transmission. Legacy priority/connection behavior and trace-path limits need controller differential checks.
+
+## Evidence to collect
+
+`tests/unit/companion_mesh_tests.blood` contains 17 source-derived tests, including a real `MeshNode` receive test, the companion Dispatcher adapter with a `StaticPoolPacketManager`, settings and mailbox frame bytes, storage restart/migration, advert fields, replay permission, scope, and separate timeout/retransmit cases. No Blood compiler, build, tests, oracle, RF, network, or hardware ran in the worker. Static comparison found no differences in the numeric wire constants. Controller should run the scoped unit file and the full suite, then add pinned differential traces for command responses, channel/offline frames, ACK sequence, and store interoperability before a parity sign-off.
+
+
+#### Slice 19 contract (folded from the worker draft, 2027-01-01)
+
+> Controller note: the modules live in namespace `meshblood.core` (the worker draft and its tests said `meshblood.roles`; renamed so core types resolve without qualification). Controller fixes: generic role structs declare `+ Discard` on their type parameters (struct headers do not get it implicitly); duplicate REQ_TYPE_*/RESP_SERVER_LOGIN_OK constants removed from repeater (reused from base_chat_mesh.blood); explicit `.clone()`s for moved values; `mut r` on format_neighbors_reply; RepeaterCliFlags struct replacing two bool params; test expectations corrected against upstream (path_len zero-hop encoding, rate limiter initial window [0, secs), CayenneLPP addVoltage truncation 4.2f*100=419, telemetry order voltage/sensors/temp, fromHex("zz")=zeros, "get acl" fallthrough to CommonCLI "??: acl", uptime from loop-accumulated uptime_millis, ACL 6-byte pubkey prefix bytes).
+
+# Slice 19 draft — simple_repeater application role
+
+Status: authored for controller integration; uncompiled and unverified. Pinned MeshCore:
+`0ec908371c9e3e6c9244edff323990cfcf794a88`. Scope is `examples/simple_repeater/MyMesh.{h,cpp}`
+(271 + 1519 lines) and `examples/simple_repeater/RateLimiter.h` (22 lines). Arduino `main.cpp`
+is M5 and out of scope.
+
+Files:
+
+- `src/roles/repeater_mesh.blood` — `meshblood.roles` production translation.
+- `tests/unit/repeater_mesh_tests.blood` — 24 host tests with mock board/sensors/radio
+  driver/filesystem, shared `MockClock`/`MockRng`/`MockManager`/`MockRadio`/`MockRtc`/
+  `MeshTestHost`/`SimpleMeshTables`, and one full `MeshNode` + `MockRadio` loop test.
+
+## What upstream is
+
+`MyMesh : public mesh::Mesh, public CommonCLICallbacks` — the whole repeater: the Mesh hook
+overrides (`allowPacketForward`, retransmit delays, `onRecvPacket` region selection, anon/peer
+advert/path/control callbacks), the CommonCLI callback bodies (prefs save, adverts, stats,
+identity, regions, neighbours, temp radio), the ACL (`setperm`, `get acl`, login), the region
+load state machine, telemetry (CayenneLPP self entries + subscriber delta pushes), the packet
+log, neighbour table and the `loop()` (advert timers, temp radio, sensor read, lazy ACL save,
+uptime). `RateLimiter` is a 4-line window counter used for anonymous requests and discovery.
+
+It does **not** use `BaseChatMesh`: peer lookups come from the ACL through
+`searchPeersByHash`/`getPeerSharedSecret`, text messages are admin CLI commands, and the
+inherited `onGroupDataRecv`/`onAckRecv`/`onTraceRecv`/... are the empty Mesh defaults.
+
+## Blood shape
+
+`meshblood.roles.RepeaterMesh<F, B, S, K, G, C, M, A, D>` owns its services and state and
+implements `MeshHooks` + `HostServices`:
+
+| Param | Seam | Source |
+| --- | --- | --- |
+| `F` | `meshblood.core.FileStore` + `RepeaterFileOps` | prefs/ACL/regions/identity/log files; `remove_file`/`format_filesystem` (FileStore has neither) |
+| `B` | `RepeaterBoard` + `CliBoard` + `StatsBoard` | MainBoard: battery (both spellings), `get_mcu_temperature`, ADC multiplier, CLI board hooks |
+| `S` | `RepeaterSensors` + `CliSensors` | SensorManager: `query_sensors(perm_mask, dest)` appends LPP entries; CLI sensor settings/GPS |
+| `K` | `RtcClock` + `CliClock` | RTClib wall clock (read + set for the CLI) |
+| `G` | `Rng` | platform RNG |
+| `C` | `MillisecondClock` | uptime millis |
+| `M` | `PacketManager` + `OutboundTotal` | static pool; `get_outbound_total` is the upstream `_mgr->getOutboundTotal()` |
+| `A` | `AirtimeEstimator` | radio airtime for the retransmit delays |
+| `D` | `RepeaterRadioDriver` + `RadioDriverStats` | `radio_driver`: params/tx power/RX gain/reset + RSSI/SNR/packet counters |
+
+Two extra traits are declared next to the role: `RepeaterTables` (duplicate counters +
+`reset_stats`, implemented for `SimpleMeshTables`; the role's stats/flush/loop require
+`T: MeshTables + RepeaterTables`) and `RepeaterFileOps`. `RepeaterRadioSnapshot` is a
+`Radio` implementation carrying the cached noise floor so `StatsFormatHelper.format_radio_stats`
+can be called without the radio sibling; `RepeaterClock` is an `RtcClock` value snapshot used
+for `Mesh.create_advert` (the role may not pass itself and its own `rtc` field together).
+
+Storage layout is unchanged: identity `"${identity_dir}/_main.id"` (96 bytes, prv||pub through
+`LocalIdentity.write_to_stream`), `/prefs.json` + legacy `/com_prefs` through
+`CommonCli.load_prefs`/`save_prefs`, `/s_contacts` via `ClientACL`, `/regions2` via
+`RegionMap`, `/packet_log` text.
+
+## Public API (exact)
+
+`RepeaterMesh.new(move self_id, move rng, move clock, move mgr, move airtime, move rtc,
+move board, move sensors, move radio_driver, move fs)`;
+`RepeaterMesh.new_with_options(..., neighbour_capacity: u64, identity_dir: str,
+default_flood_scope_name: str)` (models `MAX_NEIGHBOURS`, the IdentityStore dir and the optional
+`DEFAULT_FLOOD_SCOPE_NAME`). Defaults reproduce the upstream constructor: 915/250/10/5/20 dBm,
+`airtime_factor` 1.0, `rx_delay_base` 0.0, `tx_delay_factor` 0.5, `direct_tx_delay_factor` 0.3,
+`advert_interval` 1 (2 min), `flood_advert_interval` 47 h, `flood_max`/`flood_max_unscoped` 64,
+`flood_max_advert` 8, `loop_detect` minimal, bridge defaults, name `"repeater"`, password
+`"password"`, `advert_loc_policy` prefs, `rx_boosted_gain` 1, FEM rx 1 / tx 0.
+
+```
+RepeaterMesh.begin(mut r)                                  // prefs, ACL, regions, default scope, radio params, timers, ADC
+RepeaterMesh.load_identity / save_identity / new_identity / load_or_create_identity
+RepeaterMesh.create_self_advert(mut r, mut m, mut d) -> Option<Packet>
+RepeaterMesh.send_self_advertisement(mut r, delay_millis: i32, flood: bool)
+RepeaterMesh.update_advert_timer / update_flood_advert_timer / is_hidden_node / has_pending_work
+RepeaterMesh.allow_packet_forward(r, pkt) / is_looped(r, pkt, max_counters)
+RepeaterMesh.get_retransmit_delay / get_direct_retransmit_delay / extra_ack_transmit_count / calc_rx_delay
+RepeaterMesh.put_neighbour / format_neighbors_reply / remove_neighbor
+RepeaterMesh.telem_reset / telem_add_voltage / telem_add_temperature / telem_query_sensors / telem_has_changed
+RepeaterMesh.search_peers / peer_secret / recv_advert / recv_anon_data / recv_peer_data /
+                recv_peer_path / recv_control_data
+RepeaterMesh.handle_login_req / handle_anon_regions_req / handle_anon_owner_req / handle_anon_clock_req
+RepeaterMesh.handle_request(mut r, client_idx, sender_timestamp, payload, recv_region, stats) -> Vec<u8>
+RepeaterMesh.handle_command_core(mut r, sender_timestamp, command, stats) -> str
+RepeaterMesh.handle_command(mut r, mut m, mut d, sender_timestamp, command) -> str   // answers, then flush
+RepeaterMesh.apply_cli / apply_temp_radio_params / start_regions_load / discover_request
+RepeaterMesh.flush(mut r, mut m, mut d)                    // ops -> requests -> sends
+RepeaterMesh.r#loop(mut r, mut m, mut d)                   // advert timers, temp radio, telemetry, lazy ACL, uptime
+RepeaterMesh.format_stats_reply / format_radio_stats_reply / format_packet_stats_reply
+RepeaterMesh.clear_stats / sync_radio / log_rx / log_tx / log_tx_fail / log_packet_line / dump_log_file
+RepeaterMesh.set_tx_power / set_rx_boosted_gain
+repeater_dispatch_stats(d, role_err, direct_dups, flood_dups) -> RepeaterDispatchStats
+repeater_make_cli(mut r, stats, regions_save_ok, rx_gain_ok) -> RepeaterCli
+repeater_send_flood_scoped / repeater_send_flood_reply
+repeater_recv_region / repeater_region_is_wildcard / repeater_cstr / repeater_log_date_time
+repeater_airtime_budget_factor / repeater_interference_threshold / repeater_cad_enabled /
+repeater_agc_reset_interval                     // prefs-driven DispatcherHost policy values
+lpp_data_size / lpp_multiplier / lpp_is_signed / lpp_get_float / lpp_put_float / repeater_find_telem_value
+RateLimiter.new(maximum, secs) / RateLimiter.allow(mut l, now)
+```
+
+Driver contract (M5): `MeshNode.begin`; each pass `MeshNode.r#loop` → `RepeaterMesh.r#loop` →
+`RepeaterMesh.flush`; `RepeaterMesh.sync_radio(role, radio)` next to the loop (noise floor/RSSI/
+SNR cache); local serial commands through `RepeaterMesh.handle_command` (timestamp 0);
+`RepeaterMesh.begin` after `MeshNode.begin`; identity through
+`load_or_create_identity` (the upstream `main.cpp` block) before `begin`.
+
+## CLI composition
+
+Blood rejects passing a struct together with its own fields, and `CommonCli.handle_command`
+takes callbacks plus prefs/board/sensors/regions/rtc as siblings. The role therefore builds a
+`RepeaterCli` snapshot per invocation (`repeater_make_cli`) implementing
+`CommonCliCallbacks`: the synchronous answers are rendered by the role before the call
+(stats-core/radio/packets, neighbours text, firmware strings, self id, pre-executed
+`erase`/`set radio.rxgain`/`region save` results) and every side effect is recorded as an
+intent that `RepeaterMesh.apply_cli` applies afterwards. `RepeaterMesh.handle_command_core`
+keeps the upstream `MyMesh::handleCommand` branches (region-load lines, `setperm`, `get acl`,
+`discover.neighbors`, the optional 3-byte `xx|` companion prefix) and then calls
+`CommonCli.handle_command`. Over-the-air admin CLI (`onPeerDataRecv` TXT) runs the same core
+with zeroed dispatcher stats (stats-* commands are serial-only upstream, gated on
+`sender_timestamp == 0`).
+
+## Deviations (also for the parity ledger)
+
+1. **Callbacks adapter.** `CommonCliCallbacks` is implemented by `RepeaterCli`, not by the
+   role, because the callback bodies need the role's dispatcher/tables/radio and cannot be
+   reached from a `c: Self` callback signature. Every upstream callback is present; effects
+   happen after `CommonCli.handle_command` returns instead of inside the callback.
+2. **Deferred send/ops intents.** Hooks cannot reach `Mesh<T>`/`Dispatcher`. Adverts, PATH
+   returns, datagrams, ACKs, control packets and telemetry pushes are recorded in
+   `pending_sends`; queued PEER REQs in `pending_requests` (served at flush so GET_STATUS sees
+   live counters/tables); `clear stats` and a late region save in `pending_ops`. `flush` builds
+   and sends them in the same pass, in order (ops → requests → sends). Upstream's NULL/short
+   checks are preserved: a refused build consumes the intent without sending.
+3. **`recv_pkt_region`.** `MyMesh::onRecvPacket` cannot be installed through the fixed
+   `MeshNodeHost`. The identical value (`find_match(pkt, REGION_DENY_FLOOD)` for transport
+   floods, wildcard unless denied for floods, NULL otherwise) is stored in
+   `filter_recv_flood_packet` (mut receiver, called before any forwarding decision) and cleared
+   on entry to the direct-packet hooks. Reply helpers take the region reference explicitly.
+4. **Statistics sources.** `_err_flags` lives in `Dispatcher`: role-level bits (`ERR_EVENT_DIAG1`
+   from a bad UTF-8 text) are kept in `role.err_events` and ORed with `d.err_flags` when the
+   stats snapshot is built. GET_STATUS duplicate counters come from
+   `RepeaterTables.repeater_*_dups()` (SimpleMeshTables). A `Dispatcher` snapshot
+   (`RepeaterDispatchStats`) carries air times, sent/recv counters and error flags; PEER REQs
+   are served at flush so those values are live.
+5. **Radio access.** The role does not own the radio sibling. Noise floor (stats,
+   `logRx`) comes from `sync_radio`'s cache; RSSI/SNR come from `RadioDriverStats` except the
+   packet log, which uses the cache like upstream's `_radio->getLastSNR/RSSI`. Upstream's
+   `_radio->getEstAirtimeFor` in the retransmit delays is `AirtimeEstimator`.
+6. **`erase`, `set radio.rxgain`, `region save` results.** These replies depend on a
+   synchronous result from storage/driver. The role performs the format / driver call /
+   `RegionMap.save` before `CommonCli.handle_command` and `RepeaterCli` echoes the result
+   (`format_file_system` itself returns false and is never reached). For `region save` the
+   map is unchanged by the command; the only difference is that the regions file is written
+   before `prefs.json` (upstream writes `discovery_mod_timestamp` + prefs first).
+7. **FileStore is whole-file.** `erase_log_file` uses `RepeaterFileOps.remove_file`; the packet
+   log is read/extended/written back (8 KiB cap, upstream appends); `dump_log_file` and
+   `get acl` append to `role.serial_log` (a `str`) for the platform serial instead of printing.
+   `format_filesystem` uses the M5 filesystem binding. `ClientACL` truncation semantics are
+   those of slice 15.
+8. **Identity store.** `load_identity`/`save_identity` read/write
+   `"${identity_dir}/_main.id"` directly through the role's `FileStore` (value filesystems
+   cannot hand ownership to `IdentityStore.new`, which consumes the store). Layout is the
+   `write_to_stream` 96-byte prv||pub order. `load_or_create_identity` reproduces main.cpp's
+   10-retry reserved-prefix loop using `Rng` seeds (`LocalIdentity.from_seed`).
+9. **CayenneLPP.** The external library is replaced by a 180-byte buffer with the same
+   `[channel, type, big-endian value]` records for `addVoltage` (0.01 V, LPP 116) and
+   `addTemperature` (0.1 C, LPP 103); `LPPDataHelpers` `getDataSize`/`getMultiplier`/`isSigned`/
+   `getFloat`/`putFloat` are ported for `telemHasChanged`/`findTelemValue`. `endianness` and
+   integer truncations match the upstream helpers. `querySensors` is the `RepeaterSensors` seam
+   (the sensor manager writes into the tail of the same buffer).
+10. **`MAX_NEIGHBOURS` / `DEFAULT_FLOOD_SCOPE_NAME` / `firmware` constants** are runtime role
+    options (capacity 50 default, as on heltec_v4; 0 disables the table) and module constants.
+    `neighbours` ordering uses stable selection/insertion sorts (upstream `std::sort` tie order
+    is unspecified). GET_NEIGHBOURS result buffer is 130 bytes, reply entries `prefix + 4 + 1`.
+11. **`isLooped` bounds.** A path window that would exceed the 64-byte path stops counting
+    instead of reading past the array (upstream reads `path` while `hash_count` says so).
+12. **`calc_rx_delay`** uses binary64 `pow` (upstream `pow(float,float)`) before truncation;
+    `rx_delay_base <= 0` returns 0 as upstream.
+13. **No `onRawDataRecv`/group/ack work** — upstream MyMesh leaves them as Mesh defaults; the
+    same six empty hooks are implemented.
+14. **`_logging` hooks.** `log_rx/log_tx/log_tx_fail/log_rx_raw` exist on the role with the
+    upstream line formats, but the fixed `MeshNodeHost` installs empty log hooks, so the packet
+    log is only reachable from a role-aware DispatcherHost adapter (M5 wiring note).
+
+## Guarded / out-of-scope regions
+
+- `WITH_RS232_BRIDGE` / `WITH_ESPNOW_BRIDGE` (`RS232Bridge`, `ESPNowBridge`, `bridge.*` calls in
+  `begin`/`loop`/`logRx`/`logTx`, `setBridgeState`, `restartBridge`, bridge capability bits in
+  the anon clock reply): **not translated**; `RepeaterCli` records `bridge_state`/`restart_bridge`
+  and the role ignores them; feature bits stay clear. CLI bridge prefs/commands still work
+  through `CommonCli` (build options are runtime `CommonCli` fields).
+- `USE_LR2021` `configSideDetectors`: not translated; callback records and returns false.
+- `ENV_INCLUDE_GPS == 1` `applyGpsPrefs()` and the GPS CLI aliases: the CLI part exists in
+  `CommonCli`; `begin` omits the sensor apply (M5).
+- `board.attachDynamicPrefs(_prefs.getCustom())`: M5 board binding.
+- Arduino/SPIFFS/LittleFS/InternalFS specifics, `Serial`, display and `main.cpp`: M5.
+- `MESH_DEBUG*` prints: omitted, as elsewhere in the translation.
+
+## Tests (`tests/unit/repeater_mesh_tests.blood`, 20)
+
+`repeater:` RateLimiter window; advert bytes (type/name/lat-lon, pubkey prefix, allocation);
+constructor defaults + ver/role/board CLI; allow_packet_forward (scope NULL, disable_fwd, hop
+limit 64, loop detect minimal/strict/off); retransmit/direct delays (bounds, RNG draw,
+factor 0), extra acks, calc_rx_delay; setperm + get acl + serial-only gate; lazy ACL save on
+timer; region CLI (put/save/default/list/remove/def) and disk write; region load indented lines
+(flags 'F'); stats-core/radio/packets strings; REQ_TYPE_GET_STATUS 60-byte reply fields;
+telemetry reply (voltage, temperature, guest mask, sensor entry); login (13 bytes, admin,
+replay, wrong password); anon clock/owner + 4-per-window limiter + disable_fwd bit; peer REQ
+queued → flush PATH return (priority 1, 300 ms, last_req_timestamp); admin CLI over the air
+(CLI_DATA datagram, 600 ms, echo guard, plain-text ACK 200 ms); non-admin ignored, bad UTF-8
+sets ERR_EVENT_DIAG1; control DISCOVER_REQ → zero-hop response with widened delay, hidden node
+refusal; neighbours (record/format/GET_NEIGHBOURS/remove); advert reception rules (zero-hop,
+1-hop, chat type); loop local advert timer; advert.zerohop/advert CLI; prefs + identity
+persistence across `begin`; MeshNode + MockRadio end-to-end (flood advert → neighbour, forward
+queued with self hash). All inputs are synthetic seeds and mock services. None was compiled or
+executed by the author.

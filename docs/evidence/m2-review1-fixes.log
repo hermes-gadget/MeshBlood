@@ -1,0 +1,17 @@
+# M2 review 1 fix record (controller run) — Astra blocking findings B1-B4
+# date: 2027-01-01T19:34:51Z
+# compiler: /tmp/blood-cb
+# ---
+# B1 StaticPoolPacketManager (production queue): tests/unit/static_pool_packet_manager_tests.blood
+ok listed=0 picked=14 executed=0 passed=14 failed=0 skipped=0 refused=0 cached=14
+# B2 host services + MeshNode: dispatcher + differential:
+ok listed=0 picked=41 executed=0 passed=41 failed=0 skipped=0 refused=0 cached=41
+# mesh_node + mesh + mesh differential:
+ok listed=0 picked=28 executed=0 passed=28 failed=0 skipped=0 refused=0 cached=28
+# B3 mut-pkt hooks + ACK mark test, B4 32-bit rollover tests are inside the runs above
+# whole unit suite:
+ok listed=0 picked=200 executed=0 passed=200 failed=0 skipped=0 refused=0 cached=200
+# ---
+# check: ok on src/core/dispatcher.blood src/core/mesh.blood src/core/mesh_node.blood src/core/static_pool_packet_manager.blood
+# lint: clean except advice unmarked_copy on MeshNodeCore and the pre-existing manual_for_else x2 on SimpleMeshTables
+# controller fix after worker report: DispatcherHost.get_cad_fail_retry_delay now mut receiver so MeshNodeHost implements Mesh::getCADFailRetryDelay (rng_next_int(1,4)*120) instead of the 200 ms default

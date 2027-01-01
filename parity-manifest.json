@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T18:59:38Z",
+  "generated_at": "2027-01-01T19:35:20Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T18:59:38Z"
+    "latest_observed_checked_at": "2027-01-01T19:35:20Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -133,8 +133,8 @@
     "entries": 988,
     "lines": 128411,
     "by_status": {
-      "inventoried": 976,
-      "host verified": 12
+      "inventoried": 974,
+      "host verified": 14
     },
     "by_subsystem": {
       "arch:esp32": {
@@ -2262,7 +2262,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": "0fdda6bb6659896b9bc8f3cf4e65dac302ca8de5",
-      "notes": "Host-verified at 0fdda6b: 38 mock unit tests + 1 differential scenario test; blood check and lint clean (0 findings).",
+      "notes": "Host-verified at 09e1410 + differential at 07b03f5; reworked at ce6ec77 for Astra M2 review 1: clock/RNG/manager via HostServices (h.now_ms/h.pkt_*), 32-bit target-width millis comparisons (B4), action_retransmit_delayed unmasked (non-blocking). DispatcherHost.get_cad_fail_retry_delay has a mut receiver.",
       "upstream_blob": "c0610b7f8a7238353dc6b05aee217dfaa0cd23ea"
     },
     {
@@ -2335,7 +2335,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "Partial at 0fdda6b: interfaces + Dispatcher translated and host-tested; the four role-facing PacketManager methods are still to come with the Mesh slice.",
+      "notes": "Host-verified at ce6ec77: Dispatcher.h fully covered incl. the four role-facing PacketManager methods, now implemented on StaticPoolPacketManager.",
       "upstream_blob": "f99413c6513320c0a0424ce42e73c329d7b3a573"
     },
     {
@@ -2535,7 +2535,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": "b6a0c43733f5c3f468a4860ed662fe5165843e68",
-      "notes": "Host-verified at 09e1410 + differential at 07b03f5: 21 mesh tests, 175/175 suite, and a 11-step (A..K) replay of tools/oracle/mesh_oracle.cpp (unmodified Mesh.cpp/Dispatcher.cpp/Packet.cpp/Utils.cpp/Identity.cpp/lib/ed25519). Whole suite 176/176 with the differential test.",
+      "notes": "Host-verified at 09e1410 + differential at 07b03f5; reworked at ce6ec77 for Astra M2 review 1: Mesh functions take services through the host (HostServices), on_* hooks take mut pkt (B3, upstream Packet*), MeshNode adapter (src/core/mesh_node.blood) integrates the receive path with Dispatcher.r#loop (B2).",
       "upstream_blob": "9dc42f0b04b59f8b70b91f611eda7d2078d71cc8"
     },
     {
@@ -2586,7 +2586,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": "b6a0c43733f5c3f468a4860ed662fe5165843e68",
-      "notes": "Host-verified at b6a0c43.",
+      "notes": "Host-verified at ce6ec77 (MeshNode adapter + mut hooks as for CORE-0005).",
       "upstream_blob": "22bb5c6d5924fe0c183cc4ce69816f9bb0a78041"
     },
     {
@@ -4445,19 +4445,39 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 130,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
+      "behaviour": "Complete: PacketQueue (add/get with priority+32-bit schedule selection/count_before 0xFFFFFFFF sentinel/count/packet_at/remove_by_idx) and StaticPoolPacketManager (unused/send/rx queues, alloc_new, free, queue_outbound, get_next_outbound, get_outbound_count, get_outbound_total, get_free_count, get_outbound_by_idx, remove_outbound_by_idx, queue_inbound, get_next_inbound) plus impl PacketManager. Vec<Packet> replaces Packet* arrays; NULL guards dropped (Packet is never null).",
+      "destination": "src/core/static_pool_packet_manager.blood",
+      "symbols": [
+        "meshblood.core.PacketQueue",
+        "meshblood.core.StaticPoolPacketManager"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.spm: a full inbound queue returns the packet to the unused pool",
+        "meshblood.tests.spm: a full send queue returns the packet to the unused pool",
+        "meshblood.tests.spm: alloc_new returns None when the pool is exhausted",
+        "meshblood.tests.spm: count_before excludes future entries",
+        "meshblood.tests.spm: count_before treats 0xFFFFFFFF as the count-all sentinel",
+        "meshblood.tests.spm: get_next_outbound waits for scheduled_for",
+        "meshblood.tests.spm: get_outbound_total counts entries scheduled in the future",
+        "meshblood.tests.spm: outbound_at reports whether an index is in range",
+        "meshblood.tests.spm: pool alloc and free keep get_free_count accurate",
+        "meshblood.tests.spm: queue_inbound and get_next_inbound honour the schedule and insertion order",
+        "meshblood.tests.spm: queue_outbound keeps insertion order for equal priorities",
+        "meshblood.tests.spm: queue_outbound serves the lowest priority value first",
+        "meshblood.tests.spm: remove_outbound_by_idx returns the entry and shifts later ones",
+        "meshblood.tests.spm: schedule arithmetic wraps at 32 bits"
+      ],
+      "evidence": [
+        "docs/evidence/m2-review1-fixes.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "ce6ec771262dab8d748d902be6d71104786adfb2",
+      "notes": "Host-verified at ce6ec77: 14 static_pool tests; whole suite 200/200. Added for Astra M2 review 1 finding B1.",
       "upstream_blob": "8a8eefe8cf4ea8c0d3914230fd9416d65685e16c"
     },
     {
@@ -4468,19 +4488,39 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 40,
-      "status": "inventoried",
+      "status": "host verified",
       "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
+      "behaviour": "Complete: PacketQueue and StaticPoolPacketManager interfaces (constructor, all methods) as above.",
+      "destination": "src/core/static_pool_packet_manager.blood",
+      "symbols": [
+        "meshblood.core.PacketQueue",
+        "meshblood.core.StaticPoolPacketManager"
+      ],
       "roles": [],
       "platforms": [],
       "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "tests": [
+        "meshblood.tests.spm: a full inbound queue returns the packet to the unused pool",
+        "meshblood.tests.spm: a full send queue returns the packet to the unused pool",
+        "meshblood.tests.spm: alloc_new returns None when the pool is exhausted",
+        "meshblood.tests.spm: count_before excludes future entries",
+        "meshblood.tests.spm: count_before treats 0xFFFFFFFF as the count-all sentinel",
+        "meshblood.tests.spm: get_next_outbound waits for scheduled_for",
+        "meshblood.tests.spm: get_outbound_total counts entries scheduled in the future",
+        "meshblood.tests.spm: outbound_at reports whether an index is in range",
+        "meshblood.tests.spm: pool alloc and free keep get_free_count accurate",
+        "meshblood.tests.spm: queue_inbound and get_next_inbound honour the schedule and insertion order",
+        "meshblood.tests.spm: queue_outbound keeps insertion order for equal priorities",
+        "meshblood.tests.spm: queue_outbound serves the lowest priority value first",
+        "meshblood.tests.spm: remove_outbound_by_idx returns the entry and shifts later ones",
+        "meshblood.tests.spm: schedule arithmetic wraps at 32 bits"
+      ],
+      "evidence": [
+        "docs/evidence/m2-review1-fixes.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "ce6ec771262dab8d748d902be6d71104786adfb2",
+      "notes": "Host-verified at ce6ec77.",
       "upstream_blob": "f63700e519a451a5e2cd99c474f8aa42fb8d920f"
     },
     {

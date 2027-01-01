@@ -56,7 +56,13 @@ pub trait RtcClock {
 // Upstream Mesh.h class Mesh virtual hooks. These are the calls Mesh.cpp makes back into the
 // role (a repeater, a room server, a companion, ...) while routing a received packet and while
 // preparing a retransmission. Parameter notes from Mesh.h:
-//  * `pkt` is always the packet being processed; the role may read it freely.
+//  * `pkt` is the packet being processed. Hooks whose upstream parameter is the non-const
+//    `mesh::Packet*` take `mut pkt: Packet`, mirroring upstream's mutable pointer: the role
+//    may mutate the packet, e.g. call `mark_do_not_retransmit` from `on_ack_recv` (upstream
+//    BaseChatMesh::onAckRecv does this before Mesh routes the ACK, so a matched ACK is not
+//    retransmitted). The hooks that upstream declares with `const Packet*` keep a read
+//    borrow: allow_packet_forward, get_retransmit_delay and get_direct_retransmit_delay;
+//    filter_recv_flood_packet also keeps a read borrow.
 //  * `secret` slices hold the ECDH shared secret (PUB_KEY_SIZE = 32 bytes).
 //  * `data` / `extra` / `path` slices carry upstream's (pointer, len) pairs; the slice length
 //    already bounds the bytes that were actually received or decoded.
@@ -112,48 +118,48 @@ pub trait MeshHooks {
     // `sender_idx` is a peer index from search_peers_by_hash; `secret` is the shared secret
     // (handy for sending a response); `data` is the decrypted payload. May arrive multiple
     // times per sender/message id through different routes.
-    fn on_peer_data_recv(mut h: Self, pkt: Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8]);
+    fn on_peer_data_recv(mut h: Self, mut pkt: Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8]);
 
     // Upstream Mesh::onTraceRecv(Packet*, uint32_t tag, uint32_t auth_code, uint8_t flags,
     // const uint8_t* path_snrs, const uint8_t* path_hashes, uint8_t path_len) { } (empty): a
     // TRACE packet has reached the end of its given path (possibly initiated by another node).
     // `path_snrs` holds one SNR*4 byte per hop and `path_hashes` one hash per hop, both
     // `path_len` bytes long.
-    fn on_trace_recv(mut h: Self, pkt: Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8);
+    fn on_trace_recv(mut h: Self, mut pkt: Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8);
 
     // Upstream Mesh::onPeerPathRecv(Packet*, int sender_idx, const uint8_t* secret, uint8_t*
     // path, uint8_t path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len) ->
     // false: a path TO peer `sender_idx` has been received (with optional `extra` data
     // encoded). Return true when the path is accepted and a reciprocal path should be sent.
     // May arrive multiple times per sender through different routes.
-    fn on_peer_path_recv(mut h: Self, pkt: Packet, sender_idx: i64, secret: [u8], path: [u8], path_len: u8, extra_type: u8, extra: [u8]) -> bool;
+    fn on_peer_path_recv(mut h: Self, mut pkt: Packet, sender_idx: i64, secret: [u8], path: [u8], path_len: u8, extra_type: u8, extra: [u8]) -> bool;
 
     // Upstream Mesh::onAdvertRecv(Packet*, const Identity& id, uint32_t timestamp, const
     // uint8_t* app_data, size_t app_data_len) { } (empty): a new incoming advertisement. May
     // arrive multiple times per id/timestamp through different routes.
-    fn on_advert_recv(mut h: Self, pkt: Packet, id: Identity, timestamp: u32, app_data: [u8]);
+    fn on_advert_recv(mut h: Self, mut pkt: Packet, id: Identity, timestamp: u32, app_data: [u8]);
 
     // Upstream Mesh::onAnonDataRecv(Packet*, const uint8_t* secret, const Identity& sender,
     // uint8_t* data, size_t len) { } (empty): a decrypted (now plain) data packet. `secret` is
     // the ECDH shared secret, `sender` the public key the sender supplied, `data` the
     // decrypted payload. May arrive multiple times per sender/contents through different
     // routes.
-    fn on_anon_data_recv(mut h: Self, pkt: Packet, secret: [u8], sender: Identity, data: [u8]);
+    fn on_anon_data_recv(mut h: Self, mut pkt: Packet, secret: [u8], sender: Identity, data: [u8]);
 
     // Upstream Mesh::onPathRecv(Packet*, Identity& sender, uint8_t* path, uint8_t path_len,
     // uint8_t extra_type, uint8_t* extra, uint8_t extra_len) { } (empty): a path TO `sender`
     // has been received (with optional `extra` data encoded). May arrive multiple times per
     // sender through different routes. Declared upstream but never called by Mesh.cpp
     // (contract note); implemented for completeness.
-    fn on_path_recv(mut h: Self, pkt: Packet, sender: Identity, path: [u8], path_len: u8, extra_type: u8, extra: [u8]);
+    fn on_path_recv(mut h: Self, mut pkt: Packet, sender: Identity, path: [u8], path_len: u8, extra_type: u8, extra: [u8]);
 
     // Upstream Mesh::onControlDataRecv(Packet*) { } (empty): a control packet (direct,
     // zero-hop) has been received.
-    fn on_control_data_recv(mut h: Self, pkt: Packet);
+    fn on_control_data_recv(mut h: Self, mut pkt: Packet);
 
     // Upstream Mesh::onRawDataRecv(Packet*) { } (empty): a packet with
     // PAYLOAD_TYPE_RAW_CUSTOM has been received.
-    fn on_raw_data_recv(mut h: Self, pkt: Packet);
+    fn on_raw_data_recv(mut h: Self, mut pkt: Packet);
 
     // Upstream Mesh::searchChannelsByHash(const uint8_t* hash, GroupChannel channels[], int
     // max_matches) -> 0 ("not found"): fill `channels` with up to `max_matches` matching
@@ -166,12 +172,12 @@ pub trait MeshHooks {
     // `typ` is PAYLOAD_TYPE_GRP_TXT or PAYLOAD_TYPE_GRP_DATA, `channel` the matching
     // GroupChannel, `data` the decrypted payload. The same payload may arrive multiple times
     // through different routes.
-    fn on_group_data_recv(mut h: Self, pkt: Packet, typ: u8, channel: GroupChannel, data: [u8]);
+    fn on_group_data_recv(mut h: Self, mut pkt: Packet, typ: u8, channel: GroupChannel, data: [u8]);
 
     // Upstream Mesh::onAckRecv(Packet*, uint32_t ack_crc) { } (empty): a simple ACK packet has
     // been received; `ack_crc` is the 4-byte CRC of the packet being acknowledged. The same
     // ACK may arrive multiple times through different routes.
-    fn on_ack_recv(mut h: Self, pkt: Packet, ack_crc: u32);
+    fn on_ack_recv(mut h: Self, mut pkt: Packet, ack_crc: u32);
 }
 
 // ── Upstream Mesh.cpp default bodies (traits have no default bodies) ──────────

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.26 — 2027-01-01 (M2 review 1 fixes)
+
+- `src/core/static_pool_packet_manager.blood`: production `PacketQueue` + `StaticPoolPacketManager`
+  (upstream `src/helpers/StaticPoolPacketManager.{h,cpp}`) implementing `PacketManager` (14 tests).
+- `HostServices` trait (dispatcher.blood): clock, RNG and packet manager are now carried by the
+  host; Dispatcher and Mesh functions take `(d, h[, r])` with no separate c/g/mgr parameters.
+- `src/core/mesh_node.blood`: production adapter for the upstream `Mesh::onRecvPacket` override —
+  `MeshNodeCore` (role + services), `MeshNodeHost` (`DispatcherHost`) and `MeshNode` (host +
+  dispatcher + radio with disjoint-field `begin`/`r#loop`); 3 integration tests drive real advert
+  frames through `Dispatcher.r#loop`.
+- `MeshHooks` `on_*` hooks take `mut pkt` (upstream non-const `Packet*`) so roles can mark packets
+  do-not-retransmit; ACK-marking test added.
+- Dispatcher time maths at the 32-bit target word (`(long)(now - timestamp) > 0`,
+  `future_millis` wraps at 32 bits) with rollover tests; `action_retransmit_delayed` ORs the delay
+  unmasked like upstream.
+- Ledger: `HELP-0047`/`HELP-0048` (StaticPoolPacketManager) host verified; CORE-0001/0002/0005/0006
+  notes updated. 200/200 tests. Evidence: `docs/evidence/m2-review1-fixes.log`.
+
 ## 0.0.25 — 2027-01-01 (slice 8: RNG::nextInt, SimpleMeshTables storage)
 
 - `Rng` trait now mirrors upstream `class RNG` (random only); `RNG::nextInt` is

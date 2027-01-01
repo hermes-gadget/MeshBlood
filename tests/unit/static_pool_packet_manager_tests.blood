@@ -1,0 +1,277 @@
+// Unit tests for meshblood.core.PacketQueue and meshblood.core.StaticPoolPacketManager.
+// Oracle: upstream src/helpers/StaticPoolPacketManager.{h,cpp} (pinned 0ec9083).
+// Authored against the translation; NOT compiled or run by the author (the controller compiles
+// and records the result). Packets are told apart by payload[0] (tag >= 1), so a 0 tag from
+// spm_tag_of means "no packet".
+namespace meshblood.tests;
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+priv fn spm_make_pkt(tag: u8) -> meshblood.core.Packet {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.payload_len = 1u16
+    p.payload[0] = tag
+    p
+}
+
+// payload[0] of the packet a queue handed back, or 0 for Option.None. Takes the Option by
+// `move` so the packet is read where it is, not copied.
+priv fn spm_tag_of(move o: Option<meshblood.core.Packet>) -> u8 {
+    if o is .Some(p) {
+        return p.payload[0]
+    }
+    0u8
+}
+
+// alloc_new + tag + queue_outbound(priority, scheduled_for): setup for the outbound tests.
+priv fn spm_queue_tagged(mut m: meshblood.core.StaticPoolPacketManager, tag: u8, priority: u8, scheduled_for: u64) {
+    let op: Option<meshblood.core.Packet> = m.alloc_new()
+    match op {
+        .Some(p) => {
+            p.payload_len = 1u16
+            p.payload[0] = tag
+            m.queue_outbound(move p, priority, scheduled_for)
+        },
+        .None => {}
+    }
+}
+
+// alloc_new + tag + queue_inbound(scheduled_for): setup for the inbound tests.
+priv fn spm_inbound_tagged(mut m: meshblood.core.StaticPoolPacketManager, tag: u8, scheduled_for: u64) {
+    let op: Option<meshblood.core.Packet> = m.alloc_new()
+    match op {
+        .Some(p) => {
+            p.payload_len = 1u16
+            p.payload[0] = tag
+            m.queue_inbound(move p, scheduled_for)
+        },
+        .None => {}
+    }
+}
+
+// ── pool ─────────────────────────────────────────────────────────────────────
+
+test "spm: pool alloc and free keep get_free_count accurate" {
+    let m: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(3u64)
+    assert m.get_free_count() == 3i64
+    let a: Option<meshblood.core.Packet> = m.alloc_new()
+    assert m.get_free_count() == 2i64
+    match a {
+        .Some(p) => {
+            m.free(move p)
+        },
+        .None => {}
+    }
+    assert m.get_free_count() == 3i64
+
+    // freeing past capacity drops the packet (upstream's double-free guard)
+    let x: meshblood.core.Packet = spm_make_pkt(7u8)
+    let y: meshblood.core.Packet = spm_make_pkt(8u8)
+    m.free(move x)
+    m.free(move y)
+    assert m.get_free_count() == 3i64
+}
+
+test "spm: alloc_new returns None when the pool is exhausted" {
+    let m: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(2u64)
+    let a: Option<meshblood.core.Packet> = m.alloc_new()
+    let b: Option<meshblood.core.Packet> = m.alloc_new()
+    assert m.get_free_count() == 0i64
+    let c: Option<meshblood.core.Packet> = m.alloc_new()
+    assert c is .None
+    assert m.get_free_count() == 0i64
+
+    // a and b were real pool packets: handing them back refills the pool
+    match a {
+        .Some(p) => {
+            m.free(move p)
+        },
+        .None => {}
+    }
+    match b {
+        .Some(q) => {
+            m.free(move q)
+        },
+        .None => {}
+    }
+    assert m.get_free_count() == 2i64
+}
+
+// ── outbound priority / schedule ─────────────────────────────────────────────
+
+test "spm: queue_outbound serves the lowest priority value first" {
+    let m: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(4u64)
+    spm_queue_tagged(mut m, 1u8, 2u8, 0u64)
+    spm_queue_tagged(mut m, 2u8, 0u8, 0u64)
+    spm_queue_tagged(mut m, 3u8, 1u8, 0u64)
+    assert m.get_free_count() == 1i64
+    assert m.get_outbound_total() == 3i64
+
+    assert spm_tag_of(m.get_next_outbound(0u64)) == 2u8
+    assert spm_tag_of(m.get_next_outbound(0u64)) == 3u8
+    assert m.get_outbound_total() == 1i64
+    assert spm_tag_of(m.get_next_outbound(0u64)) == 1u8
+    assert m.get_outbound_total() == 0i64
+    assert spm_tag_of(m.get_next_outbound(0u64)) == 0u8
+}
+
+test "spm: queue_outbound keeps insertion order for equal priorities" {
+    let m: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(3u64)
+    spm_queue_tagged(mut m, 1u8, 1u8, 0u64)
+    spm_queue_tagged(mut m, 2u8, 1u8, 0u64)
+    spm_queue_tagged(mut m, 3u8, 1u8, 0u64)
+    assert spm_tag_of(m.get_next_outbound(0u64)) == 1u8
+    assert spm_tag_of(m.get_next_outbound(0u64)) == 2u8
+    assert spm_tag_of(m.get_next_outbound(0u64)) == 3u8
+}
+
+test "spm: get_next_outbound waits for scheduled_for" {
+    let m: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(2u64)
+    spm_queue_tagged(mut m, 5u8, 0u8, 100u64)
+    assert spm_tag_of(m.get_next_outbound(99u64)) == 0u8
+    assert m.get_outbound_count(99u64) == 0i64
+    assert m.get_outbound_total() == 1i64
+
+    // due at now == sched (sched - now == 0 is not "future")
+    assert spm_tag_of(m.get_next_outbound(100u64)) == 5u8
+    assert m.get_outbound_total() == 0i64
+    assert spm_tag_of(m.get_next_outbound(100u64)) == 0u8
+}
+
+test "spm: count_before excludes future entries" {
+    let m: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(3u64)
+    spm_queue_tagged(mut m, 1u8, 0u8, 50u64)
+    spm_queue_tagged(mut m, 2u8, 0u8, 150u64)
+    spm_queue_tagged(mut m, 3u8, 0u8, 100u64)
+    assert m.get_outbound_count(49u64) == 0i64
+    assert m.get_outbound_count(50u64) == 1i64
+    assert m.get_outbound_count(100u64) == 2i64
+    assert m.get_outbound_count(150u64) == 3i64
+    assert m.get_outbound_total() == 3i64
+}
+
+test "spm: count_before treats 0xFFFFFFFF as the count-all sentinel" {
+    let m: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(3u64)
+    spm_queue_tagged(mut m, 1u8, 0u8, 10u64)
+    spm_queue_tagged(mut m, 2u8, 0u8, 20u64)
+    spm_queue_tagged(mut m, 3u8, 0u8, 30u64)
+    assert m.get_outbound_count(15u64) == 1i64
+    // without the sentinel 0xFFFFFFFF would read as "all three are in the future"
+    assert m.get_outbound_count(0xFFFFFFFEu64) == 0i64
+    assert m.get_outbound_count(0xFFFFFFFFu64) == 3i64
+    assert m.get_outbound_total() == 3i64
+}
+
+test "spm: get_outbound_total counts entries scheduled in the future" {
+    let m: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(2u64)
+    spm_queue_tagged(mut m, 1u8, 0u8, 4000u64)
+    spm_queue_tagged(mut m, 2u8, 0u8, 9000u64)
+    assert m.get_outbound_count(100u64) == 0i64
+    assert m.get_outbound_total() == 2i64
+    assert m.get_free_count() == 0i64
+}
+
+// ── role-facing accessors ────────────────────────────────────────────────────
+
+test "spm: remove_outbound_by_idx returns the entry and shifts later ones" {
+    let m: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(3u64)
+    spm_queue_tagged(mut m, 1u8, 0u8, 0u64)
+    spm_queue_tagged(mut m, 2u8, 0u8, 0u64)
+    spm_queue_tagged(mut m, 3u8, 0u8, 0u64)
+    assert m.outbound_at(1i64)
+
+    let removed: Option<meshblood.core.Packet> = m.remove_outbound_by_idx(1i64)
+    assert spm_tag_of(removed) == 2u8
+    assert m.get_outbound_total() == 2i64
+
+    // out-of-range indexes return None and leave the queue alone
+    let past: Option<meshblood.core.Packet> = m.remove_outbound_by_idx(2i64)
+    assert past is .None
+    let neg: Option<meshblood.core.Packet> = m.remove_outbound_by_idx(0i64 - 1i64)
+    assert neg is .None
+    assert m.get_outbound_total() == 2i64
+
+    // the entries that followed the removed one moved down: 1 then 3
+    assert m.outbound_at(1i64)
+    assert !m.outbound_at(2i64)
+    assert spm_tag_of(m.get_next_outbound(0u64)) == 1u8
+    assert spm_tag_of(m.get_next_outbound(0u64)) == 3u8
+    assert m.get_outbound_total() == 0i64
+}
+
+test "spm: outbound_at reports whether an index is in range" {
+    let m: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(1u64)
+    assert !m.outbound_at(0i64)
+    assert !m.outbound_at(0i64 - 1i64)
+    spm_queue_tagged(mut m, 1u8, 0u8, 0u64)
+    assert m.outbound_at(0i64)
+    assert !m.outbound_at(1i64)
+    assert !m.outbound_at(0i64 - 1i64)
+}
+
+// ── full queues recycle the packet ───────────────────────────────────────────
+
+test "spm: a full send queue returns the packet to the unused pool" {
+    let m: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(1u64)
+    spm_queue_tagged(mut m, 1u8, 0u8, 0u64)
+    assert m.get_free_count() == 0i64
+    assert m.get_outbound_total() == 1i64
+
+    // a packet the pool never handed out: upstream's queueOutbound frees it when send_queue is full
+    let extra: meshblood.core.Packet = spm_make_pkt(9u8)
+    m.queue_outbound(move extra, 0u8, 0u64)
+    assert m.get_outbound_total() == 1i64
+    assert m.get_free_count() == 1i64
+    assert spm_tag_of(m.alloc_new()) == 9u8
+}
+
+// ── inbound ──────────────────────────────────────────────────────────────────
+
+test "spm: queue_inbound and get_next_inbound honour the schedule and insertion order" {
+    let m: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(3u64)
+    spm_inbound_tagged(mut m, 1u8, 100u64)
+    spm_inbound_tagged(mut m, 2u8, 100u64)
+    spm_inbound_tagged(mut m, 3u8, 200u64)
+    assert m.get_free_count() == 0i64
+    assert m.get_outbound_total() == 0i64
+
+    assert spm_tag_of(m.get_next_inbound(99u64)) == 0u8
+    // inbound entries all carry priority 0, so equal schedules keep insertion order
+    assert spm_tag_of(m.get_next_inbound(100u64)) == 1u8
+    assert spm_tag_of(m.get_next_inbound(100u64)) == 2u8
+    assert spm_tag_of(m.get_next_inbound(199u64)) == 0u8
+    assert spm_tag_of(m.get_next_inbound(200u64)) == 3u8
+    assert spm_tag_of(m.get_next_inbound(200u64)) == 0u8
+}
+
+test "spm: a full inbound queue returns the packet to the unused pool" {
+    let m: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(1u64)
+    spm_inbound_tagged(mut m, 1u8, 0u64)
+    assert m.get_free_count() == 0i64
+
+    let extra: meshblood.core.Packet = spm_make_pkt(6u8)
+    m.queue_inbound(move extra, 0u64)
+    assert m.get_free_count() == 1i64
+    assert spm_tag_of(m.alloc_new()) == 6u8
+    assert spm_tag_of(m.get_next_inbound(0u64)) == 1u8
+}
+
+// ── 32-bit millisecond wrap ──────────────────────────────────────────────────
+
+test "spm: schedule arithmetic wraps at 32 bits" {
+    let m: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(2u64)
+    spm_queue_tagged(mut m, 1u8, 0u8, 5u64)
+    spm_queue_tagged(mut m, 2u8, 0u8, 0xFFFFFFF0u64)
+
+    // now = 0xFFFFFFF0: sched 5 is 21 ms ahead (future), sched 0xFFFFFFF0 is due
+    assert m.get_outbound_count(0xFFFFFFF0u64) == 1i64
+    assert spm_tag_of(m.get_next_outbound(0xFFFFFFF0u64)) == 2u8
+    assert spm_tag_of(m.get_next_outbound(0xFFFFFFF0u64)) == 0u8
+    assert m.get_outbound_total() == 1i64
+    assert spm_tag_of(m.get_next_outbound(5u64)) == 1u8
+
+    // now = 5: sched 0xFFFFFFF0 is on the other side of the wrap and already due
+    let m2: meshblood.core.StaticPoolPacketManager = meshblood.core.StaticPoolPacketManager.new(1u64)
+    spm_queue_tagged(mut m2, 3u8, 0u8, 0xFFFFFFF0u64)
+    assert spm_tag_of(m2.get_next_outbound(5u64)) == 3u8
+}

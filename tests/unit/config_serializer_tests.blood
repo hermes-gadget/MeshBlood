@@ -1,0 +1,485 @@
+// Unit tests for slice 13: meshblood.core.ConfigSerializer, ConfigSerializerHooks,
+// ConfigContext and meshblood.core.DynamicConfigSerializer.
+// Contract: docs/contract-drafts/slice13.md.
+// Expected behaviour: upstream test/test_config_serializer/test_config_serializer.cpp at
+// 0ec908371c9e3e6c9244edff323990cfcf794a88 — all 15 TEST cases in snake_case — plus extra
+// cases for the def overloads (f32, f64, bool, blob, narrow ints, nested object, dirty flag)
+// the upstream test does not reach.
+// Authored against the contract; NOT compiled or run by the author (the controller compiles
+// and records the result).
+namespace meshblood.tests;
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+// A 16-byte NUL-padded name buffer holding `text` (upstream strcpy into char name[16]).
+priv fn cfg_name(text: str) -> [u8; 16] {
+    let b: [u8; 16] = [0u8; 16]
+    let n: u64 = if text.len() > 15u64 { 15u64 } else { text.len() }
+    let i: u64 = 0u64
+    while i < n {
+        b[i] = text.byte(i)
+        i += 1u64
+    }
+    b
+}
+
+// True when the stream output is exactly the bytes of `expected`.
+priv fn cfg_out_is(out: [u8], expected: str) -> bool {
+    if out.len() != expected.len() { return false }
+    let i: u64 = 0u64
+    while i < out.len() {
+        if out[i] != expected.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+// True when a 16-byte name buffer holds exactly `text`, then NUL padding to 16 bytes.
+priv fn cfg_name_is(buf: [u8; 16], text: str) -> bool {
+    if text.len() > 15u64 { return false }
+    let i: u64 = 0u64
+    while i < text.len() {
+        if buf[i] != text.byte(i) { return false }
+        i += 1u64
+    }
+    while i < 16u64 {
+        if buf[i] != 0u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+// True when a NUL-terminated byte buffer holds exactly `text`: the bytes, then a 0.
+priv fn cfg_cstr_is(buf: [u8], text: str) -> bool {
+    if text.len() + 1u64 > buf.len() { return false }
+    let i: u64 = 0u64
+    while i < text.len() {
+        if buf[i] != text.byte(i) { return false }
+        i += 1u64
+    }
+    buf[text.len()] == 0u8
+}
+
+// A MemoryStream whose input holds `text` (the read side of a load test).
+priv fn cfg_reader(text: str) -> meshblood.core.MemoryStream {
+    let ms: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    let i: u64 = 0u64
+    while i < text.len() {
+        ms.input.push(text.byte(i))
+        i += 1u64
+    }
+    ms
+}
+
+// ── hook structs ─────────────────────────────────────────────────────────────
+
+// Upstream TestStruct: int32_t age, uint8_t flags, char name[16]. `dirty` is upstream's
+// ConfigSerializer::_dirty member, which every hook struct carries.
+@derive(Copy)
+pub struct CfgTestStruct {
+    pub age: i32,
+    pub flags: u8,
+    pub name: [u8; 16],
+    pub dirty: bool,
+}
+
+impl meshblood.core.ConfigSerializerHooks for CfgTestStruct {
+    fn structure(mut h: Self, mut c: meshblood.core.ConfigContext) {
+        c.def_i32("age", mut h.age)
+        c.def_u8("flags", mut h.flags)
+        c.def_str("name", mut h.name)
+    }
+
+    fn is_dirty(h: Self) -> bool {
+        h.dirty
+    }
+
+    fn clear_dirty(mut h: Self) {
+        h.dirty = false
+    }
+
+    fn mark_dirty(mut h: Self) {
+        h.dirty = true
+    }
+}
+
+// An upstream TestStruct with the three settings set.
+priv fn cfg_test_struct(age: i32, flags: u8, name: [u8; 16]) -> CfgTestStruct {
+    CfgTestStruct {
+        age: age,
+        flags: flags,
+        name: name,
+        dirty: false,
+    }
+}
+
+// Upstream TestNested::Inner: no properties, so it writes as '{}' and reads as nothing.
+@derive(Copy)
+pub struct CfgInner {
+    pub dirty: bool,
+}
+
+impl meshblood.core.ConfigSerializerHooks for CfgInner {
+    fn structure(mut h: Self, mut c: meshblood.core.ConfigContext) {
+    }
+
+    fn is_dirty(h: Self) -> bool {
+        h.dirty
+    }
+
+    fn clear_dirty(mut h: Self) {
+        h.dirty = false
+    }
+
+    fn mark_dirty(mut h: Self) {
+        h.dirty = true
+    }
+}
+
+// Upstream TestNested: age, the empty sub-object `inner`, then name after it.
+@derive(Copy)
+pub struct CfgNested {
+    pub age: i32,
+    pub name: [u8; 16],
+    pub inner: CfgInner,
+    pub dirty: bool,
+}
+
+impl meshblood.core.ConfigSerializerHooks for CfgNested {
+    fn structure(mut h: Self, mut c: meshblood.core.ConfigContext) {
+        c.def_i32("age", mut h.age)
+        c.def_sub("inner", mut h.inner)
+        c.def_str("name", mut h.name)
+    }
+
+    fn is_dirty(h: Self) -> bool {
+        h.dirty
+    }
+
+    fn clear_dirty(mut h: Self) {
+        h.dirty = false
+    }
+
+    fn mark_dirty(mut h: Self) {
+        h.dirty = true
+    }
+}
+
+// Extra (not in upstream's test): every remaining def overload in one structure.
+@derive(Copy)
+pub struct CfgWide {
+    pub f: f32,
+    pub d: f64,
+    pub b: bool,
+    pub blob: [u8; 3],
+    pub i8v: i8,
+    pub i16v: i16,
+    pub u16v: u16,
+    pub u32v: u32,
+    pub dirty: bool,
+}
+
+impl meshblood.core.ConfigSerializerHooks for CfgWide {
+    fn structure(mut h: Self, mut c: meshblood.core.ConfigContext) {
+        c.def_f32("f", mut h.f)
+        c.def_f64("d", mut h.d)
+        c.def_bool("b", mut h.b)
+        c.def_blob("blob", mut h.blob)
+        c.def_i8("i8v", mut h.i8v)
+        c.def_i16("i16v", mut h.i16v)
+        c.def_u16("u16v", mut h.u16v)
+        c.def_u32("u32v", mut h.u32v)
+    }
+
+    fn is_dirty(h: Self) -> bool {
+        h.dirty
+    }
+
+    fn clear_dirty(mut h: Self) {
+        h.dirty = false
+    }
+
+    fn mark_dirty(mut h: Self) {
+        h.dirty = true
+    }
+}
+
+// An empty CfgWide (all fields zero/false) for the read side.
+priv fn cfg_wide_empty() -> CfgWide {
+    CfgWide {
+        f: 0.0f32,
+        d: 0.0f64,
+        b: false,
+        blob: [0u8, 0u8, 0u8],
+        i8v: 0i8,
+        i16v: 0i16,
+        u16v: 0u16,
+        u32v: 0u32,
+        dirty: false,
+    }
+}
+
+// ── saveSerial (upstream ConfigSerializer.SaveSerial_*) ──────────────────────
+
+test "config_serializer: save_serial basic" {
+    let s: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    let d: meshblood.core.ConfigSerializer<CfgTestStruct> = meshblood.core.ConfigSerializer.new(cfg_test_struct(56i32, 56u8, cfg_name("Scott")))
+
+    let ok: bool = meshblood.core.ConfigSerializer.save_serial(mut d, mut s)
+    assert ok
+    assert cfg_out_is(s.output.view_of(), "{age:56,flags:56,name:\"Scott\"}")
+}
+
+test "config_serializer: save_serial escapes quote and newline in a string" {
+    let s: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    let d: meshblood.core.ConfigSerializer<CfgTestStruct> = meshblood.core.ConfigSerializer.new(cfg_test_struct(56i32, 56u8, cfg_name("\"Scott\"\n")))
+
+    let ok: bool = meshblood.core.ConfigSerializer.save_serial(mut d, mut s)
+    assert ok
+    // upstream expect: {age:56,flags:56,name:"\"Scott\"\n"}
+    assert cfg_out_is(s.output.view_of(), "{age:56,flags:56,name:\"\\\"Scott\\\"\\n\"}")
+}
+
+// ── loadSerial (upstream ConfigSerializer.LoadSerial_*) ──────────────────────
+
+test "config_serializer: load_serial basic" {
+    let r: meshblood.core.MemoryStream = cfg_reader("{age:56,flags:56,name:\"Scott\"}")
+    let d: meshblood.core.ConfigSerializer<CfgTestStruct> = meshblood.core.ConfigSerializer.new(cfg_test_struct(0i32, 0u8, cfg_name("")))
+
+    let ok: bool = meshblood.core.ConfigSerializer.load_serial(mut d, mut r)
+    assert ok
+    assert d.hooks.age == 56i32
+    assert d.hooks.flags == 56u8
+    assert cfg_name_is(d.hooks.name, "Scott")
+}
+
+test "config_serializer: load_serial handles whitespace" {
+    let r: meshblood.core.MemoryStream = cfg_reader("  { age:  56 ,  flags:  56 ,  name:  \"Scott\" }  ")
+    let d: meshblood.core.ConfigSerializer<CfgTestStruct> = meshblood.core.ConfigSerializer.new(cfg_test_struct(0i32, 0u8, cfg_name("")))
+
+    let ok: bool = meshblood.core.ConfigSerializer.load_serial(mut d, mut r)
+    assert ok
+    assert d.hooks.age == 56i32
+    assert d.hooks.flags == 56u8
+    assert cfg_name_is(d.hooks.name, "Scott")
+}
+
+test "config_serializer: load_serial decodes escaped characters" {
+    let r: meshblood.core.MemoryStream = cfg_reader("{age:56,flags:56,name:\"\\\"Scott\\\"\\n\"}")
+    let d: meshblood.core.ConfigSerializer<CfgTestStruct> = meshblood.core.ConfigSerializer.new(cfg_test_struct(0i32, 0u8, cfg_name("")))
+
+    let ok: bool = meshblood.core.ConfigSerializer.load_serial(mut d, mut r)
+    assert ok
+    assert cfg_name_is(d.hooks.name, "\"Scott\"\n")
+}
+
+test "config_serializer: load_serial unmatched braces fail" {
+    let r: meshblood.core.MemoryStream = cfg_reader("{age:56,flags:56,name:\"Scott\"")
+    let d: meshblood.core.ConfigSerializer<CfgTestStruct> = meshblood.core.ConfigSerializer.new(cfg_test_struct(0i32, 0u8, cfg_name("")))
+
+    assert !meshblood.core.ConfigSerializer.load_serial(mut d, mut r)
+}
+
+test "config_serializer: load_serial missing commas fail" {
+    let r: meshblood.core.MemoryStream = cfg_reader("{age:56 flags:56 name:\"Scott\"}")
+    let d: meshblood.core.ConfigSerializer<CfgTestStruct> = meshblood.core.ConfigSerializer.new(cfg_test_struct(0i32, 0u8, cfg_name("")))
+
+    assert !meshblood.core.ConfigSerializer.load_serial(mut d, mut r)
+}
+
+test "config_serializer: load_serial ignores unknown keys" {
+    let r: meshblood.core.MemoryStream = cfg_reader("{age:56,xxx:56,name:\"Scott\"}")
+    let d: meshblood.core.ConfigSerializer<CfgTestStruct> = meshblood.core.ConfigSerializer.new(cfg_test_struct(0i32, 1u8, cfg_name("")))
+
+    // the 'xxx' property is ignored and flags stays as it was
+    let ok: bool = meshblood.core.ConfigSerializer.load_serial(mut d, mut r)
+    assert ok
+    assert d.hooks.age == 56i32
+    assert d.hooks.flags == 1u8
+    assert cfg_name_is(d.hooks.name, "Scott")
+}
+
+test "config_serializer: load_serial reads properties after an empty object" {
+    // upstream TestNested: {age:..,inner:{},name:"Scott"}
+    let r: meshblood.core.MemoryStream = cfg_reader("{age:56,inner:{},name:\"Scott\"}")
+    let inner: CfgInner = CfgInner { dirty: false }
+    let d: meshblood.core.ConfigSerializer<CfgNested> = meshblood.core.ConfigSerializer.new(CfgNested { age: 0i32, name: cfg_name(""), inner: inner, dirty: false })
+
+    let ok: bool = meshblood.core.ConfigSerializer.load_serial(mut d, mut r)
+    assert ok
+    assert d.hooks.age == 56i32
+    assert cfg_name_is(d.hooks.name, "Scott")
+}
+
+test "config_serializer: load_serial reads properties after an empty object with whitespace" {
+    let r: meshblood.core.MemoryStream = cfg_reader("{age:56,inner:{  },name:\"Scott\"}")
+    let inner: CfgInner = CfgInner { dirty: false }
+    let d: meshblood.core.ConfigSerializer<CfgNested> = meshblood.core.ConfigSerializer.new(CfgNested { age: 0i32, name: cfg_name(""), inner: inner, dirty: false })
+
+    let ok: bool = meshblood.core.ConfigSerializer.load_serial(mut d, mut r)
+    assert ok
+    assert cfg_name_is(d.hooks.name, "Scott")
+}
+
+// ── DynamicConfigSerializer (upstream DynamicConfigSerializer.*) ─────────────
+
+test "config_serializer: dynamic get and set basic" {
+    let d: meshblood.core.ConfigSerializer<meshblood.core.DynamicConfigSerializer<meshblood.core.NoFallback>> = meshblood.core.ConfigSerializer.new(meshblood.core.DynamicConfigSerializer.new(meshblood.core.NoFallback.new()))
+
+    let s1: bool = d.hooks.set_by_key("age", "11")
+    let s2: bool = d.hooks.set_by_key("name", "Scott")
+    assert s1 && s2
+
+    let tmp: [u8; 32] = [0u8; 32]
+    let g1: bool = d.hooks.get_by_key("age", mut tmp)
+    assert g1
+    assert cfg_cstr_is(tmp, "11")
+
+    let tmp2: [u8; 32] = [0u8; 32]
+    let g2: bool = d.hooks.get_by_key("name", mut tmp2)
+    assert g2
+    assert cfg_cstr_is(tmp2, "Scott")
+}
+
+test "config_serializer: dynamic set replaces an existing key" {
+    let d: meshblood.core.ConfigSerializer<meshblood.core.DynamicConfigSerializer<meshblood.core.NoFallback>> = meshblood.core.ConfigSerializer.new(meshblood.core.DynamicConfigSerializer.new(meshblood.core.NoFallback.new()))
+
+    let s1: bool = d.hooks.set_by_key("age", "11")
+    let s2: bool = d.hooks.set_by_key("name", "Scott")
+    assert s1 && s2
+    let s3: bool = d.hooks.set_by_key("age", "333")
+    assert s3
+
+    let tmp: [u8; 32] = [0u8; 32]
+    let g1: bool = d.hooks.get_by_key("age", mut tmp)
+    assert g1
+    assert cfg_cstr_is(tmp, "333")
+
+    let tmp2: [u8; 32] = [0u8; 32]
+    let g2: bool = d.hooks.get_by_key("name", mut tmp2)
+    assert g2
+    assert cfg_cstr_is(tmp2, "Scott")
+}
+
+test "config_serializer: dynamic get of an unknown key fails" {
+    let d: meshblood.core.ConfigSerializer<meshblood.core.DynamicConfigSerializer<meshblood.core.NoFallback>> = meshblood.core.ConfigSerializer.new(meshblood.core.DynamicConfigSerializer.new(meshblood.core.NoFallback.new()))
+
+    let s1: bool = d.hooks.set_by_key("age", "11")
+    assert s1
+
+    let tmp: [u8; 32] = [0u8; 32]
+    let g2: bool = d.hooks.get_by_key("name", mut tmp)
+    assert !g2
+}
+
+test "config_serializer: dynamic save_serial writes quoted values" {
+    let s: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    let d: meshblood.core.ConfigSerializer<meshblood.core.DynamicConfigSerializer<meshblood.core.NoFallback>> = meshblood.core.ConfigSerializer.new(meshblood.core.DynamicConfigSerializer.new(meshblood.core.NoFallback.new()))
+
+    let s1: bool = d.hooks.set_by_key("age", "11")
+    let s2: bool = d.hooks.set_by_key("name", "Scott")
+    assert s1 && s2
+
+    let ok: bool = meshblood.core.ConfigSerializer.save_serial(mut d, mut s)
+    assert ok
+    assert cfg_out_is(s.output.view_of(), "{age:\"11\",name:\"Scott\"}")
+}
+
+test "config_serializer: dynamic load_serial stores the parsed values" {
+    let r: meshblood.core.MemoryStream = cfg_reader("{age:\"56\",name:\"Scott\"}")
+    let d: meshblood.core.ConfigSerializer<meshblood.core.DynamicConfigSerializer<meshblood.core.NoFallback>> = meshblood.core.ConfigSerializer.new(meshblood.core.DynamicConfigSerializer.new(meshblood.core.NoFallback.new()))
+
+    let ok: bool = meshblood.core.ConfigSerializer.load_serial(mut d, mut r)
+    assert ok
+
+    let tmp: [u8; 32] = [0u8; 32]
+    let g1: bool = d.hooks.get_by_key("age", mut tmp)
+    assert g1
+    assert cfg_cstr_is(tmp, "56")
+
+    let tmp2: [u8; 32] = [0u8; 32]
+    let g2: bool = d.hooks.get_by_key("name", mut tmp2)
+    assert g2
+    assert cfg_cstr_is(tmp2, "Scott")
+}
+
+// ── extra cases (not in upstream's test) ────────────────────────────────────
+
+test "config_serializer: save_serial writes every other def overload" {
+    let s: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    let w: CfgWide = CfgWide {
+        f: -6.123f32,
+        d: 12.123456f64,
+        b: true,
+        blob: [171u8, 0u8, 255u8],
+        i8v: -5i8,
+        i16v: -300i16,
+        u16v: 40000u16,
+        u32v: 4000000000u32,
+        dirty: false,
+    }
+    let d: meshblood.core.ConfigSerializer<CfgWide> = meshblood.core.ConfigSerializer.new(move w)
+
+    let ok: bool = meshblood.core.ConfigSerializer.save_serial(mut d, mut s)
+    assert ok
+    // f32 4 decimals, f64 6 decimals, true, uppercase hex blob, decimal ints
+    assert cfg_out_is(s.output.view_of(), "{f:-6.1230,d:12.123456,b:true,blob:\"AB00FF\",i8v:-5,i16v:-300,u16v:40000,u32v:4000000000}")
+}
+
+test "config_serializer: load_serial reads back and re-serialises the same text" {
+    let text: str = "{f:-6.1230,d:12.123456,b:true,blob:\"AB00FF\",i8v:-5,i16v:-300,u16v:40000,u32v:4000000000}"
+    let r: meshblood.core.MemoryStream = cfg_reader(text)
+    let d: meshblood.core.ConfigSerializer<CfgWide> = meshblood.core.ConfigSerializer.new(cfg_wide_empty())
+
+    let ok: bool = meshblood.core.ConfigSerializer.load_serial(mut d, mut r)
+    assert ok
+    assert d.hooks.b
+    assert d.hooks.i8v == -5i8
+    assert d.hooks.i16v == -300i16
+    assert d.hooks.u16v == 40000u16
+    assert d.hooks.u32v == 4000000000u32
+    assert d.hooks.blob[0u64] == 171u8
+    assert d.hooks.blob[1u64] == 0u8
+    assert d.hooks.blob[2u64] == 255u8
+
+    // the parsed values format back to the same text
+    let s: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    assert meshblood.core.ConfigSerializer.save_serial(mut d, mut s)
+    assert cfg_out_is(s.output.view_of(), text)
+}
+
+test "config_serializer: save_serial writes a nested empty object" {
+    let s: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    let inner: CfgInner = CfgInner { dirty: false }
+    let n: CfgNested = CfgNested { age: 56i32, name: cfg_name("Scott"), inner: inner, dirty: false }
+    let d: meshblood.core.ConfigSerializer<CfgNested> = meshblood.core.ConfigSerializer.new(move n)
+
+    let ok: bool = meshblood.core.ConfigSerializer.save_serial(mut d, mut s)
+    assert ok
+    assert cfg_out_is(s.output.view_of(), "{age:56,inner:{},name:\"Scott\"}")
+}
+
+test "config_serializer: dirty flag marks and clears on the hooks value" {
+    let d: meshblood.core.ConfigSerializer<CfgTestStruct> = meshblood.core.ConfigSerializer.new(cfg_test_struct(0i32, 0u8, cfg_name("")))
+    assert !meshblood.core.ConfigSerializer.is_dirty(d)
+    meshblood.core.ConfigSerializer.mark_dirty(mut d)
+    assert meshblood.core.ConfigSerializer.is_dirty(d)
+    meshblood.core.ConfigSerializer.clear_dirty(mut d)
+    assert !meshblood.core.ConfigSerializer.is_dirty(d)
+
+    // dynamic setByKey marks dirty (upstream setByKey calls markDirty); loadSerial goes
+    // through setByKeyPrv, so it does not
+    let x: meshblood.core.ConfigSerializer<meshblood.core.DynamicConfigSerializer<meshblood.core.NoFallback>> = meshblood.core.ConfigSerializer.new(meshblood.core.DynamicConfigSerializer.new(meshblood.core.NoFallback.new()))
+    assert !meshblood.core.ConfigSerializer.is_dirty(x)
+    assert x.hooks.set_by_key("age", "11")
+    assert meshblood.core.ConfigSerializer.is_dirty(x)
+    meshblood.core.ConfigSerializer.clear_dirty(mut x)
+    assert !meshblood.core.ConfigSerializer.is_dirty(x)
+
+    let r: meshblood.core.MemoryStream = cfg_reader("{age:\"7\"}")
+    assert meshblood.core.ConfigSerializer.load_serial(mut x, mut r)
+    assert !meshblood.core.ConfigSerializer.is_dirty(x)
+    let tmp: [u8; 32] = [0u8; 32]
+    assert x.hooks.get_by_key("age", mut tmp)
+    assert cfg_cstr_is(tmp, "7")
+}

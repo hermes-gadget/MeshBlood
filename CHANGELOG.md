@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.33 — 2027-01-01 (M3 slice 13: ConfigSerializer + DynamicConfigSerializer)
+
+- `src/core/config_serializer.blood`: `ConfigSerializerHooks` (`structure(ConfigContext)`, dirty
+  flags), `ConfigSerializer<H>` (`save_serial`, `load_serial`, `is_dirty`, `clear_dirty`,
+  `mark_dirty`), `ConfigContext` tokenizer + `def_*` overloads, `DynamicConfigSerializer<F:
+  KeyValueStore>` (implements hooks + KeyValueStore), `NoFallback`; upstream `{key:value}` format,
+  escapes, `CONFIG_MAX_DEPTH`/`KEYLEN`/`TOKEN_LEN` limits preserved.
+- `tests/unit/config_serializer_tests.blood` 19 tests (15 upstream ports + 4 extra); suite 285/285.
+  `HELP-0022`/`HELP-0023` (ConfigSerializer.cpp/.h) and `HELP-0025`/`HELP-0026`
+  (DynamicConfigSerializer.cpp/.h) host verified.
+
 ## 0.0.32 — 2027-01-01 (M3 slice 12c: BaseChatMesh receive path complete)
 
 - `ChatMeshApp` trait (28 methods) for the upstream `BaseChatMesh` protected virtuals; role is now

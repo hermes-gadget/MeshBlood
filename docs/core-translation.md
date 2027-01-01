@@ -1446,3 +1446,351 @@ All fields are public. `PendingPacketKind` variants:
 - Allocation, construction, scoped-flood policy, duplicate marking and TX scheduling for role replies happen at flush rather than inside the callback. The receive packet may already have returned to the pool, so success on a saturated pool and the order of RNG draws for deferred PATH builders can differ. No RF transmission or app-specific send orchestration is added here.
 - Slice lengths replace C++ terminator writes, pointer/length pairs and mutable aliases. Empty/short slices and invalid indices/path encodings are guarded. The missing extended-attempt byte is zero instead of reading beyond plaintext. Path callbacks receive read-only paths/extra bytes; they can replace base behavior but cannot mutate Mesh's simultaneous view of those buffers. App callbacks cannot call inherited stateful helpers synchronously as in C++; an app must track state it needs or return/record decisions for the driver. Scope callbacks choose framing rather than directly own the packet. `MyMesh`, role-specific CLI permission decisions, listener/host forwarding, and connection event orchestration remain M4.
 - `tests/unit/base_chat_mesh_tests.blood`: 27 existing tests migrated to `MockApp`, plus 14 new tests. The signed advert and encrypted flood TXT_MSG fixtures run through `MockRadio` → `MeshNode.r#loop` → `Mesh` → the production BaseChatMesh hooks, and verify normalized storage/zero-hop sharing and the flushed encrypted PATH ACK respectively. Direct role tests cover transient promotion/replays, policy gates/full/overwrite, signed ACK and invalid TXT, both CLI subtypes with scoped flood, request FIFO/frozen path, path override and embedded ACK, standalone ACK retry, response override, group parsing, timer wrap, and failed allocation consuming the intent. Test fixtures use synthetic fixed seeds and mock services only. None was compiled or executed by the author.
+
+#### Slice 13 contract (folded from the worker draft, 2027-01-01)
+
+# Slice 13 — `src/core/config_serializer.blood` (ConfigSerializer + DynamicConfigSerializer)
+
+Status: ported, unverified. References are to MeshCore pin
+`0ec908371c9e3e6c9244edff323990cfcf794a88`:
+`src/helpers/ConfigSerializer.h` (76 lines), `src/helpers/ConfigSerializer.cpp` (335),
+`src/helpers/DynamicConfigSerializer.h` (23), `src/helpers/DynamicConfigSerializer.cpp` (97),
+`test/test_config_serializer/test_config_serializer.cpp` (319).
+
+Files:
+
+- `src/core/config_serializer.blood` — production translation (namespace `meshblood.core`).
+- `tests/unit/config_serializer_tests.blood` — 19 tests (all 15 upstream `TEST` cases plus 4
+  extra cases for the def overloads upstream does not test).
+- this draft.
+
+## What upstream is
+
+`ConfigSerializer` is an abstract base class. A subclass overrides the protected pure virtual
+`structure()` and calls the protected `def(...)` overloads for its settings. The same
+`structure()` body serves both directions: with an `OP::WRITE` context `def` prints
+`key:value`, with an `OP::READ` context it compares `key` with the key the parser recorded at
+the current depth and parses the token into the caller's field.
+
+The class has no checksum, no version field, and no other wire framing: `saveSerial` prints
+`{`, lets `structure()` emit `key:value` pairs separated by commas, and prints `}`.
+`loadSerial` tokenizes the same text. State: `_first` (comma suppression), `_depth` (the
+depth `def` compares keys at), `_dirty` (`markDirty`/`isDirty`/`clearDirty`), and a `Context`
+pointer to a protected nested `Context` (stream, op, tokenizer state, `rd_buf`, key stack
+`_keys[CONFIG_MAX_DEPTH][CONFIG_MAX_KEYLEN]`, `success`).
+
+`DynamicConfigSerializer` derives from both `ConfigSerializer` and `KeyValueStore`: its
+settings are a runtime `key:value|key:value` text in `_config[MAX_DYNAMIC_CONFG]`, an optional
+`KeyValueStore* fallback`, and it overrides `structure`, `setByKey`, `getByKey`.
+
+## Wire format (unchanged)
+
+```
+config  = "{" [ pair *( "," pair ) ] "}"
+pair    = key ":" value
+key     = 1..15 * keychar                      ; keychar = A-Z a-z 0-9 "_"
+value   = bare / string / object / blob
+bare    = 1..127 * valuechar                   ; valuechar = 0-9 a-z "-" "."
+string  = '"' * ( char / escape ) '"'          ; <= 127 decoded bytes
+escape  = '\' ( '"' / '\' / '/' / 'n' / 'r' )  ; anything else is a parse error
+object  = config
+blob    = same syntax as string, uppercase hex text (2 bytes per input byte)
+```
+
+- Limits: `CONFIG_MAX_DEPTH` 8, `CONFIG_MAX_KEYLEN` 16 (keys <= 15 bytes), `CONFIG_MAX_TOKEN_LEN`
+  128 (tokens <= 127 bytes, bare and quoted; a 128th byte is `TOK_ERROR`).
+- Whitespace (space, tab, CR, LF) is allowed before `{`, around keys and values, after commas
+  and before `}`; a bare value ends at `,`, `}` or whitespace (the terminator byte is kept as
+  `pending` for the next token).
+- Numbers: integers are printed decimal (`print(int)`/`print(unsigned int)`), floats with
+  `print(float, 4)` and doubles with `print(double, 6)` — i.e. `%.4f`/`%.6f`; a zero float or
+  double prints `0` (the shorter encoding). `bool` prints `true`/`false` and reads `token ==
+  "true" || atoi(token) != 0`.
+- A blob (`def(key, void*, len)`) is written `key:"HEX"` via `Utils::printHex` (uppercase) and
+  read with `memset(value, 0, len)` then `Utils::fromHex`.
+- Strings are written with `"`→`\"`, `\`→`\\`, LF→`\n`, CR→`\r`; `/`, tab and every other byte
+  are written verbatim. A `strncpy`-style read keeps `len - 1` bytes plus a NUL.
+- Keys may contain digits (`gr_1hop`): `is_key_char` accepts `0-9`.
+
+`ConfigSerializer` writes and reads through `meshblood.core.Stream` (slice 6). No other
+Platform dependency exists in these files.
+
+## Blood shape
+
+Blood has no inheritance, so the C++ shape maps to:
+
+| Upstream | Blood |
+| --- | --- |
+| `class ConfigSerializer` (base object: `saveSerial`, `loadSerial`, `isDirty`, `clearDirty`, `markDirty`) | `pub struct ConfigSerializer<H: ConfigSerializerHooks> { pub hooks: H }` with `ConfigSerializer.save_serial`, `.load_serial`, `.is_dirty`, `.clear_dirty`, `.mark_dirty` |
+| a subclass (`TestStruct`, …) and its `structure()` override | a value of a type implementing `pub trait ConfigSerializerHooks`; its fields are the subclass's data, `s.hooks` is the subclass object |
+| protected `virtual void structure() = 0` | `fn structure(mut h: Self, mut c: ConfigContext)` |
+| `virtual bool isDirty() const` / `virtual void clearDirty()` / protected `void markDirty()` | trait methods `is_dirty(h) -> bool`, `clear_dirty(mut h)`, `mark_dirty(mut h)` over the hook's `pub dirty: bool` field (the base's `_dirty`) |
+| protected nested `class Context` (stream, op, `readNext`, `getToken`, `keyMatch`, `setKey`, `getKey`, `success`), `_first`, `_depth` | `pub struct ConfigContext` (`read_next`, `get_token`, `key_match`, `set_key`, `get_key`, `op_of`, `get_depth`, `success`, `first`, `depth`); `read_next` and the tokenizer constants are public because Blood has no `protected` |
+| protected `def(...)` overloads | methods on `ConfigContext`: `def_str`, `def_blob`, `def_i32/i16/i8/u32/u16/u8`, `def_bool`, `def_f32`, `def_f64`, `def_sub`, plus `def_str_value` for the dynamic serializer's write path |
+| `enum OP { READ, WRITE }` | `CONFIG_OP_READ: u8 = 0`, `CONFIG_OP_WRITE: u8 = 1` in `ConfigContext.op` |
+| `DynamicConfigSerializer : ConfigSerializer, KeyValueStore` | `pub struct DynamicConfigSerializer<F: KeyValueStore>` implementing both `ConfigSerializerHooks` and `KeyValueStore` |
+| `DynamicConfigSerializer(KeyValueStore* fallback = NULL)` | `DynamicConfigSerializer.new(move fallback: F)`; `NoFallback.new()` is the null store |
+
+A hook is written exactly like upstream's `structure()`:
+
+```blood
+impl meshblood.core.ConfigSerializerHooks for TestStruct {
+    fn structure(mut h: Self, mut c: meshblood.core.ConfigContext) {
+        c.def_i32("age", mut h.age)
+        c.def_u8("flags", mut h.flags)
+        c.def_str("name", mut h.name)          // h.name: [u8; 16]
+    }
+    fn is_dirty(h: Self) -> bool { h.dirty }
+    fn clear_dirty(mut h: Self) { h.dirty = false }
+    fn mark_dirty(mut h: Self) { h.dirty = true }
+}
+```
+
+## Public API (exact)
+
+```text
+CONFIG_MAX_DEPTH: u64 = 8
+CONFIG_MAX_KEYLEN: u64 = 16
+CONFIG_MAX_TOKEN_LEN: u64 = 128
+MAX_DYNAMIC_CONFG: u64 = 128
+CONFIG_OP_READ: u8 = 0
+CONFIG_OP_WRITE: u8 = 1
+CONFIG_TOK_ERROR: i64 = -1
+CONFIG_TOK_EOF: i64 = 0
+CONFIG_TOK_KEY: i64 = 1
+CONFIG_TOK_VALUE: i64 = 2
+CONFIG_TOK_START_OBJ: i64 = 3
+CONFIG_TOK_END_OBJ: i64 = 4
+CONFIG_TOK_WHITESPACE: i64 = 5
+CONFIG_EXPECT_OPEN_BRACE: u64 = 0
+CONFIG_EXPECT_KEY: u64 = 1
+CONFIG_EXPECT_VAL_OR_OBJ: u64 = 2
+CONFIG_EXPECT_STRING_VAL: u64 = 3
+CONFIG_EXPECT_STRING_ESCAPE: u64 = 4
+CONFIG_EXPECT_COMMA_OR_CLOSE: u64 = 5
+CONFIG_EXPECT_COMMA_OR_KEY: u64 = 6
+CONFIG_EXPECT_COMMA_OR_KEY_OR_CLOSE: u64 = 7
+```
+
+```text
+pub struct ConfigContext {
+    pub op: u8,                // CONFIG_OP_READ / CONFIG_OP_WRITE
+    pub success: bool,
+    pub src: Vec<u8>,          // READ: the text load_serial read
+    pub pos: u64,              // READ: cursor into src
+    pub out: Vec<u8>,          // WRITE: the text structure() produced
+    pub rd_len: u64,           // tokenizer: bytes in rd_buf being accumulated
+    pub rd_tok_len: u64,       // tokenizer: bytes of the finished token
+    pub rd_mode: u64,          // CONFIG_EXPECT_*
+    pub pending: u8,           // tokenizer: pushed-back byte, 0 = none
+    pub rd_buf: [u8; 128],     // CONFIG_MAX_TOKEN_LEN
+    pub keys: [str; 8],        // _keys[CONFIG_MAX_DEPTH][CONFIG_MAX_KEYLEN]
+    pub first: bool,           // _first
+    pub depth: i64,            // _depth
+}
+
+pub fn ConfigContext.new_read(move src: Vec<u8>) -> ConfigContext
+pub fn ConfigContext.new_write() -> ConfigContext
+pub fn ConfigContext.op_of(c: ConfigContext) -> u8
+pub fn ConfigContext.get_depth(c: ConfigContext) -> i64
+pub fn ConfigContext.get_token(c: ConfigContext) -> str
+pub fn ConfigContext.key_match(c: ConfigContext, depth: i64, key: str) -> bool
+pub fn ConfigContext.set_key(mut c: ConfigContext, depth: u64, key: str)
+pub fn ConfigContext.get_key(c: ConfigContext, depth: i64) -> str
+pub fn ConfigContext.read_next(mut c: ConfigContext) -> i64
+
+pub fn ConfigContext.def_blob(mut c: ConfigContext, key: str, mut value: [u8])
+pub fn ConfigContext.def_str(mut c: ConfigContext, key: str, mut value: [u8])
+pub fn ConfigContext.def_str_value(mut c: ConfigContext, key: str, value: str)
+pub fn ConfigContext.def_i32(mut c: ConfigContext, key: str, mut value: i32)
+pub fn ConfigContext.def_i16(mut c: ConfigContext, key: str, mut value: i16)
+pub fn ConfigContext.def_i8(mut c: ConfigContext, key: str, mut value: i8)
+pub fn ConfigContext.def_u32(mut c: ConfigContext, key: str, mut value: u32)
+pub fn ConfigContext.def_u16(mut c: ConfigContext, key: str, mut value: u16)
+pub fn ConfigContext.def_u8(mut c: ConfigContext, key: str, mut value: u8)
+pub fn ConfigContext.def_bool(mut c: ConfigContext, key: str, mut value: bool)
+pub fn ConfigContext.def_f64(mut c: ConfigContext, key: str, mut value: f64)
+pub fn ConfigContext.def_f32(mut c: ConfigContext, key: str, mut value: f32)
+pub fn ConfigContext.def_sub<H: ConfigSerializerHooks>(mut c: ConfigContext, key: str, mut sub: H)
+
+pub trait ConfigSerializerHooks {
+    fn structure(mut h: Self, mut c: ConfigContext);
+    fn is_dirty(h: Self) -> bool;
+    fn clear_dirty(mut h: Self);
+    fn mark_dirty(mut h: Self);
+}
+
+pub struct ConfigSerializer<H: ConfigSerializerHooks> { pub hooks: H }
+pub fn ConfigSerializer.new<H: ConfigSerializerHooks>(move hooks: H) -> ConfigSerializer<H>
+pub fn ConfigSerializer.save_serial<H: ConfigSerializerHooks, S: Stream>(mut s: ConfigSerializer<H>, mut file: S) -> bool
+pub fn ConfigSerializer.load_serial<H: ConfigSerializerHooks, S: Stream>(mut s: ConfigSerializer<H>, mut file: S) -> bool
+pub fn ConfigSerializer.is_dirty<H: ConfigSerializerHooks>(s: ConfigSerializer<H>) -> bool
+pub fn ConfigSerializer.clear_dirty<H: ConfigSerializerHooks>(mut s: ConfigSerializer<H>)
+pub fn ConfigSerializer.mark_dirty<H: ConfigSerializerHooks>(mut s: ConfigSerializer<H>)
+
+pub struct NoFallback {}
+pub fn NoFallback.new() -> NoFallback
+impl meshblood.core.KeyValueStore for NoFallback
+
+pub struct DynamicConfigSerializer<F: KeyValueStore> { pub config: str, pub fallback: F, pub dirty: bool }
+pub fn DynamicConfigSerializer.new<F: KeyValueStore>(move fallback: F) -> DynamicConfigSerializer<F>
+pub fn DynamicConfigSerializer.set_by_key_prv<F: KeyValueStore>(mut s: DynamicConfigSerializer<F>, key: str, value: str) -> bool
+pub fn DynamicConfigSerializer.get_by_key_prv<F: KeyValueStore>(mut s: DynamicConfigSerializer<F>, key: str, mut value: [u8]) -> bool
+impl<F: KeyValueStore> meshblood.core.KeyValueStore for meshblood.core.DynamicConfigSerializer<F>
+impl<F: KeyValueStore> meshblood.core.ConfigSerializerHooks for meshblood.core.DynamicConfigSerializer<F>
+```
+
+Private helpers: `config_is_whitespace`, `config_is_key_char`, `config_is_value_char`,
+`config_find_byte` (strchr), `config_key_prefix_is` (`item[keylen]==':' && memcmp(item,key,
+keylen)==0`), `config_atoi` (atoi/atol), `config_float_prefix_len` + `config_atof`
+(strtod prefix), `config_write_comma`, `config_push_str/i64/u64/f64/f32`,
+`config_write_quoted`.
+
+## Hooks and call flow
+
+- `save_serial`: new WRITE context (`first = true`), emit `{`, `hooks.structure(mut c)`, emit
+  `}`, then one `file.write_bytes(c.out.view_of())`; result is `c.success && written ==
+  c.out.len()`.
+- `load_serial`: read the stream to EOF into a `Vec<u8>`, new READ context, then the upstream
+  loop: `TOK_KEY` → `get_token()` + `set_key(sp, key)`; `TOK_VALUE` → `c.depth = 1;
+  hooks.structure(mut c)`; `TOK_START_OBJ` → `sp += 1` unless `sp == CONFIG_MAX_DEPTH - 1`
+  (then `success = false` and stop); `TOK_END_OBJ` → `sp -= 1` unless `sp == 0` (failure).
+  After the loop `sp != 0 || next_tok == TOK_ERROR` fails.
+- `def_*`: WRITE branch emits via `config_write_comma` + key + `:` + value; READ branch is
+  guarded by `c.key_match(c.depth, key)`.
+- `def_sub`: WRITE saves `c.first`, sets it true for the nested `structure()`, restores it and
+  emits `}`; READ saves `c.depth`, adds 1, recurses, restores.
+- `DynamicConfigSerializer.structure`: WRITE splits `config` on `|` (at most 8 parts), each
+  part at its first `:` into `def_str_value(key, value)`; READ calls
+  `set_by_key_prv(c.get_key(c.depth), c.get_token())` (upstream's `setByKeyPrv`, so a load does
+  not mark dirty).
+- `DynamicConfigSerializer` as `KeyValueStore`: `set_by_key` → `set_by_key_prv` + `mark_dirty`;
+  `get_by_key` → `get_by_key_prv`.
+
+Numeric parsing: `config_atoi` reproduces atoi/atol (optional sign, decimal digits, stop at
+the first non-digit, 0 when nothing parses — "true"→0, "-6.123"→-6), saturating at
+±i64.MAX. It is a hand-written prefix scan rather than `std.bytes.parse_i64` (the std prefix
+parser, which fails `Overflow` where C's atoi/atol is undefined and a saturating result was
+wanted). `config_atof` takes the longest prefix matching C's decimal float syntax and parses
+it with **`std.num.parse_f64`** (correctly rounded, ties to even; `?? 0.0` when empty).
+Float/double printing uses **`std.text.push_f64_ties_even` / `std.text.push_f32_ties_even`**
+with the literal digit counts 6 and 4 (`requires decimals <= 18` discharged by the literal),
+integers use **`std.text.push_i64` / `std.text.push_u64`**. Hex blobs use the existing
+`meshblood.core.to_hex` / `from_hex` (slice 1). String building uses `std.text.push` /
+`std.Vec.push_bytes`; `get_token`/`set_key` push bytes through `std.text.push_byte` with
+`& 127u8` to discharge its `requires b < 128` (the `utils.blood` `to_hex` pattern).
+
+## Deviations (also for the parity ledger)
+
+1. **No inheritance.** `structure` is a trait method (`ConfigSerializerHooks`);
+   `ConfigSerializer<H>` is the base object holding the hook value; `_dirty` is a
+   `pub dirty: bool` field on every hook struct, reached through the trait's
+   `is_dirty`/`clear_dirty`/`mark_dirty` (upstream's virtuals with a default body, and the
+   protected `markDirty`). `isDirty` can still differ per subclass because the hook supplies
+   it.
+2. **Buffered writes.** `save_serial` builds the text in `ConfigContext.out` and writes it in
+   one `write_bytes` call. The bytes are identical to upstream's stream of `print` calls; on a
+   short write upstream leaves a prefix in the stream and sets `context.success = false` when
+   its closing `}` print does not return 1, while this returns false when the stream accepted
+   fewer bytes than the text. (`success` can only go false on the write check here.)
+3. **Buffered reads.** `load_serial` reads the stream to EOF into `src` before parsing;
+   upstream reads one byte per token and stops at the first error. Same parse result; the
+   stream is always consumed to its end. A `read_bytes` returning 0 ends the read, like
+   upstream's `available() == 0` test.
+4. **`def_str` takes only the destination slice.** Its length plays upstream's `max_len`
+   (upstream callers pass `sizeof(name)`). Read keeps `len - 1` bytes plus a NUL at `len - 1`
+   (shorter tokens NUL-padded), NUL-terminated exactly as `strncpy` + `value[max_len-1] = 0`.
+   A zero-length destination is accepted and writes nothing (upstream would write
+   `value[max_len - 1]`).
+5. **Overload names.** `def` overloads become `def_str` (char*), `def_blob` (void* + len),
+   `def_i32/i16/i8/u32/u16/u8`, `def_bool`, `def_f32/f64`, `def_sub`. `def(key, void*, len)`
+   uses the value slice length as `len`.
+6. **`def_str_value`** is the WRITE branch of the string overload for an already-text value,
+   needed by `DynamicConfigSerializer.structure` (upstream passes `eq + 1` with `max_len =
+   MAX_DYNAMIC_CONFG/2`, which only the read side would use). A READ context ignores it.
+7. **Tokenizer token length.** Upstream leaves the finished token NUL-terminated in `rd_buf`
+   and zeroes `rd_len`; Blood records the length in `rd_tok_len` because a NUL-terminated
+   `rd_buf` is a C-string trick (an embedded NUL would also terminate upstream's token).
+   `get_token` returns an owned `str`, masking bytes >= 0x80 to 7 bits: a quoted string may
+   hold any byte upstream, a `str` cannot. Keys and numeric tokens are ASCII by construction;
+   `.byte()` access is used wherever raw bytes matter (`def_str`, hex decode).
+8. **`key_match`/`set_key`/`get_key` bounds.** A depth outside `0..CONFIG_MAX_DEPTH` is false /
+   ignored / `""`; upstream indexes `_keys[depth]` unchecked. A key longer than
+   `CONFIG_MAX_KEYLEN - 1` passed to `set_key` by hand is truncated; the tokenizer already
+   refuses a 16th key byte (`TOK_ERROR`), as upstream.
+9. **atoi/atol/atof.** Same accepted syntax and stop-at-first-non-digit rule, but overflow
+   saturates at ±i64.MAX (one short of i64.MIN in the negative direction) where C leaves it
+   undefined. `atof` recognises decimal syntax only: hexadecimal floats, `inf` and `nan` give
+   0.0 (a bare token cannot carry `x`, and `inf`/`nan` are not special-cased). A float token is
+   parsed as `f64` and narrowed for `f32`, as `(float) atof(...)` does.
+10. **Integer narrowing** on read uses `.to_i32()`/`.to_i16()`/`.to_i8()`/`.to_u32()`/`.to_u16()`/
+    `.to_u8()`, which wrap: C's assignment of `atol`/`atoi` to these types on two's complement.
+11. **Float formatting** uses ties-to-even rounding (`%.*f` as glibc/newlib printf do).
+    Upstream's embedded `Print::print(double, int)` implementations vary (some use `dtostrf`).
+12. **`_first`/`_depth` live on the per-call `ConfigContext`** instead of the serializer object;
+    `def_sub` saves and restores them around the nested call, which is observationally the same
+    as upstream's per-object fields. They are public because Blood has no `protected`.
+13. **`DynamicConfigSerializer`.** Multiple inheritance becomes two trait impls on one type;
+    `KeyValueStore* fallback = NULL` becomes a value parameter `F: KeyValueStore` with
+    `NoFallback` (the empty store) as the default argument's stand-in. `_config[128]` becomes a
+    `str` bounded by the same test: the new text is accepted when
+    `len(new_config) + len(key) + len(value) + 2 < MAX_DYNAMIC_CONFG - 1` (<= 126 bytes).
+    `get_by_key_prv` treats `value.len()` as the buffer size and keeps the last byte for the
+    NUL (upstream's `strncpy(value, src, max_len); value[max_len] = 0` writes one past
+    `max_len`, assuming a buffer of `max_len + 1`; this matches the `KeyValueStore` contract in
+    `storage.blood`). Upstream's TODO (no escaping of `:` or `|` in keys/values) is kept.
+    Parsing a part uses `config_key_prefix_is(item, key)` (upstream's
+    `item[keylen] == ':' && memcmp(...)`, length-checked).
+
+## Tests — `tests/unit/config_serializer_tests.blood`
+
+Hook structs: `CfgTestStruct` (age i32, flags u8, name [u8; 16] = upstream `TestStruct`),
+`CfgInner` (empty = upstream `TestNested::Inner`), `CfgNested` (age, name, inner =
+upstream `TestNested`), `CfgWide` (f32, f64, bool, [u8;3] blob, i8, i16, u16, u32 — extra).
+Each carries `dirty: bool`. Read side and write side both use
+`meshblood.core.MemoryStream` (`input` fed by `cfg_reader`, `output` checked byte-for-byte by
+`cfg_out_is`).
+
+Upstream `TEST` → Blood `test "config_serializer: …"` (all 15):
+
+| Upstream | Blood test name |
+| --- | --- |
+| `ConfigSerializer.SaveSerial_Basic` | `save_serial basic` |
+| `ConfigSerializer.SaveSerial_EscChars` | `save_serial escapes quote and newline in a string` |
+| `ConfigSerializer.LoadSerial_Basic` | `load_serial basic` |
+| `ConfigSerializer.LoadSerial_HandleWhitespace` | `load_serial handles whitespace` |
+| `ConfigSerializer.LoadSerial_EscChars` | `load_serial decodes escaped characters` |
+| `ConfigSerializer.LoadSerial_UnmatchedBraces` | `load_serial unmatched braces fail` |
+| `ConfigSerializer.LoadSerial_MissingCommas` | `load_serial missing commas fail` |
+| `ConfigSerializer.LoadSerial_IgnoreUnknowns` | `load_serial ignores unknown keys` |
+| `ConfigSerializer.LoadSerial_EmptyObject` | `load_serial reads properties after an empty object` |
+| `ConfigSerializer.LoadSerial_EmptyObjectWithWhitespace` | `load_serial reads properties after an empty object with whitespace` |
+| `DynamicConfigSerializer.GetSet_Basic` | `dynamic get and set basic` |
+| `DynamicConfigSerializer.Set_Replaces` | `dynamic set replaces an existing key` |
+| `DynamicConfigSerializer.GetUnknown_Fail` | `dynamic get of an unknown key fails` |
+| `DynamicConfigSerializer.SaveCustom_Basic` | `dynamic save_serial writes quoted values` |
+| `DynamicConfigSerializer.LoadCustom_Basic` | `dynamic load_serial stores the parsed values` |
+
+Extra cases (not upstream):
+
+| Blood test name | Covers |
+| --- | --- |
+| `save_serial writes every other def overload` | exact text for f32 (`-6.1230`), f64 (`12.123456`), bool, uppercase hex blob, i8/i16/u16/u32 |
+| `load_serial reads back and re-serialises the same text` | parsing those fields and re-saving the identical text |
+| `save_serial writes a nested empty object` | `{age:56,inner:{},name:"Scott"}` from `def_sub` |
+| `dirty flag marks and clears on the hooks value` | `is_dirty`/`mark_dirty`/`clear_dirty`; `DynamicConfigSerializer.set_by_key` marks dirty and `load_serial` does not |
+
+Test constants are upstream's: `age`/`flags` 56, name "Scott", escaped name `"Scott"` plus a
+newline, dynamic values "11"/"Scott"/"333"/"56".
+
+## Not expressible / deferred
+
+- `protected` visibility: the tokenizer, `ConfigContext` fields and the constants are `pub`.
+- `enum OP` as a typed enum: `ConfigContext.op` is a `u8` with `CONFIG_OP_*` constants (the
+  repo's constant convention).
+- `char rd_buf[...]` C-string semantics: replaced by `rd_len`/`rd_tok_len` byte lengths (see
+  deviation 7); an embedded NUL inside a quoted string is now representable in the token
+  buffer, though `get_token` still returns the whole token and `def_str` copies all of it.
+- `dynamic_cast`-style fallback overrides: the fallback is a generic type parameter, not a
+  pointer to any `KeyValueStore`.
+- Nothing in these files needs the network, hardware or platform services; only `Stream`.

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-01T22:03:44Z",
+  "generated_at": "2027-01-01T22:04:07Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-01T22:03:44Z"
+    "latest_observed_checked_at": "2027-01-01T22:04:07Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree, no translated code yet",
@@ -3715,8 +3715,8 @@
         "docs/evidence/m3-slice17-tests.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "552f7ca01303707ec975d8271a51239b67b23e72",
-      "notes": "Host-verified at 552f7ca.",
+      "last_verified_commit": "bba1fb088d296d45e8236addc6a41b8b5823def7",
+      "notes": "Host-verified at bba1fb0.",
       "upstream_blob": "23933fcb4b0457b7da81c5d9ed63519c3ba45a12"
     },
     {
@@ -4617,8 +4617,8 @@
         "docs/evidence/m3-slice17-tests.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "552f7ca01303707ec975d8271a51239b67b23e72",
-      "notes": "Host-verified at 552f7ca; contract moved to implementations.",
+      "last_verified_commit": "bba1fb088d296d45e8236addc6a41b8b5823def7",
+      "notes": "Host-verified at bba1fb0.",
       "upstream_blob": "86c4e03f0e3267878b697245b7ec931d55b3806b"
     },
     {

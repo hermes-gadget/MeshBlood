@@ -89,7 +89,7 @@ execution brief §3.3:
 
 ## Update — 2027-01-01: the target exists in Blood-ESP32
 
-Blood-ESP32 pin `a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b` (compiler state `5466e3cf6`) adds the
+Blood-ESP32 pin `1c8f0842b858e2b8fbf0542ab03b2a0f414a173e` (compiler state `5466e3cf6`) adds the
 ESP32-S3 target. Measured:
 
 | Check | Result |
@@ -104,6 +104,12 @@ ESP32-S3 target. Measured:
 | Multi-word ABI | fixed in Phase F: LLVM's Xtensa frame pointer sat in `a7` (the 6th argument register), corrupting a 24-byte record's high words; `frame-pointer=none` restores `a2..a7` |
 | Error paths | `@overflow(trap)` and `std.buf.get` bounds traps both reach LLVM's trap → ESP-IDF `IllegalInstruction` panic with a backtrace (reset-boot evidence; no message writer yet) |
 | Heap (`std.buf`) compile | compiles for `esp32s3` only with `--opt 0`; at `--opt 1+` esp-clang 21.1.3 crashes in PEI (`Cannot scavenge register` in `blood$std.rt.slab_free`) |
+
+Update — 2027-01-02: with Blood-ESP32 `1c8f0842b` (tag-3 heap alignment fix: `std.rt`
+buffer/string blocks request 16-byte alignment through `posix_memalign` because ESP-IDF `malloc`
+is only 4-byte aligned) the M5 Heltec V4 companion firmware builds at `--opt s` with esp-clang
+21.1.3 and runs the companion role over USB Serial/JTAG on the board (MeshBlood `12c5ace`,
+`firmware/heltec_v4_companion/README.md`, [docs/evidence/m5-usb-device-info.log](evidence/m5-usb-device-info.log)).
 
 The boot record, logs and checksums are in Blood-ESP32 `docs/esp32s3-boot.md`. This page is about
 toolchain capability only; the Blood core translation started in M2 and is recorded in

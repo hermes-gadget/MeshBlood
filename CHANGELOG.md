@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.66 — 2027-01-02 (M5 slice 1 WIP; pin Blood-ESP32 1c8f0842b)
+
+- Pinned Blood-ESP32 `1c8f0842b`: tag-3 heap alignment fix (PR #15) — ESP-IDF `malloc` is only
+  4-byte aligned, `std.rt` buffer/string blocks now request 16-byte alignment via `posix_memalign`.
+  Fixes the `TRAP_DOUBLE_FREE` in `buf_free_sized` that blocked the Heltec V4 companion
+  `CompanionNode.begin`; the firmware now builds at `--opt s` and answers companion frames over
+  USB Serial/JTAG.
+- M5 WIP branch: Heltec V4 platform bindings, ESP-IDF firmware shell, USB companion interface,
+  `CMD_DEVICE_QUERY` / `GET_DEVICE_TIME` / `GET_BATT_AND_STORAGE` evidence; RF still disabled.
+
 ## 0.0.65 — 2027-01-02 (M4 review 25 fixes: alias elimination publication, full speculative roster reset, startup identity helper tests)
 
 - **Alias elimination**: clearing matching transient alias forces normalized permanent image

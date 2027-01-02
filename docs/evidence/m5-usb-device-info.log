@@ -5,7 +5,8 @@ on hermes-portable). RF disabled (DeviceRadio stub refuses transmit).
 Provenance:
   MeshBlood: branch m5-heltec-companion-wip at 96e9624 (firmware shell change bad9156:
     DeviceSerial.begin(CompanionInterfaceSetup{kind: INTERFACE_USB,...}) + CompanionNode.start_interface)
-  Blood-ESP32 compiler: branch xtensa-heap-alignment at 9930e6411 (heap alignment fix, PR #15),
+  Blood-ESP32 compiler: branch xtensa-heap-alignment at 9930e6411 (heap alignment fix, PR #15;
+    merged to main as 1c8f0842b),
     built with /home/ben/meshblood-work/toolchains/blood-0.0.29/blood
     `build --dev blood.drive.main -o /tmp/blood-m5h`
   std store: /tmp/stdstore-m5h (sealed by /tmp/blood-m5h; 395 source files)

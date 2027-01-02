@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-02T01:59:51Z",
+  "generated_at": "2027-01-02T02:11:13Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-02T01:59:51Z"
+    "latest_observed_checked_at": "2027-01-02T02:11:13Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree; destination/notes say whether any code is translated and what is still missing",
@@ -9776,11 +9776,11 @@
         "companion: v14 device query runs through the serial poll"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "55a270ecabac9c82b37e92ac4a3dc8e25c77b83e",
-      "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 45 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections and the build-default flood scope startup policy; main.cpp hardware bring-up stays M5.",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
+      "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 77 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections and the build-default flood scope startup policy; main.cpp hardware bring-up stays M5.",
       "upstream_blob": "06c56a7a4448947e9ba9ee7fa5d9bc4bbbf0c5ae"
     },
     {
@@ -9882,11 +9882,11 @@
         "companion: v14 device query runs through the serial poll"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "55a270ecabac9c82b37e92ac4a3dc8e25c77b83e",
-      "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 45 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections and the build-default flood scope startup policy; main.cpp hardware bring-up stays M5.",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
+      "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 77 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections and the build-default flood scope startup policy; main.cpp hardware bring-up stays M5.",
       "upstream_blob": "b2100fed5e9c637379920d8f3c5a7aaee69dca8d"
     },
     {
@@ -10001,11 +10001,11 @@
         "companion: v14 device query runs through the serial poll"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "55a270ecabac9c82b37e92ac4a3dc8e25c77b83e",
-      "notes": "Core companion MyMesh role host-tested (67 tests): ChatMeshApp + MeshHooks/HostServices, 100-contact capacity (device query advertises 50), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5).",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
+      "notes": "Core companion MyMesh role host-tested (77 tests): ChatMeshApp + MeshHooks/HostServices, 100-contact capacity (device query advertises 50), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5).",
       "upstream_blob": "2ca0c97c5fb7d1fa0c0956380a481b845735b845"
     },
     {
@@ -10121,11 +10121,11 @@
         "companion: v14 device query runs through the serial poll"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "55a270ecabac9c82b37e92ac4a3dc8e25c77b83e",
-      "notes": "Core companion MyMesh role host-tested (67 tests): ChatMeshApp + MeshHooks/HostServices, 100-contact capacity (device query advertises 50), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5).",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
+      "notes": "Core companion MyMesh role host-tested (77 tests): ChatMeshApp + MeshHooks/HostServices, 100-contact capacity (device query advertises 50), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5).",
       "upstream_blob": "28694b8c1ea124d9b318b4fa1b8707c881d502b5"
     },
     {
@@ -10139,7 +10139,7 @@
       "status": "inventoried",
       "requirement": null,
       "behaviour": null,
-      "destination": "src/roles/companion_mesh.blood (startup/connection policy: companion_ble_setup, companion_wifi_start_plan, companion_wifi_loop, companion_mdns_name/plan, CompanionBuild fields, CompanionPlatform wifi seams; source tree src/core/multi_serial_interface.blood (135), companion_mesh.blood (2621))",
+      "destination": "src/roles/companion_mesh.blood (startup/connection policy: companion_ble_setup, companion_wifi_start_plan, companion_wifi_loop, companion_mdns_name/plan, CompanionBuild fields, CompanionPlatform wifi seams; source tree src/core/multi_serial_interface.blood (135), companion_mesh.blood (2624))",
       "symbols": [],
       "roles": [],
       "platforms": [],
@@ -10248,11 +10248,11 @@
         "companion: v14 device query runs through the serial poll"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "55a270ecabac9c82b37e92ac4a3dc8e25c77b83e",
-      "notes": "Host-testable application policy of examples/companion_radio/main.cpp translated and tested (74 tests): build-default Wi-Fi SSID/PWD fallback + effective get wifi.ssid; BLE PIN selection (stored pin, static code, random 100000..999999 only when display_class && display_ready() && code 123456) and BLE name prefix/override; Wi-Fi start plan (saved else build pair, enabled && ssid) with variant policies - ESP32 event-driven (wifi_next_event disconnected/got-ip, 10s default, initial timestamp 0, wifi_disconnect+wifi_reconnect, post-call clock sample) vs RP2040 polled (30s default, post-join initial anchor, 5s WIFI_RETRY_TIMEOUT override via wifi_retry_timeout_ms, wifi_begin_no_block, link-change condition, blank-SSID enabled-pref quirk); mDNS name sanitisation/cap + TXT metadata plan (feature-gated has_esp_mdns); MultiSerialInterface registration policy (Bluetooth iff ble_pin_defined, WiFi iff started, optional USB/Ethernet/HardwareSerial via CompanionSerialEndpoint::begin + CompanionLinkEndpoints, upstream order/capacity, startInterface enables manager); loopCore order via core_step (mesh incl. serial receive/rescue after Dispatcher loop, then interface manager loop, then sensors_loop), app_step outer order (UI loop when display_class, rtc tick, board loop, watchdog loop when has_external_watchdog, NRF52 board sleep when idle, Wi-Fi retry last), guarded e-ink refresh_step/refresh_step_with (hook installed iff display_class && display_ready() && eink_refresh_loop, reentrancy guard, core-only). Remaining main.cpp content is hardware bring-up, physical transport/display/sensor driver classes (SerialWifiInterface, SerialBLEInterface, ArduinoSerialInterface, Ethernet interface classes, UI tasks, display drivers) and board mounts = M5/M6. Review 6: rescue_dual_interface derived from wifi_interface && wifi_rp2040 && !usb_interface (MyMesh.cpp:2601-2605) with eight-case truth table; causal ordering tests (deferred pending_rx released by serial r#loop consumed on next mesh pass; queued-outbound NRF52 sleep suppression/resumption).",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
+      "notes": "Host-testable application policy of examples/companion_radio/main.cpp translated and tested (77 tests): build-default Wi-Fi SSID/PWD fallback + effective get wifi.ssid; BLE PIN selection (stored pin, static code, random 100000..999999 only when display_class && display_ready() && code 123456) and BLE name prefix/override; Wi-Fi start plan (saved else build pair, enabled && ssid) with variant policies - ESP32 event-driven (wifi_next_event disconnected/got-ip, 10s default, initial timestamp 0, wifi_disconnect+wifi_reconnect, post-call clock sample) vs RP2040 polled (30s default, post-join initial anchor, 5s WIFI_RETRY_TIMEOUT override via wifi_retry_timeout_ms, wifi_begin_no_block, link-change condition, blank-SSID enabled-pref quirk); mDNS name sanitisation/cap + TXT metadata plan (feature-gated has_esp_mdns); MultiSerialInterface registration policy (Bluetooth iff ble_pin_defined, WiFi iff started, optional USB/Ethernet/HardwareSerial via CompanionSerialEndpoint::begin + CompanionLinkEndpoints, upstream order/capacity, startInterface enables manager); loopCore order via core_step (mesh incl. serial receive/rescue after Dispatcher loop, then interface manager loop, then sensors_loop), app_step outer order (UI loop when display_class, rtc tick, board loop, watchdog loop when has_external_watchdog, NRF52 board sleep when idle, Wi-Fi retry last), guarded e-ink refresh_step/refresh_step_with (hook installed iff display_class && display_ready() && eink_refresh_loop, reentrancy guard, core-only). Remaining main.cpp content is hardware bring-up, physical transport/display/sensor driver classes (SerialWifiInterface, SerialBLEInterface, ArduinoSerialInterface, Ethernet interface classes, UI tasks, display drivers) and board mounts = M5/M6. Review 6: rescue_dual_interface derived from wifi_interface && wifi_rp2040 && !usb_interface (MyMesh.cpp:2601-2605) with eight-case truth table; causal ordering tests (deferred pending_rx released by serial r#loop consumed on next mesh pass; queued-outbound NRF52 sleep suppression/resumption). Review 7: boot advert timing and docs/ledger residue cleaned; companion unchanged functionally (derived rescue mode as above).",
       "upstream_blob": "57a33c175692128496ab3e903266d2f73fe62796"
     },
     {
@@ -10298,10 +10298,10 @@
         "kiss_modem: sign and verify hardware commands"
       ],
       "evidence": [
-        "docs/evidence/m4-review3-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "2eda549a728885bcccfac90f9273a6a662af0996",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
       "notes": "Host-verified KissModem translation at this revision: KISS framing, all standard commands + 33 SetHardware subcommands, 752-byte TX queue state machine, RX parser, identity persistence. Deviations: bounded identity retry (10 draws), KissSerial byte-stream seam, callbacks folded into KissRadio; main.cpp is M5. Also covers the app_step seam methods (KissBoard.board_loop, KissRadio.trigger_noise_floor_calibrate/radio_loop) used by the production KISS application loop.",
       "upstream_blob": "4d9cdbdb3b6a4ae5fdd1bdbe83df3e721088392b"
     },
@@ -10348,10 +10348,10 @@
         "kiss_modem: sign and verify hardware commands"
       ],
       "evidence": [
-        "docs/evidence/m4-review3-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "2eda549a728885bcccfac90f9273a6a662af0996",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
       "notes": "Header translated alongside ROLE-KISS-0001; same deviations. Also covers the app_step seam methods (KissBoard.board_loop, KissRadio.trigger_noise_floor_calibrate/radio_loop) used by the production KISS application loop.",
       "upstream_blob": "bee416345ff08969aa005537a7f08044c9a76ae1"
     },
@@ -10405,10 +10405,10 @@
         "kiss_modem: sign and verify hardware commands"
       ],
       "evidence": [
-        "docs/evidence/m4-review3-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "2eda549a728885bcccfac90f9273a6a662af0996",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
       "notes": "Application loop of examples/kiss_modem/main.cpp:155-169 translated as KissModem.app_step (modem loop -> guarded poll_radio_rx when neither transmitting nor host-output backed up -> board loop -> 2000 ms noise-floor calibration trigger with clock resample -> radio loop), 6 tests of the 22 KISS tests covering ordinary receive, TX/backpressure suppression, resumption, calibration timing/rollover and call order. Remaining main.cpp content is hardware bring-up (Serial/UART/USB setup, callbacks wiring, board/radio driver loop bodies behind the seams) = M5.",
       "upstream_blob": "dd1ee14fbde34b78119059c19f1b8c93148347d5"
     },
@@ -10463,10 +10463,10 @@
         "repeater app: board Ethernet button dispatch sensors RTC watchdog and sleep in order",
         "repeater app: button elapsed time wraps at 32 bits",
         "repeater app: default features skip Ethernet button UI and watchdog",
+        "repeater app: first poll after 1501 ms held powers off and a returning mock repeats",
+        "repeater app: press at millis zero restarts the hold on the next nonzero sample",
         "repeater app: release restarts the 1500 ms hold and power off ends the pass",
         "repeater app: sleep requires preference and strictly passed wrapping boot deadline",
-        "repeater boot: default startup queues exactly one delayed zero-hop advert",
-        "repeater boot: disabling startup advert leaves periodic timers independent",
         "repeater console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
         "repeater console: Ethernet accepts a new client before DHCP maintenance and reads only it",
         "repeater console: Ethernet framing persists across polls but never reads a disconnected client",
@@ -10486,10 +10486,12 @@
         "repeater: anonymous clock/owner/regions replies and the anon rate limit",
         "repeater: begin attaches the reloaded custom prefs to the board",
         "repeater: begin starts an enabled bridge and leaves a disabled bridge stopped",
+        "repeater: boot advert deadline wraps before the first pass",
         "repeater: bridge CLI transitions only on change and restarts only while running",
         "repeater: bridge polls before dispatch and sees real RX and completed TX",
         "repeater: constructor defaults and ver/role CLI replies",
         "repeater: control DISCOVER_REQ queues a zero-hop response with a widened delay",
+        "repeater: disabling startup advert leaves periodic timers independent",
         "repeater: extra.sf calls the radio with the parsed values and commits only on success",
         "repeater: lazy ACL save happens when the expiry timer passes",
         "repeater: login with the admin password creates an ACL entry and replies 13 bytes",
@@ -10506,14 +10508,15 @@
         "repeater: retransmit delays scale by airtime and the prefs factors",
         "repeater: self advert carries the repeater type, name and prefs coordinates",
         "repeater: setperm adds an ACL entry and get acl prints it",
+        "repeater: startup queues one zero-hop advert before a delayed first pass",
         "repeater: stats-core, stats-radio and stats-packets replies"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "55a270ecabac9c82b37e92ac4a3dc8e25c77b83e",
-      "notes": "Core repeater role host-tested (40 tests): forwarding, stats, telemetry, ACL/regions, bridge seam, side-detector config through radio seam, attach_dynamic_prefs seam, and application console/Ethernet routing (RepeaterConsole: 160-byte buffers, serial framing, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred platform bindings: physical RS232/ESPNow transports + ingress/settings binding (M6, incl. effective-settings assertion), LR2021 side-detector driver (M6), ENV_INCLUDE_GPS apply (M5), MESH_DEBUG raw log; main.cpp hardware bring-up is M5.",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
+      "notes": "Core repeater role host-tested (51 tests): forwarding, stats, telemetry, ACL/regions, bridge seam, side-detector config through radio seam, attach_dynamic_prefs seam, and application console/Ethernet routing (RepeaterConsole: 160-byte buffers, serial framing, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred platform bindings: physical RS232/ESPNow transports + ingress/settings binding (M6, incl. effective-settings assertion), LR2021 side-detector driver (M6), ENV_INCLUDE_GPS apply (M5), MESH_DEBUG raw log; main.cpp hardware bring-up is M5.",
       "upstream_blob": "be7d68e3554c156cbb7db4898b0a83196d6a16db"
     },
     {
@@ -10550,10 +10553,10 @@
         "repeater app: board Ethernet button dispatch sensors RTC watchdog and sleep in order",
         "repeater app: button elapsed time wraps at 32 bits",
         "repeater app: default features skip Ethernet button UI and watchdog",
+        "repeater app: first poll after 1501 ms held powers off and a returning mock repeats",
+        "repeater app: press at millis zero restarts the hold on the next nonzero sample",
         "repeater app: release restarts the 1500 ms hold and power off ends the pass",
         "repeater app: sleep requires preference and strictly passed wrapping boot deadline",
-        "repeater boot: default startup queues exactly one delayed zero-hop advert",
-        "repeater boot: disabling startup advert leaves periodic timers independent",
         "repeater console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
         "repeater console: Ethernet accepts a new client before DHCP maintenance and reads only it",
         "repeater console: Ethernet framing persists across polls but never reads a disconnected client",
@@ -10573,10 +10576,12 @@
         "repeater: anonymous clock/owner/regions replies and the anon rate limit",
         "repeater: begin attaches the reloaded custom prefs to the board",
         "repeater: begin starts an enabled bridge and leaves a disabled bridge stopped",
+        "repeater: boot advert deadline wraps before the first pass",
         "repeater: bridge CLI transitions only on change and restarts only while running",
         "repeater: bridge polls before dispatch and sees real RX and completed TX",
         "repeater: constructor defaults and ver/role CLI replies",
         "repeater: control DISCOVER_REQ queues a zero-hop response with a widened delay",
+        "repeater: disabling startup advert leaves periodic timers independent",
         "repeater: extra.sf calls the radio with the parsed values and commits only on success",
         "repeater: lazy ACL save happens when the expiry timer passes",
         "repeater: login with the admin password creates an ACL entry and replies 13 bytes",
@@ -10593,14 +10598,15 @@
         "repeater: retransmit delays scale by airtime and the prefs factors",
         "repeater: self advert carries the repeater type, name and prefs coordinates",
         "repeater: setperm adds an ACL entry and get acl prints it",
+        "repeater: startup queues one zero-hop advert before a delayed first pass",
         "repeater: stats-core, stats-radio and stats-packets replies"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "55a270ecabac9c82b37e92ac4a3dc8e25c77b83e",
-      "notes": "Core repeater role host-tested (40 tests): forwarding, stats, telemetry, ACL/regions, bridge seam, side-detector config through radio seam, attach_dynamic_prefs seam, and application console/Ethernet routing (RepeaterConsole: 160-byte buffers, serial framing, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred platform bindings: physical RS232/ESPNow transports + ingress/settings binding (M6, incl. effective-settings assertion), LR2021 side-detector driver (M6), ENV_INCLUDE_GPS apply (M5), MESH_DEBUG raw log; main.cpp hardware bring-up is M5.",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
+      "notes": "Core repeater role host-tested (51 tests): forwarding, stats, telemetry, ACL/regions, bridge seam, side-detector config through radio seam, attach_dynamic_prefs seam, and application console/Ethernet routing (RepeaterConsole: 160-byte buffers, serial framing, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred platform bindings: physical RS232/ESPNow transports + ingress/settings binding (M6, incl. effective-settings assertion), LR2021 side-detector driver (M6), ENV_INCLUDE_GPS apply (M5), MESH_DEBUG raw log; main.cpp hardware bring-up is M5.",
       "upstream_blob": "77955c4581b327337151d556702239b552154bd4"
     },
     {
@@ -10626,10 +10632,10 @@
         "repeater app: board Ethernet button dispatch sensors RTC watchdog and sleep in order",
         "repeater app: button elapsed time wraps at 32 bits",
         "repeater app: default features skip Ethernet button UI and watchdog",
+        "repeater app: first poll after 1501 ms held powers off and a returning mock repeats",
+        "repeater app: press at millis zero restarts the hold on the next nonzero sample",
         "repeater app: release restarts the 1500 ms hold and power off ends the pass",
         "repeater app: sleep requires preference and strictly passed wrapping boot deadline",
-        "repeater boot: default startup queues exactly one delayed zero-hop advert",
-        "repeater boot: disabling startup advert leaves periodic timers independent",
         "repeater console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
         "repeater console: Ethernet accepts a new client before DHCP maintenance and reads only it",
         "repeater console: Ethernet framing persists across polls but never reads a disconnected client",
@@ -10649,10 +10655,12 @@
         "repeater: anonymous clock/owner/regions replies and the anon rate limit",
         "repeater: begin attaches the reloaded custom prefs to the board",
         "repeater: begin starts an enabled bridge and leaves a disabled bridge stopped",
+        "repeater: boot advert deadline wraps before the first pass",
         "repeater: bridge CLI transitions only on change and restarts only while running",
         "repeater: bridge polls before dispatch and sees real RX and completed TX",
         "repeater: constructor defaults and ver/role CLI replies",
         "repeater: control DISCOVER_REQ queues a zero-hop response with a widened delay",
+        "repeater: disabling startup advert leaves periodic timers independent",
         "repeater: extra.sf calls the radio with the parsed values and commits only on success",
         "repeater: lazy ACL save happens when the expiry timer passes",
         "repeater: login with the admin password creates an ACL entry and replies 13 bytes",
@@ -10669,13 +10677,14 @@
         "repeater: retransmit delays scale by airtime and the prefs factors",
         "repeater: self advert carries the repeater type, name and prefs coordinates",
         "repeater: setperm adds an ACL entry and get acl prints it",
+        "repeater: startup queues one zero-hop advert before a delayed first pass",
         "repeater: stats-core, stats-radio and stats-packets replies"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "55a270ecabac9c82b37e92ac4a3dc8e25c77b83e",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
       "notes": "RateLimiter.h host-verified inside repeater_mesh.blood (4 unit assertions + anon/discover limiters).",
       "upstream_blob": "a6633c0a26864d3f7ad052ef852d03b2a020c5fc"
     },
@@ -10690,7 +10699,7 @@
       "status": "inventoried",
       "requirement": null,
       "behaviour": null,
-      "destination": "src/roles/repeater_mesh.blood (RepeaterConsole, RoleConsoleEthernet, RepeaterHost.app_step application loop, RepeaterAppPlatform seams, boot advert scheduling in RepeaterMesh.begin)",
+      "destination": "src/roles/repeater_mesh.blood (RepeaterConsole, RoleConsoleEthernet, RepeaterHost.app_step application loop, RepeaterAppPlatform seams, RepeaterHost.begin immediate startup boot advert: create_self_advert + Mesh.send_zero_hop 16000)",
       "symbols": [],
       "roles": [],
       "platforms": [],
@@ -10712,10 +10721,10 @@
         "repeater app: board Ethernet button dispatch sensors RTC watchdog and sleep in order",
         "repeater app: button elapsed time wraps at 32 bits",
         "repeater app: default features skip Ethernet button UI and watchdog",
+        "repeater app: first poll after 1501 ms held powers off and a returning mock repeats",
+        "repeater app: press at millis zero restarts the hold on the next nonzero sample",
         "repeater app: release restarts the 1500 ms hold and power off ends the pass",
         "repeater app: sleep requires preference and strictly passed wrapping boot deadline",
-        "repeater boot: default startup queues exactly one delayed zero-hop advert",
-        "repeater boot: disabling startup advert leaves periodic timers independent",
         "repeater console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
         "repeater console: Ethernet accepts a new client before DHCP maintenance and reads only it",
         "repeater console: Ethernet framing persists across polls but never reads a disconnected client",
@@ -10735,10 +10744,12 @@
         "repeater: anonymous clock/owner/regions replies and the anon rate limit",
         "repeater: begin attaches the reloaded custom prefs to the board",
         "repeater: begin starts an enabled bridge and leaves a disabled bridge stopped",
+        "repeater: boot advert deadline wraps before the first pass",
         "repeater: bridge CLI transitions only on change and restarts only while running",
         "repeater: bridge polls before dispatch and sees real RX and completed TX",
         "repeater: constructor defaults and ver/role CLI replies",
         "repeater: control DISCOVER_REQ queues a zero-hop response with a widened delay",
+        "repeater: disabling startup advert leaves periodic timers independent",
         "repeater: extra.sf calls the radio with the parsed values and commits only on success",
         "repeater: lazy ACL save happens when the expiry timer passes",
         "repeater: login with the admin password creates an ACL entry and replies 13 bytes",
@@ -10755,14 +10766,15 @@
         "repeater: retransmit delays scale by airtime and the prefs factors",
         "repeater: self advert carries the repeater type, name and prefs coordinates",
         "repeater: setperm adds an ACL entry and get acl prints it",
+        "repeater: startup queues one zero-hop advert before a delayed first pass",
         "repeater: stats-core, stats-radio and stats-packets replies"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "55a270ecabac9c82b37e92ac4a3dc8e25c77b83e",
-      "notes": "Host-testable policy of examples/simple_repeater/main.cpp translated and tested: serial console framing/routing (RepeaterConsole/RoleConsoleEthernet, called before app_step at the M5 loop site), Ethernet maintain/line-read policy, default-enabled 16000 ms zero-hop boot advert from RepeaterMesh.begin, and RepeaterHost.app_step ordering - board_loop, Ethernet poll when ethernet_interface, user-button state machine (1500 ms hold action, release reset, wrap, feature-gated), mesh step (bridge poll/sync/dispatch/after/flush), sensors_loop, ui_loop when display_class, rtc_tick, watchdog_loop when has_external_watchdog, low-power sleep decision (powersaving_enabled && !has_pending_work(): NRF52 board_sleep(0); else strict millisHasNowPassed(powersaving_firstsleep_secs*1000) board_sleep(30)). Remaining main.cpp content is hardware bring-up and physical bindings (board/radio/display/UI/RTC/watchdog/power/sleep/serial transports) = M5/M6.",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
+      "notes": "Host-testable policy of examples/simple_repeater/main.cpp translated and tested: serial console framing/routing (RepeaterConsole/RoleConsoleEthernet, called before app_step at the M5 loop site), Ethernet maintain/line-read policy, default-enabled 16000 ms zero-hop boot advert created and queued immediately at RepeaterHost.begin startup (advert timestamp and dispatcher deadline anchored at startup; delayed first pass keeps 17000 for startup 1000; wrap 0xFFFFF000 -> 0x00002E80), and RepeaterHost.app_step ordering - board_loop, Ethernet poll when ethernet_interface, user-button state machine (1500 ms hold action, release reset, wrap, t=0 sentinel restart, repeated call on later held passes as upstream never-returns assumption, feature-gated), mesh step (bridge poll/sync/dispatch/after/flush), sensors_loop, ui_loop when display_class, rtc_tick, watchdog_loop when has_external_watchdog, low-power sleep decision (powersaving_enabled && !has_pending_work(): NRF52 board_sleep(0); else strict millisHasNowPassed(powersaving_firstsleep_secs*1000) board_sleep(30)). Remaining main.cpp content is hardware bring-up and physical bindings (board/radio/display/UI/RTC/watchdog/power/sleep/serial transports) = M5/M6.",
       "upstream_blob": "cb1a7d693d004e90d40a7e32ae1e2e511028f1ff"
     },
     {
@@ -10808,7 +10820,7 @@
         "room: admin CLI over the air replies and invalid UTF-8 sets ERR_EVENT_DIAG1",
         "room: anonymous login creates an admin client and queues a path return",
         "room: begin attaches the reloaded custom prefs to the board",
-        "room: begin schedules one zero-hop boot advert after 16000 ms",
+        "room: boot advert deadline wraps before the first pass",
         "room: constructor defaults and ver/role/board CLI",
         "room: direct keep-alive ACK appends the unsynced count",
         "room: disabled boot advert leaves both queues empty",
@@ -10822,14 +10834,15 @@
         "room: region load rebuilds the map and region save writes regions2",
         "room: self advert carries the room type, name and prefs coordinates",
         "room: setperm adds an ACL entry, get acl prints it and the lazy save runs",
+        "room: startup queues one zero-hop advert before a delayed first pass",
         "room: telemetry reply and admin-only access list"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-sweep-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "83d6e27e980b0127ea8a575ffab470ba69fe3180",
-      "notes": "Core room server role host-tested (25 tests): stats, logins, post queue/push, ACL/regions, attach_dynamic_prefs seam, and application console/Ethernet routing (RoomConsole: 152-byte buffers, serial framing echoing LF, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred: ENV_INCLUDE_GPS sensor apply, MESH_DEBUG raw log, platform openAppend branches; main.cpp hardware bring-up is M5.",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
+      "notes": "Core room server role host-tested (29 tests): stats, logins, post queue/push, ACL/regions, attach_dynamic_prefs seam, and application console/Ethernet routing (RoomConsole: 152-byte buffers, serial framing echoing LF, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred: ENV_INCLUDE_GPS sensor apply, MESH_DEBUG raw log, platform openAppend branches; main.cpp hardware bring-up is M5.",
       "upstream_blob": "fbfbf52ee1068c9bf8c9e80fa827d4a0846437ad"
     },
     {
@@ -10882,7 +10895,7 @@
         "room: admin CLI over the air replies and invalid UTF-8 sets ERR_EVENT_DIAG1",
         "room: anonymous login creates an admin client and queues a path return",
         "room: begin attaches the reloaded custom prefs to the board",
-        "room: begin schedules one zero-hop boot advert after 16000 ms",
+        "room: boot advert deadline wraps before the first pass",
         "room: constructor defaults and ver/role/board CLI",
         "room: direct keep-alive ACK appends the unsynced count",
         "room: disabled boot advert leaves both queues empty",
@@ -10896,14 +10909,15 @@
         "room: region load rebuilds the map and region save writes regions2",
         "room: self advert carries the room type, name and prefs coordinates",
         "room: setperm adds an ACL entry, get acl prints it and the lazy save runs",
+        "room: startup queues one zero-hop advert before a delayed first pass",
         "room: telemetry reply and admin-only access list"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-sweep-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "83d6e27e980b0127ea8a575ffab470ba69fe3180",
-      "notes": "Core room server role host-tested (25 tests): stats, logins, post queue/push, ACL/regions, attach_dynamic_prefs seam, and application console/Ethernet routing (RoomConsole: 152-byte buffers, serial framing echoing LF, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred: ENV_INCLUDE_GPS sensor apply, MESH_DEBUG raw log, platform openAppend branches; main.cpp hardware bring-up is M5.",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
+      "notes": "Core room server role host-tested (29 tests): stats, logins, post queue/push, ACL/regions, attach_dynamic_prefs seam, and application console/Ethernet routing (RoomConsole: 152-byte buffers, serial framing echoing LF, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred: ENV_INCLUDE_GPS sensor apply, MESH_DEBUG raw log, platform openAppend branches; main.cpp hardware bring-up is M5.",
       "upstream_blob": "9fe408533b0dfd13fbb34ab40a513221f7894d12"
     },
     {
@@ -10917,7 +10931,7 @@
       "status": "inventoried",
       "requirement": null,
       "behaviour": null,
-      "destination": "src/roles/room_mesh.blood (RoomConsole, RoleConsoleEthernet, boot advert scheduling in RoomMesh.begin)",
+      "destination": "src/roles/room_mesh.blood (RoomConsole, RoleConsoleEthernet, RoomMesh.app_step application loop, RoomAppPlatform seams, RoomMesh.start immediate startup boot advert: MeshNode.begin + RoomMesh.begin + create_self_advert + Mesh.send_zero_hop 16000)",
       "symbols": [],
       "roles": [],
       "platforms": [],
@@ -10945,7 +10959,7 @@
         "room: admin CLI over the air replies and invalid UTF-8 sets ERR_EVENT_DIAG1",
         "room: anonymous login creates an admin client and queues a path return",
         "room: begin attaches the reloaded custom prefs to the board",
-        "room: begin schedules one zero-hop boot advert after 16000 ms",
+        "room: boot advert deadline wraps before the first pass",
         "room: constructor defaults and ver/role/board CLI",
         "room: direct keep-alive ACK appends the unsynced count",
         "room: disabled boot advert leaves both queues empty",
@@ -10959,14 +10973,15 @@
         "room: region load rebuilds the map and region save writes regions2",
         "room: self advert carries the room type, name and prefs coordinates",
         "room: setperm adds an ACL entry, get acl prints it and the lazy save runs",
+        "room: startup queues one zero-hop advert before a delayed first pass",
         "room: telemetry reply and admin-only access list"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-sweep-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "83d6e27e980b0127ea8a575ffab470ba69fe3180",
-      "notes": "Host-testable application policy of examples/simple_room_server/main.cpp translated in room_mesh.blood: serial line assembly/echo/reply formatting (command[152] = MAX_POST_TEXT_LEN+1, ethernet_command[152], upstream echo/CR/full-buffer rules) and Ethernet CLI routing (eth.status local precedence, mesh fallback at timestamp 0, banner/client replacement, read-line framing, reply routing, EthernetCLI.h host logic) \u2014 8 mock-transport console tests within the 25 room tests. Remaining main.cpp content is hardware bring-up (Serial.begin, radio_init, filesystem mount, display, watchdog) = M5/M6. Default-enabled ENABLE_ADVERT_ON_BOOT=1: RoomMesh.begin schedules one 16000 ms zero-hop advert when advert_on_boot (default true); disabled/no-repeat/delay/routing tested. Remaining main.cpp content hardware bring-up = M5/M6. RoomMesh.app_step reproduces main.cpp:101-164 ordering: Ethernet maintain/line-read when ethernet_interface, mesh step, sensors, UI when display_class, RTC tick, board loop, watchdog when has_external_watchdog; RoomAppPlatform seams; serial RoomConsole caller-side before app_step.",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
+      "notes": "Host-testable application policy of examples/simple_room_server/main.cpp translated in room_mesh.blood: serial line assembly/echo/reply formatting (command[152] = MAX_POST_TEXT_LEN+1, ethernet_command[152], upstream echo/CR/full-buffer rules) and Ethernet CLI routing (eth.status local precedence, mesh fallback at timestamp 0, banner/client replacement, read-line framing, reply routing, EthernetCLI.h host logic) \u2014 8 mock-transport console tests within the 29 room tests. Remaining main.cpp content is hardware bring-up (Serial.begin, radio_init, filesystem mount, display, watchdog) = M5/M6. Default-enabled ENABLE_ADVERT_ON_BOOT=1: RoomMesh.start creates and queues one 16000 ms zero-hop advert at startup when advert_on_boot (default true): immediate outbound queue with startup timestamp/deadline (delayed first pass keeps 17000 for startup 1000; wrap 0xFFFFF000 -> 0x00002E80), zero-hop routing, no repetition, disabled flag tested. Remaining main.cpp content hardware bring-up = M5/M6. RoomMesh.app_step reproduces main.cpp:101-164 ordering: Ethernet maintain/line-read when ethernet_interface, mesh step, sensors, UI when display_class, RTC tick, board loop, watchdog when has_external_watchdog; RoomAppPlatform seams; serial RoomConsole caller-side before app_step.",
       "upstream_blob": "dad05bba2c60bd62d75357362cf417aad33316a7"
     },
     {
@@ -10980,7 +10995,7 @@
       "status": "inventoried",
       "requirement": null,
       "behaviour": null,
-      "destination": "src/roles/secure_chat.blood (role logic, SecureChatNode.begin boot advert scheduling)",
+      "destination": "src/roles/secure_chat.blood (role logic, SecureChatNode.begin immediate 1200 ms flood boot advert, SecureChatNode.app_step, SecureChatAppPlatform seam, exact show_welcome output)",
       "symbols": [],
       "roles": [],
       "platforms": [],
@@ -11017,14 +11032,15 @@
         "secure_chat: serial lines need CR, ignore LF, echo every byte and cap at 520 characters",
         "secure_chat: set commands parse like atof/atoi, reject unknown config and persist /node_prefs",
         "secure_chat: the 100-contact capacity boundary rejects the 101st and round-trips exactly 100 records",
-        "secure_chat: to/send flood and direct, computed ACK, timeout scheduling and recipient errors"
+        "secure_chat: to/send flood and direct, computed ACK, timeout scheduling and recipient errors",
+        "secure_chat: welcome prints exactly one newline after the public key"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-sweep-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "83d6e27e980b0127ea8a575ffab470ba69fe3180",
-      "notes": "Role logic of simple_secure_chat/main.cpp host-tested in secure_chat.blood (16 tests): ChatMeshApp, BaseChatMesh hooks with 100-contact capacity, SecureChatNode driver, commands, /contacts codec (16,384-byte loader), timeouts. Deferred: Arduino board/Serial/RTC/File bindings, watchdog, boot advert (M5). Default-enabled ENABLE_ADVERT_ON_BOOT=1: SecureChatNode.begin schedules one 1200 ms flood advert (sendSelfAdvert = createSelfAdvert + sendFlood) after identity sync when advert_on_boot (default true); disabled/no-repeat/delay/routing tested. Remaining main.cpp hardware bring-up = M5/M6. SecureChatNode.app_step reproduces main.cpp:607-613: mesh step (incl. console), RTC tick, watchdog when has_external_watchdog; SecureChatAppPlatform seam.",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
+      "notes": "Role logic of simple_secure_chat/main.cpp host-tested in secure_chat.blood (21 tests): ChatMeshApp, BaseChatMesh hooks with 100-contact capacity, SecureChatNode driver, commands, /contacts codec (16,384-byte loader), timeouts. Deferred: Arduino board/Serial/RTC/File bindings, watchdog (M5). Default-enabled ENABLE_ADVERT_ON_BOOT=1: SecureChatNode.begin schedules one 1200 ms flood advert (sendSelfAdvert = createSelfAdvert + sendFlood) after identity sync when advert_on_boot (default true); disabled/no-repeat/delay/routing tested. Remaining main.cpp hardware bring-up = M5/M6. SecureChatNode.app_step reproduces main.cpp:607-613: mesh step (incl. console), RTC tick, watchdog when has_external_watchdog; SecureChatAppPlatform seam. Review 7: show_welcome emits the public-key hex followed by exactly one newline (upstream printHex + println), asserted byte-for-byte.",
       "upstream_blob": "2e6ba7126d34d3366d0a33131b80971e1818260d"
     },
     {
@@ -11073,7 +11089,7 @@
         "sensor: admin CLI over the air replies, echo and UTF-8 checks, plain text ignored",
         "sensor: alerts arm, send, ACK-advance and cancel",
         "sensor: anonymous admin login creates an admin client and queues a path return",
-        "sensor: begin schedules one zero-hop boot advert after 16000 ms",
+        "sensor: boot advert deadline wraps before the first pass",
         "sensor: constructor defaults and ver/role/board CLI",
         "sensor: control DISCOVER_REQ answers with a zero-hop sensor response",
         "sensor: disabled boot advert leaves both queues empty",
@@ -11084,14 +11100,15 @@
         "sensor: peer REQ telemetry is served inline and records the reply send",
         "sensor: prefs and identity persist across begin",
         "sensor: self advert carries the sensor type, name and prefs coordinates",
-        "sensor: setperm, get acl, io, erase, region commands and custom commands"
+        "sensor: setperm, get acl, io, erase, region commands and custom commands",
+        "sensor: startup queues one zero-hop advert before a delayed first pass"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-sweep-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "83d6e27e980b0127ea8a575ffab470ba69fe3180",
-      "notes": "Core SensorMesh role host-tested (18 tests) with SensorApp generic (sensor_app_tests 5): telemetry, AVG_MIN_MAX via app, SUBSCRIBE/UNSUBSCRIBE, alerts; loop order subscriber pushes -> onSensorDataRead -> alert queue. Deferred: ENV_INCLUDE_GPS apply, admin PLAIN handleIncomingMsg returns false, platform File branches, debug prints; main.cpp hardware bring-up is M5.",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
+      "notes": "Core SensorMesh role host-tested (22 tests) with SensorApp generic (sensor_app_tests 5): telemetry, AVG_MIN_MAX via app, SUBSCRIBE/UNSUBSCRIBE, alerts; loop order subscriber pushes -> onSensorDataRead -> alert queue. Deferred: ENV_INCLUDE_GPS apply, admin PLAIN handleIncomingMsg returns false, platform File branches, debug prints; main.cpp hardware bring-up is M5.",
       "upstream_blob": "706ca030b9a00ecd24da6e6e4a7d0c3c6fa6b575"
     },
     {
@@ -11128,7 +11145,7 @@
         "sensor: admin CLI over the air replies, echo and UTF-8 checks, plain text ignored",
         "sensor: alerts arm, send, ACK-advance and cancel",
         "sensor: anonymous admin login creates an admin client and queues a path return",
-        "sensor: begin schedules one zero-hop boot advert after 16000 ms",
+        "sensor: boot advert deadline wraps before the first pass",
         "sensor: constructor defaults and ver/role/board CLI",
         "sensor: control DISCOVER_REQ answers with a zero-hop sensor response",
         "sensor: disabled boot advert leaves both queues empty",
@@ -11139,14 +11156,15 @@
         "sensor: peer REQ telemetry is served inline and records the reply send",
         "sensor: prefs and identity persist across begin",
         "sensor: self advert carries the sensor type, name and prefs coordinates",
-        "sensor: setperm, get acl, io, erase, region commands and custom commands"
+        "sensor: setperm, get acl, io, erase, region commands and custom commands",
+        "sensor: startup queues one zero-hop advert before a delayed first pass"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-sweep-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "83d6e27e980b0127ea8a575ffab470ba69fe3180",
-      "notes": "Core SensorMesh role host-tested (18 tests) with SensorApp generic (sensor_app_tests 5): telemetry, AVG_MIN_MAX via app, SUBSCRIBE/UNSUBSCRIBE, alerts; loop order subscriber pushes -> onSensorDataRead -> alert queue. Deferred: ENV_INCLUDE_GPS apply, admin PLAIN handleIncomingMsg returns false, platform File branches, debug prints; main.cpp hardware bring-up is M5.",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
+      "notes": "Core SensorMesh role host-tested (22 tests) with SensorApp generic (sensor_app_tests 5): telemetry, AVG_MIN_MAX via app, SUBSCRIBE/UNSUBSCRIBE, alerts; loop order subscriber pushes -> onSensorDataRead -> alert queue. Deferred: ENV_INCLUDE_GPS apply, admin PLAIN handleIncomingMsg returns false, platform File branches, debug prints; main.cpp hardware bring-up is M5.",
       "upstream_blob": "667ea61487808711dc694a09b631b2030b900667"
     },
     {
@@ -11177,7 +11195,7 @@
         "sensor: admin CLI over the air replies, echo and UTF-8 checks, plain text ignored",
         "sensor: alerts arm, send, ACK-advance and cancel",
         "sensor: anonymous admin login creates an admin client and queues a path return",
-        "sensor: begin schedules one zero-hop boot advert after 16000 ms",
+        "sensor: boot advert deadline wraps before the first pass",
         "sensor: constructor defaults and ver/role/board CLI",
         "sensor: control DISCOVER_REQ answers with a zero-hop sensor response",
         "sensor: disabled boot advert leaves both queues empty",
@@ -11188,13 +11206,14 @@
         "sensor: peer REQ telemetry is served inline and records the reply send",
         "sensor: prefs and identity persist across begin",
         "sensor: self advert carries the sensor type, name and prefs coordinates",
-        "sensor: setperm, get acl, io, erase, region commands and custom commands"
+        "sensor: setperm, get acl, io, erase, region commands and custom commands",
+        "sensor: startup queues one zero-hop advert before a delayed first pass"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-sweep-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "83d6e27e980b0127ea8a575ffab470ba69fe3180",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
       "notes": "Host-verified TimeSeriesData translation (ring buffer record_data + calc_min_max_avg with min/max/avg output).",
       "upstream_blob": "f6157f9afc746ff14561ce21fed42e7b994e7a32"
     },
@@ -11226,7 +11245,7 @@
         "sensor: admin CLI over the air replies, echo and UTF-8 checks, plain text ignored",
         "sensor: alerts arm, send, ACK-advance and cancel",
         "sensor: anonymous admin login creates an admin client and queues a path return",
-        "sensor: begin schedules one zero-hop boot advert after 16000 ms",
+        "sensor: boot advert deadline wraps before the first pass",
         "sensor: constructor defaults and ver/role/board CLI",
         "sensor: control DISCOVER_REQ answers with a zero-hop sensor response",
         "sensor: disabled boot advert leaves both queues empty",
@@ -11237,13 +11256,14 @@
         "sensor: peer REQ telemetry is served inline and records the reply send",
         "sensor: prefs and identity persist across begin",
         "sensor: self advert carries the sensor type, name and prefs coordinates",
-        "sensor: setperm, get acl, io, erase, region commands and custom commands"
+        "sensor: setperm, get acl, io, erase, region commands and custom commands",
+        "sensor: startup queues one zero-hop advert before a delayed first pass"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-sweep-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "83d6e27e980b0127ea8a575ffab470ba69fe3180",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
       "notes": "Header translated alongside ROLE-SENSOR-0003.",
       "upstream_blob": "6efa7834ad0225ab590b618d83c25d8b7ea9de93"
     },
@@ -11258,7 +11278,7 @@
       "status": "inventoried",
       "requirement": null,
       "behaviour": null,
-      "destination": "src/roles/sensor_app.blood; src/roles/sensor_mesh.blood (SensorMesh.begin boot advert scheduling)",
+      "destination": "src/roles/sensor_app.blood; src/roles/sensor_mesh.blood (SensorMesh.app_step application loop, SensorAppPlatform seams, SensorMesh.start immediate startup boot advert: MeshNode.begin + SensorMesh.begin + create_self_advert + Mesh.send_zero_hop 16000)",
       "symbols": [],
       "roles": [],
       "platforms": [],
@@ -11281,7 +11301,7 @@
         "sensor: admin CLI over the air replies, echo and UTF-8 checks, plain text ignored",
         "sensor: alerts arm, send, ACK-advance and cancel",
         "sensor: anonymous admin login creates an admin client and queues a path return",
-        "sensor: begin schedules one zero-hop boot advert after 16000 ms",
+        "sensor: boot advert deadline wraps before the first pass",
         "sensor: constructor defaults and ver/role/board CLI",
         "sensor: control DISCOVER_REQ answers with a zero-hop sensor response",
         "sensor: disabled boot advert leaves both queues empty",
@@ -11293,6 +11313,7 @@
         "sensor: prefs and identity persist across begin",
         "sensor: self advert carries the sensor type, name and prefs coordinates",
         "sensor: setperm, get acl, io, erase, region commands and custom commands",
+        "sensor: startup queues one zero-hop advert before a delayed first pass",
         "sensor app: a critical poll arms both; recovery cancels before an expired retry",
         "sensor app: battery samples wrap at 24 hours and answer AVG_MIN_MAX",
         "sensor app: full serial buffer dispatches 158 bytes and leaves unread input",
@@ -11300,11 +11321,11 @@
         "sensor app: serial magic replies through the role command hook"
       ],
       "evidence": [
-        "docs/evidence/m4-review6-sweep-fixes.log"
+        "docs/evidence/m4-review7-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "83d6e27e980b0127ea8a575ffab470ba69fe3180",
-      "notes": "Application policy of examples/simple_sensor/main.cpp translated to sensor_app.blood (SensorAppState: 24h@5min battery series, 3.4V critical HIGH / 3.6V low LOW triggers, querySeriesData, magic custom command; SensorConsole 160-byte serial framing) and host-tested in sensor_app_tests.blood (5 tests). Remaining main.cpp content is board bring-up only (setup identity/fs/sensors/serial/display, M5). Default-enabled ENABLE_ADVERT_ON_BOOT=1: SensorMesh.begin schedules one 16000 ms zero-hop advert when advert_on_boot (default true); disabled/no-repeat/delay/routing tested. Remaining main.cpp content hardware bring-up = M5/M6. SensorMesh.app_step reproduces main.cpp:118-161 ordering: board loop, mesh step, sensors, UI when display_class, RTC tick, watchdog when has_external_watchdog; SensorAppPlatform seams; serial SensorConsole caller-side before app_step.",
+      "last_verified_commit": "dfa491d1f29ca9ba6bde4e36c53d72131021fbb9",
+      "notes": "Application policy of examples/simple_sensor/main.cpp translated to sensor_app.blood (SensorAppState: 24h@5min battery series, 3.4V critical HIGH / 3.6V low LOW triggers, querySeriesData, magic custom command; SensorConsole 160-byte serial framing) and host-tested in sensor_app_tests.blood (5 tests). Remaining main.cpp content is board bring-up only (setup identity/fs/sensors/serial/display, M5). Default-enabled ENABLE_ADVERT_ON_BOOT=1: SensorMesh.start creates and queues one 16000 ms zero-hop advert at startup when advert_on_boot (default true): immediate outbound queue with startup timestamp/deadline (delayed first pass keeps 17000 for startup 1000; wrap 0xFFFFF000 -> 0x00002E80), zero-hop routing, no repetition, disabled flag tested. Remaining main.cpp content hardware bring-up = M5/M6. SensorMesh.app_step reproduces main.cpp:118-161 ordering: board loop, mesh step, sensors, UI when display_class, RTC tick, watchdog when has_external_watchdog; SensorAppPlatform seams; serial SensorConsole caller-side before app_step.",
       "upstream_blob": "5a99dcbf5f055ef38520bd77e4bb4d97d55f2b6e"
     },
     {

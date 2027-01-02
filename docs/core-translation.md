@@ -6128,10 +6128,12 @@ role loops are now production host-tested code:
   original records survive alongside the update. While recovery remains unresolved, mutations
   return file-I/O errors / saves are deferred without writing and existing file bytes stay
   unchanged. Missing and legitimately empty tables remain writable. Rescue rebuild refuses to
-  format unresolved tables. Tests cover production startup → failed restore → ordinary
-  mutation → delayed ordinary save → restart for contacts (short read, oversized image) and
-  channels (short read), original records plus accepted update surviving, identity reload,
-  missing/empty tables, and no destructive write while the fault persists.
+  format unresolved tables. Tests cover production startup → failed restore → ordinary mutation → save → restart for
+  contacts (short read, oversized image; delayed ordinary save at the five-second write) and
+  channels (short read; synchronous set-channel save as upstream MyMesh.cpp:1767), original
+  records plus accepted update surviving, identity reload (which intentionally discards
+  unsaved RAM-only edits as upstream does), missing/empty tables, and no destructive write
+  while the fault persists.
 - **Recovery-marker fault coverage**: fixtures inject failed marker creation, failed marker
   deletion and staging-cleanup failures, with tests for marker lifecycle, retry and abandoned
   `.moving` staging cleanup. Documented limitation: if writing `/_main.id.pending` itself
@@ -6148,3 +6150,27 @@ role loops are now production host-tested code:
   gain clauses (moved to their MyMesh.cpp rows); `companion_interval_seconds` removed from the
   companion main.cpp row and recorded on the MyMesh.cpp row (called from the
   `CMD_SET_CUSTOM_VAR gps_interval` handler, `MyMesh.cpp:1871-1873`).
+
+## Controller contract update — M4 review 18 fixes (supersedes earlier statements where they conflict)
+
+- **Recovery-safe public DataStore API**: `CompanionDataStore.load_contacts` and `load_channels`
+  now return `Option<u64>`: `None` on a failed/short/oversized read of an existing table,
+  `Some(0)` for a missing or legitimately empty table, otherwise the loaded count. Both the
+  direct public API and the composed role API share recovery flags and staged-record recovery
+  through `DataStoreHost`; a failed load marks the table unresolved, and the public
+  `save_contacts`/`save_channels` refuse to write a replacement while that state is unresolved.
+  A successful complete load clears it; missing/empty tables remain writable. Direct-API
+  regressions cover both tables: failed load → mutation → refused save with bytes unchanged →
+  repair → successful load → save → restart with originals plus accepted addition; oversized
+  image save refusal; missing/empty direct saves. Contacts' ordinary save runs on the delayed
+  five-second path, channels save synchronously in the set-channel command as upstream
+  (`MyMesh.cpp:1767`); identity reload intentionally discards unsaved RAM-only edits as
+  upstream does.
+- **Rescue rebuild offline-identity guard**: rescue `rebuild` refuses to format primary
+  storage when `/_main.id.pending` exists and the secondary volume (ExtraFS) is offline,
+  preserving the stale-identity import guard across the offline period. Explicit destructive
+  `erase` semantics are unchanged. Production regression covers failed reverse-source removal
+  → primary-only boot → import refused → rebuild refused with marker/primary intact → remount
+  and restart still protected.
+- Suite totals: 690 tests, 341 role tests (companion 138, repeater 68, room 45, KISS 24,
+  sensor 36 + sensor app 5, secure chat 25) plus 5 helper tests.

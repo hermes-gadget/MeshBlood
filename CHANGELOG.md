@@ -1,12 +1,25 @@
 # Changelog
 
+## 0.0.58 — 2027-01-02 (M4 review 18 fixes: recovery-safe public DataStore API, rebuild offline guard)
+
+- **DataStore API**: `load_contacts`/`load_channels` return `Option<u64>` (None failure,
+  Some(0) missing/empty); direct and role APIs share recovery state via DataStoreHost; public
+  saves refuse unresolved replacement; direct-API regressions for both tables incl. repair and
+  restart; contacts delayed save vs channels synchronous save documented.
+- **Rescue rebuild**: refuses format while `/_main.id.pending` exists and ExtraFS offline;
+  explicit erase unchanged; production regression through rebuild/remount.
+- **Metadata**: companion destination/applyGpsPrefs helper, DataStore packed note, sensor main
+  RX-gain note, identity reload wording. 690/690 (341 role + 5 helper; companion 138, repeater
+  68, room 45, KISS 24, sensor 36, sensor app 5, secure chat 25).
+
 ## 0.0.57 — 2027-01-02 (M4 review 17 fixes: failed-load recovery state, marker fault tests)
 
 - **Failed-load recovery**: contacts/channels loaders distinguish missing/empty from
   failed/short/oversized reads; independent recovery flags; mutations/saves retry complete
   restore then apply accepted updates (staged additions preserved), else I/O errors/defer with
   no write; rescue rebuild refuses unresolved tables; startup→failed restore→mutation→delayed
-  save→restart tests for both tables.
+  save→restart tests for contacts (delayed five-second save) and channels (synchronous
+  set-channel save), plus identity reload discarding unsaved RAM-only edits as upstream.
 - **Markers/tests**: marker create/delete/staging-cleanup fault injection; abandoned .moving
   cleanup; documented failed-`/_main.id.pending` limitation; secondary_exists access counting;
   zero-record packed file wording qualification.

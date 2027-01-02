@@ -1283,6 +1283,72 @@ pub fn CompanionRole.new<G: meshblood.core.Rng, C: meshblood.core.MillisecondClo
 }
 
 impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks> DataStoreHost for CompanionRole<G, C, M, A, F, Q, L, P> {
+    fn contacts_pending(h: Self) -> bool { h.contacts_recovery_pending }
+
+    fn restore_contact_image(mut h: Self, move source: Option<Vec<u8>>) -> Option<u64> {
+        let .Some(image) = source else {
+            h.contacts_recovery_pending = true
+            return Option.None
+        }
+        if !h.contacts_recovery_pending { h.chat.reset_contacts() }
+        // Commands and radio adverts recover before mutation. Direct callers of
+        // BaseChatMesh can also have staged additions before asking us to save.
+        let count: i64 = h.chat.num_contacts
+        let staged: Vec<meshblood.core.ContactInfo> = []
+        let first: u64 = meshblood.core.MAX_ANON_CONTACTS
+        if count > first.to_i64() {
+            let empty: Vec<meshblood.core.ContactInfo> = []
+            staged = std.mem.replace(mut h.chat.contacts, move empty)
+            h.chat.reset_contacts()
+        }
+        let accepted: u64 = companion_read_contacts(mut h, image.view_of())
+        for i in first..count.to_u64() {
+            let c = staged[i]
+            if !companion_keep_contact(c) { continue }
+            let idx: i64 = h.chat.lookup_contact_by_pub_key(c.id.pub_key, 32i64)
+            if idx >= 0i64 {
+                c.shared_secret_valid = false
+                h.chat.contacts[idx.to_u64()] = c
+            } else if !h.chat.add_contact(c) {
+                // Do not commit a partial merge if the restored roster is full.
+                h.chat.contacts = staged
+                h.chat.num_contacts = count
+                return Option.None
+            }
+        }
+        h.contacts_recovery_pending = false
+        Option.Some(accepted)
+    }
+
+    fn channels_pending(h: Self) -> bool { h.channels_recovery_pending }
+
+    fn restore_channel_image(mut h: Self, move source: Option<Vec<u8>>) -> Option<u64> {
+        let .Some(image) = source else {
+            h.channels_recovery_pending = true
+            return Option.None
+        }
+        if !h.channels_recovery_pending {
+            for i in 0u64..h.chat.channels.len() { h.chat.channels[i] = meshblood.core.ChannelDetails.new() }
+            h.chat.num_channels = 0i64
+            return Option.Some(companion_read_channels(mut h, image.view_of()))
+        }
+        let empty: Vec<meshblood.core.ChannelDetails> = []
+        let staged = std.mem.replace(mut h.chat.channels, move empty)
+        for i in 0u64..staged.len() { h.chat.channels.push(meshblood.core.ChannelDetails.new()) }
+        h.chat.num_channels = 0i64
+        // Install Public only after a successful read: it is not a staged edit.
+        let _ = h.chat.add_channel("Public", "izOH6cXN6mrJ5e26oRXNcg==")
+        let accepted: u64 = companion_read_channels(mut h, image.view_of())
+        for i in 0u64..staged.len() {
+            let ch = staged[i]
+            if !meshblood.core.is_zeroes(ch.name) || !meshblood.core.is_zeroes(ch.channel.secret) || !meshblood.core.is_zeroes(ch.channel.hash) {
+                let _ = h.chat.set_channel(i.to_i64(), ch)
+            }
+        }
+        h.channels_recovery_pending = false
+        Option.Some(accepted)
+    }
+
     fn contact_capacity(h: Self) -> u64 { h.chat.max_contacts }
     fn on_contact_loaded(mut h: Self, contact: meshblood.core.ContactInfo) -> bool { h.chat.add_contact(contact) }
     fn get_contact_for_save(h: Self, idx: u32, mut contact: meshblood.core.ContactInfo) -> bool { h.chat.get_contact_by_idx(idx, mut contact) }
@@ -1314,54 +1380,14 @@ priv fn CompanionRole.reload_contacts<G: meshblood.core.Rng, C: meshblood.core.M
 
 priv fn CompanionRole.ensure_contacts<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) -> bool {
     if !h.contacts_recovery_pending { return true }
-    let .Some(image) = companion_contact_image_from_file(mut h.chat.app.fs) else { return false }
-    // Commands and radio adverts recover before mutation. Direct callers of
-    // BaseChatMesh can also have staged additions before asking us to save.
-    let count: i64 = h.chat.num_contacts
-    let staged: Vec<meshblood.core.ContactInfo> = []
-    let first: u64 = meshblood.core.MAX_ANON_CONTACTS
-    if count > first.to_i64() {
-        let empty: Vec<meshblood.core.ContactInfo> = []
-        staged = std.mem.replace(mut h.chat.contacts, move empty)
-        h.chat.reset_contacts()
-    }
-    let _ = companion_read_contacts(mut h, image.view_of())
-    for i in first..count.to_u64() {
-        let c = staged[i]
-        if !companion_keep_contact(c) { continue }
-        let idx: i64 = h.chat.lookup_contact_by_pub_key(c.id.pub_key, 32i64)
-        if idx >= 0i64 {
-            c.shared_secret_valid = false
-            h.chat.contacts[idx.to_u64()] = c
-        } else if !h.chat.add_contact(c) {
-            // Do not commit a partial merge if the restored roster is full.
-            h.chat.contacts = staged
-            h.chat.num_contacts = count
-            return false
-        }
-    }
-    h.contacts_recovery_pending = false
-    true
+    let source = companion_contact_image_from_file(mut h.chat.app.fs)
+    h.restore_contact_image(move source).is_some()
 }
 
 priv fn CompanionRole.ensure_channels<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) -> bool {
     if !h.channels_recovery_pending { return true }
-    let .Some(image) = companion_channel_image_from_file(mut h.chat.app.fs) else { return false }
-    let empty: Vec<meshblood.core.ChannelDetails> = []
-    let staged = std.mem.replace(mut h.chat.channels, move empty)
-    for i in 0u64..staged.len() { h.chat.channels.push(meshblood.core.ChannelDetails.new()) }
-    h.chat.num_channels = 0i64
-    // Install Public only after a successful read: it is not a staged edit.
-    let _ = h.chat.add_channel("Public", "izOH6cXN6mrJ5e26oRXNcg==")
-    let _ = companion_read_channels(mut h, image.view_of())
-    for i in 0u64..staged.len() {
-        let ch = staged[i]
-        if !meshblood.core.is_zeroes(ch.name) || !meshblood.core.is_zeroes(ch.channel.secret) || !meshblood.core.is_zeroes(ch.channel.hash) {
-            let _ = h.chat.set_channel(i.to_i64(), ch)
-        }
-    }
-    h.channels_recovery_pending = false
-    true
+    let source = companion_channel_image_from_file(mut h.chat.app.fs)
+    h.restore_channel_image(move source).is_some()
 }
 
 pub fn CompanionRole.restore_tables<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) {
@@ -2811,6 +2837,11 @@ priv fn CompanionNode.dispatch_rescue<G: meshblood.core.Rng, C: meshblood.core.M
         },
         .Stop => { return },
         .Unhandled => {}
+    }
+    // Formatting only primary would lose the guard against replay on remount.
+    if cmd == "rebuild" && companion_offline_identity_pending(n.host.role.chat.app.fs) {
+        companion_rescue_text(mut n.host.role.chat.app.platform, "  Error: identity migration pending\r\n")
+        return
     }
     if cmd == "rebuild" && (!n.host.role.ensure_contacts() || !n.host.role.ensure_channels()) {
         companion_rescue_text(mut n.host.role.chat.app.platform, "  Error: table restore failed\r\n")

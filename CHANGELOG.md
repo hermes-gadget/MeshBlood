@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.64 — 2027-01-02 (M4 review 24 fixes: transient/permanent same-key recovery promotion)
+
+- **Recovery promotion**: clears matching transient aliases on speculative roster, pins
+  existing permanent edits, routes staged permanent promotions through permanent allocator;
+  failed merges restore RAM/barrier and discard eviction effects; publication verifies
+  permanent-slot membership/capacity; transient/permanent tests with full favourite,
+  replaceable, spare capacity, hidden matches and same constrained-build restart.
+- **Command path**: binary CMD_REMOVE_CONTACT refusal during recovery and success after.
+- **Docs/ledger**: deletion citations, review-23 provenance (seven notes), historical method
+  counts, repeater startup identity attribution to main.cpp row, companion note typo.
+  715/715 (366 role + 5 helper; companion 163, repeater 68, room 45, KISS 24, sensor 36,
+  sensor app 5, secure chat 25).
+
 ## 0.0.63 — 2027-01-02 (M4 review 23 fixes: bootstrap after direct load, eviction filesystem routing, staged protection)
 
 - **Bootstrap**: composed begin sets Public obligation even after direct failed load,

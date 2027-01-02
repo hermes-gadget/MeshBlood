@@ -254,8 +254,9 @@ pub fn companion_channels_image<H: DataStoreHost>(host: H) -> Vec<u8> {
 
 pub fn companion_contacts_image<H: DataStoreHost>(host: H, keep: |meshblood.core.ContactInfo| -> bool) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
-    // getContactForSave indexes all slots. The role filter skips anonymous
-    // entries, so the full image contains max_contacts permanent records.
+    // getContactForSave indexes all slots. The predicate filters by value,
+    // not slot: recovery must check permanent membership and capacity
+    // separately before publishing an overlay.
     for i in 0u64..host.contact_capacity() + meshblood.core.MAX_ANON_CONTACTS {
         let c = meshblood.core.ContactInfo.new()
         if !host.get_contact_for_save(i.to_u32(), mut c) { break }

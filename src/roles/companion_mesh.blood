@@ -1369,8 +1369,18 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
             // Pin existing edits before any addition can evict them. The
             // allocator skips favourites; these flags are speculative only.
             edits.push(i)
+            // Lookup visits anonymous slots first. Clear every transient
+            // alias on the speculative roster, never remove_contact (which
+            // compacts across the permanent boundary). A permanent match
+            // behind an alias can now be pinned; otherwise allocate below.
+            for slot in 0u64..first {
+                let anon = h.chat.contacts[slot]
+                if !anon.is_empty_slot() && companion_prefix_equal(anon.id.pub_key, c.id.pub_key, 32u64) {
+                    h.chat.contacts[slot] = meshblood.core.ContactInfo.new()
+                }
+            }
             let idx: i64 = h.chat.lookup_contact_by_pub_key(c.id.pub_key, 32i64)
-            if idx >= 0i64 {
+            if idx >= first.to_i64() {
                 c.shared_secret_valid = false
                 c.flags = c.flags | 1u8
                 h.chat.contacts[idx.to_u64()] = c
@@ -1378,7 +1388,7 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
         }
         for j in 0u64..edits.len() {
             let c = staged[edits[j]]
-            if h.chat.lookup_contact_by_pub_key(c.id.pub_key, 32i64) >= 0i64 { continue }
+            if h.chat.lookup_contact_by_pub_key(c.id.pub_key, 32i64) >= first.to_i64() { continue }
             c.flags = c.flags | 1u8
             if !h.chat.add_contact(c) {
                 // Do not commit a partial merge if the restored roster is full.
@@ -1400,9 +1410,24 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
             for j in 0u64..edits.len() {
                 let c = staged[edits[j]]
                 let idx: i64 = h.chat.lookup_contact_by_pub_key(c.id.pub_key, 32i64)
-                if idx >= 0i64 { h.chat.contacts[idx.to_u64()].flags = c.flags }
+                if idx < first.to_i64() || idx >= h.chat.num_contacts || idx.to_u64() >= first + h.chat.max_contacts {
+                    let _ = h.chat.app.take_overwrites()
+                    h.chat.contacts = staged
+                    h.chat.num_contacts = count
+                    return Option.None
+                }
+                h.chat.contacts[idx.to_u64()].flags = c.flags
             }
             let merged = companion_contacts_image(h, companion_keep_contact)
+            // Each occupied permanent slot must contribute exactly one
+            // record. An extra record could displace a favourite on restart.
+            let used: u64 = h.chat.get_num_contacts().to_u64()
+            if used > h.chat.max_contacts || merged.len() != used * COMPANION_CONTACT_BYTES {
+                let _ = h.chat.app.take_overwrites()
+                h.chat.contacts = staged
+                h.chat.num_contacts = count
+                return Option.None
+            }
             // Verify persisted fields too: a successful slot allocation alone
             // cannot establish that the full delta survived the overlay.
             for j in 0u64..edits.len() {

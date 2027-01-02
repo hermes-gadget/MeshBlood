@@ -6288,9 +6288,9 @@ role loops are now production host-tested code:
   asserting neither changes prematurely.
 - **Known boundary — direct contact deletion**: direct `remove_contact` after a failed load is
   not represented as a staged tombstone; the recovery delta covers additions and changes.
-  The guarded removal path is the binary `CMD_REMOVE_CONTACT` command path
-  (`companion_mesh.blood:2493–2494,2580–2582`), not rescue `rm` (`:3016–3020`); the boundary
-  is documented at the staging point.
+  The guarded removal path is the binary `CMD_REMOVE_CONTACT` command path (guard
+  `companion_mesh.blood:2540–2544`, removal `:2627–2632`), not rescue `rm` (`:3063–3067`); the
+  boundary is documented at the staging point.
 - **API/adaptation**: `DataStoreHost` declared thirteen methods at review 22 (two finish hooks
   plus revised restore signatures; pending-source queries included; later fourteen). Queue coverage adds three
   distinct failed sources, edits between successive advancements, and a failed commit followed
@@ -6326,3 +6326,20 @@ role loops are now production host-tested code:
 - Suite totals: 713 tests, 364 role tests (companion 161, repeater 68, room 45, KISS 24,
   sensor 36 + sensor app 5, secure chat 25) plus 5 helper tests. Companion lines 696 + 3148 =
   3844.
+
+## Controller contract update — M4 review 24 fixes (supersedes earlier statements where they conflict)
+
+- **Transient/permanent same-key recovery**: recovery clears matching transient aliases on
+  the speculative roster, pins existing permanent edits, and routes staged permanent
+  promotions through the permanent allocator rather than replacing an anonymous slot. Failed
+  merges restore staged RAM, retain the recovery barrier and discard deferred eviction
+  effects. Publication verifies permanent-slot membership and capacity, not merely serialized
+  record presence. Tests cover transient/permanent same-key with full favourite roster,
+  replaceable roster, spare capacity and hidden permanent matches, with restart using the
+  same constrained build; the binary `CMD_REMOVE_CONTACT` regression exercises refusal while
+  recovery is pending and successful removal afterward.
+- **Datastore serialization note**: the serialization comment is clarified without changing
+  the public API.
+- Suite totals: 715 tests, 366 role tests (companion 163, repeater 68, room 45, KISS 24,
+  sensor 36 + sensor app 5, secure chat 25) plus 5 helper tests. Companion lines 697 + 3173 =
+  3870.

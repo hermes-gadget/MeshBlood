@@ -43,7 +43,9 @@ pub struct Ssd1306 {
     pub cp437: bool,
     // ssd1306_bus_begin failure stage: 0 none, 1 reset, 2 i2c_init, 3 probe, 4 init list
     pub bus_stage: u8,
-    pub bus_err: i32
+    pub bus_err: i32,
+    // Failed data chunks during the last bus_service flush (after retries).
+    pub flush_errors: u32
 }
 
 pub fn Ssd1306.new() -> Ssd1306 {
@@ -51,7 +53,7 @@ pub fn Ssd1306.new() -> Ssd1306 {
         buf: [0u8; 1024], width: SSD1306_WIDTH, height: SSD1306_HEIGHT,
         is_on: false, panel_on: false, dirty: false,
         color: SSD1306_WHITE, text_size: 1i32, cursor_x: 0i32, cursor_y: 0i32,
-        wrap: true, cp437: true, bus_stage: 0u8, bus_err: 0i32
+        wrap: true, cp437: true, bus_stage: 0u8, bus_err: 0i32, flush_errors: 0u32
     }
 }
 
@@ -345,13 +347,14 @@ pub fn ssd1306_bus_service(mut d: Ssd1306) needs { DeviceAbi } {
     }
     if d.dirty {
         d.dirty = false
-        ssd1306_bus_flush(d)
+        ssd1306_bus_flush(mut d)
     }
 }
 
 /// Adafruit_SSD1306::display: PAGEADDR 0..0xFF, COLUMNADDR 0..127, then the
 /// 1024-byte buffer as 0x40-prefixed data chunks (128 bytes per transaction).
-priv fn ssd1306_bus_flush(d: Ssd1306) needs { DeviceAbi } {
+priv fn ssd1306_bus_flush(mut d: Ssd1306) needs { DeviceAbi } {
+    d.flush_errors = 0u32
     let window: [u8; 6] = [0x22u8, 0x00u8, 0xFFu8, 0x21u8, 0x00u8, 0x7Fu8]
     let _ = ssd1306_bus_cmds(window)
     let chunk: [u8; 17] = [0u8; 17]
@@ -364,7 +367,22 @@ priv fn ssd1306_bus_flush(d: Ssd1306) needs { DeviceAbi } {
             chunk[i + 1u64] = d.buf[sent + i]
             i += 1u64
         }
-        let _ = DeviceAbi.i2c_write(chunk, (n + 1u64).to_u32())
+        // Lab OLED quirk: a flush right after another frame's flush can find the
+        // I2C master still busy and the driver reports a software timeout. Retry
+        // the chunk after a short settle instead of silently dropping it (the
+        // upstream Adafruit path ignores Wire errors; a dropped chunk loses a
+        // whole 16-pixel strip until the next render).
+        let chunk_ok: bool = false
+        let attempt: u32 = 0u32
+        while attempt < 2u32 && !chunk_ok {
+            if DeviceAbi.i2c_write(chunk, (n + 1u64).to_u32()) == 0i32 {
+                chunk_ok = true
+            } else {
+                attempt += 1u32
+                if attempt < 2u32 { DeviceAbi.delay_ms(5u32) }
+            }
+        }
+        if !chunk_ok { d.flush_errors += 1u32 }
         sent += n
     }
 }

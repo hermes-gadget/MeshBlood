@@ -1,0 +1,118 @@
+M5 Heltec V4 companion display UI (companion-new UITask) + companion RTC binding
+Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (V4.3 OLED, KCT8103L FEM, ESP32-S3),
+/dev/ttyACM0 on hermes-portable.
+
+Provenance:
+  MeshBlood: branch m5-heltec-companion-wip + this slice's working tree (new
+    src/core/display_text.blood, src/platform/companion_ui.blood,
+    src/platform/companion_ui_icons.blood, src/platform/ui_frame_hash.blood,
+    tests/unit/companion_ui_tests.blood; changed src/platform/ssd1306.blood,
+    heltec_v4.blood, device_abi.blood, firmware.blood, companion_wifi_firmware.blood,
+    companion_ble_firmware.blood, src/roles/companion_mesh.blood, firmware/*/main/main.c,
+    firmware/*/README.md; commits listed in CHANGELOG 0.0.80).
+  Compiler: /tmp/blood-m5h3 = Blood-ESP32 1c8f0842b + PR #18 (9a22c500a, Xtensa movemask fix);
+    std store /tmp/stdstore-m5h3.
+  staticlib: BLOOD_STD_STORE=/tmp/stdstore-m5h3 BLOOD_CC=<esp-clang 21.1.3>/bin/clang
+    /tmp/blood-m5h3 build --target esp32s3 --opt s --emit staticlib -o firmware/<proj>/main/libmeshblood.a
+  IDF: ESP-IDF v6.1.1, IDF_TOOLCHAIN=clang, idf.py build -- -j2.
+  apps (final binaries, flashed as bootloader@0x0 + partition-table@0x8000 + app@0x10000):
+    heltec_v4_companion       meshblood_companion.bin      2,235,904 B  md5 74864abc72d8aa14ff2a4af251d09f61
+    heltec_v4_companion_wifi  meshblood_companion_wifi.bin 2,924,592 B  md5 6b62aeb68b6a8b336d74b524c0c1f7ee
+    heltec_v4_companion_ble   meshblood_companion_ble.bin  3,187,440 B  md5 0da1f1b072b9d2c9771fb45589c2093b
+  Host checks: blood check ok; tests/unit 864/864 (companion_ui_tests 44 tests; heltec_v4_tests 10).
+  Flash procedure: esptool 5.7.0 (/home/ben/et/bin/esptool) on hermes-portable; NVS partition
+  (0x9000, 0x6000) erased before the USB and BLE fresh-state boots; serial capture
+  /tmp/cap_m5.py (DTR/RTS reset pulse + 115200 capture). USB companion frames sent with
+  /tmp/proto_probe.py.
+
+Host frame-hash checker (recomputes the device MB:UI frame hashes from the same Blood renderer):
+  blood run meshblood.platform.main -- splash
+    -> 5772169415026604999
+  blood run meshblood.platform.main -- home <usb|wifi|ble> <name> <batt_mv> <rtc> <conn> <pin> <show_clock> [ip]
+  (src/platform/ui_frame_hash.blood; golden hashes for fixed fixtures are in
+   tests/unit/companion_ui_tests.blood "companion ui: SSD1306 frame hashes are stable goldens").
+
+1) USB companion (heltec_v4_companion) — fresh NVS, final binary
+   serial markers (docs capture /home/ben/ev/ui-usb/final_usb_boot.log):
+     MeshBlood Heltec V4 companion boot (RX on, TX off)
+     MB:RADIO OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 errs=0 ptype=1 ver=SX1261 V
+     MB:RADIO CFG sf=10 bw=250000 cr=5 freq=915000000 rxgain=1
+     MB:BATT raw=245 mv=4279
+     MB:UI frame fb=5772169415026604999 batt=4279 rtc=1798815337 conn=1 ip= pin=0 name=MeshBlood oled_errs=0
+     MB:RX-READY in_rx=1 noise=0 raw=134
+     MB:UI frame fb=4795777612825138017 batt=4279 rtc=1798815344 conn=1 ip= pin=0 name=MeshBlood oled_errs=0
+   I2C driver diagnostics observed during boot ("E (855/2440/2476/7292/7316/8921) i2c.master: I2C
+   transaction timeout detected"), one per failed first attempt; every frame reports oled_errs=0
+   (the Blood retry landed every chunk; C shim resets the bus and retries; transmit timeout raised
+   to 500 ms this slice).
+   Host check:
+     run main -- splash                              -> 5772169415026604999  == device splash frame
+     run main -- home usb MeshBlood 4279 1798815344 1 0 0 -> 4795777612825138017 == device home frame
+   Clock page: controller sent USB frames while the board ran
+     CMD_RUN_CLI_COMMAND "set ui.show_clock 1" -> reply 1d "> now 1" (hex 3e08001d3e206e6f772031)
+     CMD_SET_DEVICE_TIME 1798816000 (06 30 8d 38 6b) -> reply 3e010000 (RESP_CODE_OK)
+   after DTR/RTS reset (final_usb_clock.log):
+     MB:UI frame fb=5772169415026604999 batt=4279 rtc=1798816002 conn=1 ip= pin=0 name=MeshBlood oled_errs=0
+     MB:UI frame fb=16970497257453489709 batt=4279 rtc=1798816005 conn=1 ip= pin=0 name=MeshBlood oled_errs=0
+     run main -- home usb MeshBlood 4279 1798816005 1 0 1 -> 16970497257453489709  (exact match)
+   (clock page shows the persisted RTC epoch 1798816000 = 2027-01-01 15:06:40 UTC)
+
+2) BLE companion (heltec_v4_companion_ble) — fresh NVS, final binary
+   fresh boot (final_ble_boot2.log):
+     MB:BLE began=1 pin=584072 prefix=MeshCore- name=MeshBlood
+     MB:BLE init rc=0 heap=37604 dma=29880
+     MB:UI frame fb=5772169415026604999 batt=4279 rtc=1798816184 conn=0 ip= pin=584072 name=MeshBlood oled_errs=0
+     MB:UI frame fb=8275158958095453897 batt=4279 rtc=1798816191 conn=0 ip= pin=584072 name=MeshBlood oled_errs=0
+   Random per-boot PIN (dynamic rule now active because display_begin succeeded); other fresh
+   boots this session printed pin=387288 / 750539 / 536554 / 869359 / 359356.
+   Host check: run main -- home ble MeshBlood 4279 1798816191 0 584072 0 -> 8275158958095453897.
+   Pairing over BLE with that dynamic PIN (Pi hci0 BlueZ, /tmp/ble_tool.py bluetoothctl pty):
+     scan on -> pair 44:1B:F6:6A:D0:06, agent KeyboardDisplay, passkey 584072 ->
+     "Pairing successful" (PAIR: paired); bonded (info: Paired: yes, Bonded: yes).
+   CLI frames written to the GATT RX characteristic (handle 0x0013, char0012):
+     0x42 "set wifi.ssid <iot-ssid>"  (frame 48 B)
+     0x42 "set wifi.pwd <iot-psk>"   (frame 44 B)
+     0x42 "set pin 424242"           (frame 30 B)
+   after DTR/RTS reset (final_ble_saved.log):
+     MB:BLE began=1 pin=424242 prefix=MeshCore- name=MeshBlood     (saved ble.pin wins)
+     MB:UI frame fb=5772169415026604999 batt=4279 rtc=1798816288 conn=0 ip= pin=424242 name=MeshBlood oled_errs=0
+     MB:WIFI up ip=192.168.1.214
+     MB:UI frame fb=4360671376051592091 batt=4279 rtc=1798816293 conn=0 ip=192.168.1.214 pin=424242 name=MeshBlood oled_errs=0
+     run main -- home ble MeshBlood 4279 1798816293 0 424242 0 192.168.1.214 -> 4360671376051592091 (match)
+   (Wi-Fi join with the prefs written over BLE also proves those CLI writes reached the role.)
+
+3) Wi-Fi companion (heltec_v4_companion_wifi) — same NVS (saved creds kept), final binary
+   boot (final_wifi_boot.log):
+     MB:WIFI began=1 port=5000 feature=1
+     MB:UI frame fb=5772169415026604999 batt=4279 rtc=1798816324 conn=0 ip= pin=0 name=MeshBlood oled_errs=0
+     MB:UI frame fb=1269236503188916955 batt=4279 rtc=1798816327 conn=0 ip= pin=0 name=MeshBlood oled_errs=0
+     MB:WIFI up ip=192.168.1.214
+     MB:UI frame fb=18402065205969091137 batt=4279 rtc=1798816337 conn=0 ip=192.168.1.214 pin=0 name=MeshBlood oled_errs=0
+     run main -- home wifi MeshBlood 4279 1798816327 0 0 0            -> 1269236503188916955 (match)
+     run main -- home wifi MeshBlood 4279 1798816337 0 0 0 192.168.1.214 -> 18402065205969091137 (match)
+   TCP client from the VM (192.168.2.5) to 192.168.1.214:5000 held during a fresh capture:
+     DEVICE_INFO reply 85 B head 3e52000d0eaf28327906003320446563 (RESP_CODE_DEVICE_INFO, "3 Dec 2026", "Heltec V4.3 OLED", "v1.19.0")
+     MB:TCP client connected
+     MB:UI frame fb=1010156750000814692 batt=4279 rtc=1798816369 conn=1 ip=192.168.1.214 pin=0 name=MeshBlood oled_errs=0
+     MB:TCP client gone
+     run main -- home wifi MeshBlood 4279 1798816369 1 0 0 192.168.1.214 -> 1010156750000814692 (match)
+
+4) Scope / limits of this evidence:
+   - Physical button presses (click / double / triple / long-press -> page nav, GPS/advert/BLE/
+     discovery keys, CLI rescue, hibernate arm/release, wake-and-consume) are host-tested only
+     (companion_ui_tests.blood); GPIO0 was not physically pressed.
+   - The hibernate (deep sleep) and 3400 mV low-battery paths were not triggered on the board
+     (no physical press; battery read ~4.28 V). The deep-sleep shim compiles into every app;
+     PA-rail hold + esp_deep_sleep_start with wakeup sources disabled mirrors HeltecV4Board plus
+     ESP32Board; host tests cover the request/low-battery drawing path.
+   - GPS page on this board renders from the CliSensors stub (has_gps false -> "gps off" /
+     "Can't access GPS"); the NMEA provider from helpers/sensors is not translated yet (M6).
+   - UI_SENSORS_PAGE is undefined in the pinned Heltec V4 envs; the sensors page / CayenneLPP
+     reader stays deferred to the sensors slice. Joystick/NAV/rotary/analogue-button/backlight/
+     buzzer/vibration/status-LED branches are compile-guarded out for V4 (flags absent) and are
+     not in companion_ui.blood; the buzzer/vibration notify() body is empty on V4.
+   - I2C driver timeout lines still appear during boot/Wi-Fi bring-up (see above); every frame in
+     this log shows oled_errs=0 and every distinct frame hash equals the host renderer. A capture
+     during an earlier build (before the 500 ms transmit timeout + reduced Blood retry) showed one
+     boot where the bus stayed busy past 24 s while retrying; not seen with the final binaries
+     (USB/BLE/Wi-Fi final boots all rendered frames; 6/6/3/1 timeout lines recovered).

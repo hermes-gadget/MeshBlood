@@ -20,6 +20,7 @@ pub struct HeltecV4Platform {
     pub draws: u64,
     pub battery: u16,
     pub now_ms: u32,
+    pub time_set_requested: bool,
     pub reboot_requested: bool,
     pub rescue_out: Vec<u8>,
     /// FEM detected on GPIO2 at radio init (KCT8103L on V4.3, else GC1109).
@@ -47,7 +48,7 @@ pub fn HeltecV4Platform.new() -> HeltecV4Platform {
     HeltecV4Platform {
         now: 0u32, lat: 0.0f64, lon: 0.0f64, display_ok: false, adc_effective: 5.42f32,
         dynamic_prefs: "", applied: meshblood.core.RadioPrefs.new(), tx_dbm: 0i8,
-        seeds: [[0u8; 32]; 16], draws: 0u64, battery: 0u16, now_ms: 0u32, reboot_requested: false, rescue_out: [],
+        seeds: [[0u8; 32]; 16], draws: 0u64, battery: 0u16, now_ms: 0u32, time_set_requested: false, reboot_requested: false, rescue_out: [],
         fem_kct: false, lna_can_control: false, lna_enabled: false, lna_request: Option.None,
         rx_boost_request: Option.None,
         wifi_req: 0u8, wifi_req_ssid: [0u8; 33], wifi_req_pwd: [0u8; 64],
@@ -168,7 +169,8 @@ impl meshblood.core.CompanionPlatform for HeltecV4Platform {
     // HeltecV4Board::getManufacturerName: V4.3 (KCT8103L FEM) vs V4 (GC1109).
     fn manufacturer(p: Self) -> str { if p.fem_kct { "Heltec V4.3 OLED" } else { "Heltec V4 OLED" } }
     fn get_epoch(mut p: Self) -> u32 { p.now }
-    fn set_epoch(mut p: Self, epoch: u32) { p.now = epoch }
+    fn set_epoch(mut p: Self, epoch: u32) { p.now = epoch
+        p.time_set_requested = true }
     fn set_location(mut p: Self, lat: f64, lon: f64) { p.lat = lat
         p.lon = lon }
     fn radio_params_changed(mut p: Self, prefs: meshblood.core.RadioPrefs) {

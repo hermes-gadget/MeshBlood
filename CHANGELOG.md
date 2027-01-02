@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.0.80 — 2027-01-02 (M5: companion display UI, companion RTC binding)
+
+- New `src/core/display_text.blood`: DisplayDriver base-body helpers as free functions
+  (`translate_utf8_to_blocks`, `draw_text_left_align`/`draw_text_right_align`,
+  `draw_text_ellipsized`, `print_word_wrap_default`), printf-shaped float/int
+  formatting and `ui_datetime_from_epoch` (RTClib civil UTC fields). Adaptation:
+  non-ASCII runs become `?` because Blood `str` cannot hold the CP437 0xDB block.
+- New `src/platform/companion_ui.blood` + `companion_ui_icons.blood`: translation of
+  upstream `helpers/ui/companion-new/UITask.{h,cpp}` (splash, home pages FIRST/RECENT/
+  RADIO/BLUETOOTH/ADVERT/GPS/DISCOVERY/SHUTDOWN, message preview, alert popup, page
+  input, discovery, recents, BLE toggle, GPS toggle/trigger, advert, hibernate arm,
+  auto-off, 3400 mV low-battery screen for the BLE env, `CompanionUiListener` event
+  adapter). Heltec V4 build flags are `CompanionUiFlags`; requests (advert, discover,
+  BLE toggle, GPS, prefs save, hibernate, low battery) are returned to the shell.
+- New `src/platform/ui_frame_hash.blood`: host entry `meshblood.platform.main`
+  (`blood run meshblood.platform.main -- splash | home ...`) recomputing the device
+  `MB:UI frame fb=` FNV-1a hashes; golden hashes in `companion_ui_tests.blood`.
+- `tests/unit/companion_ui_tests.blood` (+44) and one `heltec_v4_tests` epoch test:
+  tests/unit 864/864 with compiler `/tmp/blood-m5h3`; `blood check` ok; lint clean on
+  changed files (remaining companion_mesh unwired_export warnings are pre-existing).
+- Companion shells (`firmware.blood`, `companion_wifi_firmware.blood`,
+  `companion_ble_firmware.blood`): SSD1306 init + "Loading..." splash before radio,
+  `companion_ui_begin` after interface start, UI step after `app_step`, GPIO0
+  `MomentaryButton`, `MB:UI frame fb=... oled_errs=` markers, discovered-contact name
+  lookup (`CompanionNode.ui_discover_contact_name`), per-shell flags
+  (Wi-Fi IP lines, BLE page + random PIN + 3400 mV auto screen).
+- Companion RTC binding: `mb_rtc_begin/get/set/tick` added to the three companion C
+  shims (NOINIT backup, 1 Mar 2026 seed); `platform.now` is now the RTC epoch,
+  `set_epoch` raises `time_set_requested` and the shell persists it (CLI/CMD_SET_DEVICE_TIME).
+- `DeviceAbi` gains `power_off` (`mb_power_off`, PA rail hold + esp_deep_sleep_start,
+  all wakeups disabled) in all nine firmware `main.c`; `Ssd1306` gains `flush_errors`
+  and a one-shot chunk retry (5 ms) with the C transmit timeout raised to 500 ms.
+- Device evidence `docs/evidence/m5-companion-ui.log`: final binaries USB
+  2,235,904 B md5 74864abc72d8aa14ff2a4af251d09f61, Wi-Fi 2,924,592 B md5
+  6b62aeb68b6a8b336d74b524c0c1f7ee, BLE 3,187,440 B md5 0da1f1b072b9d2c9771fb45589c2093b;
+  splash/home/clock/IP/connected frames match the host hash tool exactly; dynamic BLE
+  PIN 584072 paired/bonded, then saved pin 424242 won; Wi-Fi joined 192.168.1.214 with
+  credentials written over BLE CLI; TCP DEVICE_INFO answered while the UI showed
+  `conn=1`. Physical button presses, hibernate and low-battery deep sleep are host-tested
+  only; GPS page renders from the CliSensors stub (NMEA provider is the M6 boundary).
+- `docs/platform-support.md` updated: OLED UI now bound for the companion shells, dynamic
+  BLE PIN active, 864 host tests; firmware READMEs updated.
+
 ## 0.0.79 — 2027-01-02 (M5: companion BLE transport on Heltec V4)
 
 - New `src/platform/serial_ble.blood`: upstream `helpers/esp32/SerialBLEInterface`

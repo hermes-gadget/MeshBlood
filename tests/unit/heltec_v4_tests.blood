@@ -130,3 +130,13 @@ test "heltec v4: set radio.rxgain records an SX1262 RX boosted gain request" {
     assert meshblood.core.CommonCliCallbacks.set_rx_boosted_gain(mut p, true)
     assert p.rx_boost_request is .Some(true)
 }
+
+test "heltec v4: set_epoch records the epoch and asks the shell to persist it" {
+    let p: meshblood.platform.HeltecV4Platform = meshblood.platform.HeltecV4Platform.new()
+    assert !p.time_set_requested
+    meshblood.core.CompanionPlatform.set_epoch(mut p, 1767225600u32)
+    assert meshblood.core.CompanionPlatform.get_epoch(mut p) == 1767225600u32
+    assert p.time_set_requested
+    p.time_set_requested = false
+    assert !p.time_set_requested
+}

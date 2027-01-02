@@ -9,11 +9,24 @@ namespace meshblood.firmware;
 @export("meshblood_ble_firmware_run")
 pub fn firmware_ble_run() -> u8 needs { meshblood.platform.DeviceAbi, meshblood.platform.BleAbi } {
     let _ = meshblood.platform.DeviceAbi.board_init()
+    meshblood.platform.DeviceAbi.rtc_begin()
     pbl_print("MeshBlood Heltec V4 companion ble boot (RX on, TX off)")
+
+    // main.cpp: display.begin() then the Loading splash before radio init.
+    let display: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    let display_ok: bool = meshblood.platform.ssd1306_bus_begin(mut display)
+    if display_ok {
+        meshblood.core.DisplayDriver.start_frame(mut display, meshblood.core.UI_WINDOW_BKG)
+        meshblood.core.draw_text_centered(mut display, 64i32, 28i32, "Loading...")
+        meshblood.core.DisplayDriver.end_frame(mut display)
+        meshblood.platform.ssd1306_bus_service(mut display)
+    }
 
     let fs = meshblood.platform.DeviceFileStore.new()
     meshblood.platform.device_fs_preload(mut fs)
     let platform = meshblood.platform.HeltecV4Platform.new()
+    platform.now = meshblood.platform.DeviceAbi.rtc_get()
+    platform.display_ok = display_ok
     let d: u32 = 0u32
     while d < 16u32 {
         let seed: [u8; 32] = [0u8; 32]
@@ -22,11 +35,13 @@ pub fn firmware_ble_run() -> u8 needs { meshblood.platform.DeviceAbi, meshblood.
         d += 1u32
     }
     let serial: meshblood.core.MultiSerialInterface<meshblood.platform.AllTransports> = meshblood.core.MultiSerialInterface.new()
-    let listener = meshblood.platform.DeviceListener.new()
+    let listener = meshblood.platform.CompanionUiListener.new()
     let store = meshblood.core.CompanionDataStore.new("/identity", 0u64)
     let app = meshblood.core.CompanionMesh.new(move store, move fs, move serial, move listener, move platform)
     app.features.wifi_interface = true
     app.features.esp_mdns = true
+    app.features.display_class = true
+    app.features.env_include_gps = true
     app.ble_pin_defined = true
     app.ble_pin_code = 123456u32
     app.ble_name_prefix = "MeshCore-"
@@ -95,6 +110,23 @@ pub fn firmware_ble_run() -> u8 needs { meshblood.platform.DeviceAbi, meshblood.
         node.host.role.chat.airtime = meshblood.platform.device_modem_air_from(hw)
     }
     let applied_last: meshblood.core.RadioPrefs = node.host.role.chat.app.platform.applied
+
+    // main.cpp: user button + UITask.begin after startInterface.
+    let btn: meshblood.core.MomentaryButton = meshblood.core.MomentaryButton.new(0i32, 1000i32,
+        meshblood.core.MomentaryButtonFlags { reverse: true, pull: false, multiclick: true })
+    let ui_flags: meshblood.platform.CompanionUiFlags = meshblood.platform.CompanionUiFlags {
+        env_include_gps: true, wifi_interface: true, ble_pin_defined: true,
+        ui_discover_screen: true, ui_no_hibernate: false, auto_shutdown_millivolts: 3400u16
+    }
+    let ui_started: u32 = 0u32
+    let ui_last: u64 = 0u64
+    if display_ok {
+        meshblood.core.MomentaryButton.begin(mut btn)
+        ui_started = meshblood.platform.DeviceAbi.millis()
+        meshblood.platform.companion_ui_begin(mut node.host.role.chat.app.listener.ui, ui_flags,
+            node.host.role.chat.app.prefs, node.host.role.chat.app.active_ble_pin,
+            meshblood.core.COMPANION_FIRMWARE_VERSION, meshblood.core.COMPANION_FIRMWARE_DATE, ui_started)
+    }
     let empty: [u8] = []
     while true {
         let now: u32 = meshblood.platform.DeviceAbi.millis()
@@ -156,7 +188,8 @@ pub fn firmware_ble_run() -> u8 needs { meshblood.platform.DeviceAbi, meshblood.
         // Wi-Fi + TCP shadow/live service (platform WiFi STA state, socket pump).
         node.host.role.chat.clock.now_ms = now.to_u64()
         node.host.role.chat.app.platform.now_ms = now
-        node.host.role.chat.app.platform.now = now / 1000u32
+        meshblood.platform.DeviceAbi.rtc_tick()
+        node.host.role.chat.app.platform.now = meshblood.platform.DeviceAbi.rtc_get()
         meshblood.platform.heltec_v4_wifi_service(mut node.host.role.chat.app.platform)
         let ipb: [u8; 20] = [0u8; 20]
         let ipr: i32 = meshblood.platform.DeviceAbi.wifi_ip(ipb, 20u32)
@@ -195,6 +228,155 @@ pub fn firmware_ble_run() -> u8 needs { meshblood.platform.DeviceAbi, meshblood.
             pbl_print("MB:BLE client gone")
         }
         let _ = meshblood.core.CompanionNode.app_step(mut node, empty)
+        if node.host.role.chat.app.platform.time_set_requested {
+            node.host.role.chat.app.platform.time_set_requested = false
+            meshblood.platform.DeviceAbi.rtc_set(node.host.role.chat.app.platform.now)
+        }
+        // main.cpp loop(): ui_task.loop() right after the mesh/interface step.
+        if display_ok {
+            let raw_btn: i32 = meshblood.platform.DeviceAbi.gpio_read(0u32)
+            let bev: i32 = meshblood.core.MomentaryButton.check(mut btn, raw_btn, now, false)
+            let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+            inp.now_ms = now
+            inp.rtc_now = node.host.role.chat.app.rtc_now
+            inp.battery_mv = node.host.role.chat.app.platform.battery
+            inp.external_powered = false
+            inp.has_connection = node.host.role.chat.app.serial.is_connected()
+            inp.bluetooth_enabled = node.host.role.chat.app.serial.is_bluetooth_enabled()
+            inp.noise_floor = node.radio.noise_floor.to_i16()
+            inp.last_snr = node.host.role.chat.app.last_snr.to_f32()
+            inp.gps_present = meshblood.core.CliSensors.has_gps(node.host.role.chat.app.platform)
+            inp.gps = meshblood.core.CliSensors.gps_status(mut node.host.role.chat.app.platform)
+            inp.gps_setting_on = meshblood.platform.companion_ui_gps_setting_on(node.host.role.chat.app.platform)
+            inp.gps_alt_mm = 0i32
+                        let ips: str = meshblood.core.CompanionPlatform.wifi_ip(node.host.role.chat.app.platform)
+            let ipi: u64 = 0u64
+            while ipi < ips.len() && ipi < 20u64 {
+                inp.ip[ipi] = ips.byte(ipi)
+                ipi += 1u64
+            }
+            inp.ip_len = std.num.min(ips.len(), 20u64).to_u32()
+            inp.button_event = bev
+            inp.button_pressed = meshblood.core.MomentaryButton.is_pressed(btn, raw_btn)
+            let su: meshblood.platform.CompanionUi = node.host.role.chat.app.listener.ui
+            node.host.role.chat.app.listener.ui = meshblood.platform.CompanionUi.new()
+            let evs: Vec<meshblood.platform.CompanionUiEvent> = node.host.role.chat.app.listener.events
+            node.host.role.chat.app.listener.events = []
+            let dcount_before: u32 = su.disc_count
+            let _ = meshblood.platform.companion_ui_drain_events(mut su, mut display, evs, inp, node.host.role.chat.app.prefs)
+            let dci: u32 = dcount_before
+            while dci < su.disc_count {
+                let dn: str = meshblood.core.CompanionNode.ui_discover_contact_name(node, su.discovered[dci.to_u64()].pubkey_prefix)
+                if dn.len() > 0u64 { meshblood.platform.companion_ui_set_discovered_name(mut su, dci, dn) }
+                dci += 1u32
+            }
+            let ur = meshblood.platform.companion_ui_step(mut su, mut display, inp, node.host.role.chat.app.prefs)
+            if ur.rescue_cli { meshblood.core.ChatMeshApp.enter_cli_rescue(mut node.host.role.chat.app) }
+            if ur.toggle_nd_name {
+                node.host.role.chat.app.prefs.ui.ui_nd_name = if node.host.role.chat.app.prefs.ui.ui_nd_name != 0u8 { 0u8 } else { 1u8 }
+            }
+            if ur.send_advert {
+                match meshblood.core.CompanionNode.create_self_advert(mut node) {
+                    .Some(pkt) => {
+                        meshblood.core.Mesh.send_zero_hop(mut node.host.mesh, mut node.host.role, mut node.d, move pkt, 0u32)
+                        meshblood.platform.companion_ui_advert_result(mut su, true, now)
+                    }
+                    .None => meshblood.platform.companion_ui_advert_result(mut su, false, now)
+                }
+            }
+            if ur.gps_toggle {
+                if meshblood.platform.companion_ui_gps_setting_present(node.host.role.chat.app.platform) {
+                    let was_on: bool = meshblood.platform.companion_ui_gps_setting_on(node.host.role.chat.app.platform)
+                    let now_on: bool = !was_on
+                    meshblood.core.CliSensors.gps_set_on(mut node.host.role.chat.app.platform, now_on)
+                    meshblood.core.CommonGpsPrefs.set_gps_enabled(mut node.host.role.chat.app.prefs.gps, now_on)
+                    meshblood.core.ChatMeshApp.save_prefs(mut node.host.role.chat.app)
+                    meshblood.platform.companion_ui_gps_toggle_result(mut su, now_on, now)
+                }
+            }
+            if ur.gps_trigger {
+                let gok: bool = meshblood.core.CliSensors.has_gps(node.host.role.chat.app.platform)
+                if gok {
+                    let st = meshblood.core.CliSensors.gps_status(mut node.host.role.chat.app.platform)
+                    if st.hardware_enabled is .Some(hw) {
+                        if !hw { gok = false }
+                    }
+                }
+                if gok {
+                    if meshblood.core.CliSensors.gps_start_once(mut node.host.role.chat.app.platform) {
+                        su.next_refresh = 0u32
+                    }
+                }
+            }
+            if ur.send_discover {
+                let tb: [u8; 4] = [0u8; 4]
+                node.host.role.chat.rng.random(mut tb)
+                let tag: u32 = tb[0u64].to_u32() | (tb[1u64].to_u32() << 8u32) | (tb[2u64].to_u32() << 16u32) | (tb[3u64].to_u32() << 24u32)
+                meshblood.platform.companion_ui_discover_start(mut su, tag)
+                let frame: [u8; 6] = meshblood.platform.companion_ui_discover_request(tag)
+                match meshblood.core.Mesh.create_control_data(node.host.mesh, mut node.host.role, mut node.d, frame) {
+                    .Some(pkt) => {
+                        meshblood.core.Mesh.send_zero_hop(mut node.host.mesh, mut node.host.role, mut node.d, move pkt, 0u32)
+                        meshblood.platform.companion_ui_discover_sent(mut su, now)
+                    }
+                    .None => {}
+                }
+            }
+                        if ur.bluetooth_toggle == 1i32 {
+                node.host.role.chat.app.serial.enable_bluetooth()
+            } else if ur.bluetooth_toggle == 0i32 {
+                node.host.role.chat.app.serial.disable_bluetooth()
+            }
+            if ur.low_battery {
+                meshblood.platform.ssd1306_bus_service(mut display)
+                meshblood.platform.DeviceAbi.delay_ms(3000u32)
+                meshblood.platform.DeviceAbi.power_off()
+            }
+            meshblood.platform.ssd1306_bus_service(mut display)
+            let h_now: u64 = meshblood.core.display_frame_hash(display.buf)
+            if h_now != ui_last {
+                ui_last = h_now
+                let od: Vec<u8> = []
+                pbl_push_str(mut od, "MB:UI frame fb=")
+                let hs: str = ""
+                std.text.push_u64(mut hs, h_now)
+                pbl_push_str(mut od, hs)
+                pbl_push_str(mut od, " batt=")
+                let bs: str = ""
+                std.text.push_u64(mut bs, inp.battery_mv.to_u64())
+                pbl_push_str(mut od, bs)
+                pbl_push_str(mut od, " rtc=")
+                let rs: str = ""
+                std.text.push_u64(mut rs, inp.rtc_now.to_u64())
+                pbl_push_str(mut od, rs)
+                pbl_push_str(mut od, " conn=")
+                pbl_push_str(mut od, if inp.has_connection { "1" } else { "0" })
+                pbl_push_str(mut od, " ip=")
+                let ipi2: u64 = 0u64
+                while ipi2 < inp.ip_len.to_u64() {
+                    od.push(inp.ip[ipi2])
+                    ipi2 += 1u64
+                }
+                pbl_push_str(mut od, " pin=")
+                let ps: str = ""
+                std.text.push_u64(mut ps, su.ble_pin.to_u64())
+                pbl_push_str(mut od, ps)
+                pbl_push_str(mut od, " name=")
+                pbl_push_bytes(mut od, node.host.role.chat.app.prefs.node_name)
+                pbl_push_str(mut od, " oled_errs=")
+                let oes: str = ""
+                std.text.push_u64(mut oes, display.flush_errors.to_u64())
+                pbl_push_str(mut od, oes)
+                pbl_push_str(mut od, "\n")
+                let _ = meshblood.platform.DeviceAbi.serial_write(od.view_of(), od.len().to_u32())
+            }
+            if ur.shutdown {
+                meshblood.core.DisplayDriver.turn_off(mut display)
+                meshblood.platform.ssd1306_bus_service(mut display)
+                meshblood.platform.DeviceAbi.power_off()
+            }
+            node.host.role.chat.app.listener.ui = su
+        }
         meshblood.platform.device_fs_flush(mut node.host.role.chat.app.fs)
         if node.host.role.chat.app.platform.reboot_requested {
             meshblood.platform.DeviceAbi.reboot()

@@ -13,6 +13,8 @@
 #include "esp_rom_sys.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/gpio.h"
+#include "driver/rtc_io.h"
+#include "esp_sleep.h"
 #include "driver/spi_master.h"
 #include "driver/i2c_master.h"
 #include "esp_event.h"
@@ -625,4 +627,14 @@ void app_main(void)
 {
     // Blood owns the role boot and loop; app_main only enters it.
     meshblood_kiss_firmware_run();
+}
+
+// HeltecV4Board::powerOff + ESP32Board::powerOff: drop the VFEM PA rail
+// (P_LORA_PA_POWER = 7) and hold it, then enter deep sleep with no wakeup.
+void mb_power_off(void)
+{
+    gpio_set_level((gpio_num_t)7, 0);
+    rtc_gpio_hold_en((gpio_num_t)7);
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    esp_deep_sleep_start();
 }

@@ -6368,3 +6368,88 @@ role loops are now production host-tested code:
 - Suite totals: 723 tests, 374 role tests (companion 165, repeater 68, room 48, KISS 24,
   sensor 39 + sensor app 5, secure chat 25) plus 5 helper tests. Module lines: companion
   698 + 3178 = 3876; room 3014; sensor 3324 + sensor app 109 = 3433.
+
+## M5 companion display UI (companion-new UITask) and RTC binding
+
+The upstream `helpers/ui/companion-new/UITask.{h,cpp}` task is translated for the Heltec V4
+companion builds (USB, Wi-Fi, BLE) on top of the existing `DisplayDriver` trait and
+`MomentaryButton` state machine. New/changed Blood modules:
+
+- `src/core/display_text.blood` (158 lines): `DisplayDriver` base body helpers as free functions
+  (`translate_utf8_to_blocks`, `draw_text_left_align`, `draw_text_right_align`,
+  `draw_text_ellipsized`, `print_word_wrap_default`), C printf float/int shapes
+  (`ui_fmt_f32`/`ui_fmt_f64` zero-pad including a sign, `ui_pad_u32`), and
+  `ui_datetime_from_epoch` (RTClib `DateTime(unix_seconds)` civil UTC fields).
+- `src/platform/companion_ui.blood` (1262 lines): the `CompanionUi` state machine,
+  `CompanionUiInputs` (per-pass snapshot), `CompanionUiRequests` (shell intents) and the
+  `CompanionUiListener` `MeshEventListener` adapter that records raw mesh callbacks into an
+  event queue drained at the UI loop point. `companion_ui_step` is the `UITask::loop` body;
+  `companion_ui_handle_key` is `HomeScreen`/`MsgPreviewScreen::handleInput`; splash, home
+  (FIRST/RECENT/RADIO/BLUETOOTH/ADVERT/GPS/DISCOVERY/SHUTDOWN), message preview and alert
+  popup render through `DisplayDriver`; `companion_ui_drain_events` applies the five upstream
+  listener callbacks; `companion_ui_begin`/`show_alert`/`advert_result`/`gps_toggle_result`/
+  `discover_start`/`discover_sent`/`gps_setting_present`/`gps_setting_on` complete the surface.
+- `src/platform/companion_ui_icons.blood` (91 lines): the nine `companion-new/icons.h` XBM
+  bitmaps byte-for-byte (meshcore_logo 128x13, bluetooth_on/off 32x32, power_icon,
+  advert_icon, muted/lock/charging/plug 8x8).
+- `src/platform/ui_frame_hash.blood` (86 lines): host entry `meshblood.platform.main`
+  (`blood run meshblood.platform.main -- splash | home ...`) recomputing the device
+  `MB:UI frame fb=` FNV-1a 64 hashes through the same renderer; golden values in the unit suite.
+- Shell wiring (`firmware.blood`, `companion_wifi_firmware.blood`, `companion_ble_firmware.blood`):
+  SSD1306 init + upstream "Loading..." splash before radio init, `companion_ui_begin` after
+  `start_interface`/`companion_begin_multi`, `companion_ui_step` after `app_step` (mirroring
+  `loopCore()` then `ui_task.loop()`), GPIO0 `MomentaryButton`, `MB:UI frame fb=... oled_errs=`
+  markers on every distinct frame, `companion_ui_drain_events` + discovered-contact name lookup
+  (`CompanionNode.ui_discover_contact_name`), advert (create_self_advert + send_zero_hop),
+  GPS toggle/trigger via the `CliSensors` seam, discovery frame creation with the role RNG tag,
+  BLE enable/disable through `MultiSerialInterface.enable_bluetooth/disable_bluetooth`, and
+  deep-sleep entry for the hibernate and low-battery paths.
+
+Adaptations and deviations (authoritative):
+
+- **CP437 blocks**: upstream `translateUTF8ToBlocks` writes the CP437 full-block byte 0xDB.
+  Blood `str` is UTF-8 (`push_byte` requires < 128), so `translate_utf8_to_blocks` writes `?`
+  per non-ASCII run (same run collapsing, continuation bytes skipped, control bytes dropped).
+- **DisplayDriver defaults**: the trait keeps its 16 pure methods; the virtuals with base
+  bodies are free helpers over the trait. `SSD1306Display` overrides none of `isEink`,
+  `forceFullRefresh`, `printWordWrap`, `turnOn(max_partial)` or `turnOff(blank)`, so the UI
+  calls the plain methods and the e-ink branches collapse for this panel (e-ink driver work
+  belongs to the e-ink display slice). `setBusyHook` stays deferred.
+- **Effect boundary**: the UI is pure state; anything touching the role, display bus, prefs or
+  clock is returned in `CompanionUiRequests` and applied by the shell. The mesh listener
+  records events (`CompanionUiEvent`) inside the mesh loop; the shell drains them in order at
+  the UI step point before rendering, preserving upstream's callback-before-loop ordering.
+- **UI_SENSORS_PAGE / CayenneLPP**: undefined in the pinned Heltec V4 envs; the sensors page
+  and LPP reader are deferred to the sensors slice.
+- **Compile-guarded branches absent on Heltec V4** (not in the module): `PIN_BUZZER`,
+  `PIN_VIBRATION`, `PIN_STATUS_LED`, `PIN_USER_BTN_ANA`, `BACKLIGHT_BTN`/`DISP_BACKLIGHT`/
+  `EXP_PIN_BACKLIGHT`, `UI_HAS_JOYSTICK`, `UI_HAS_ROTARY_INPUT`, `UI_HAS_NAV_INPUT`,
+  `KEEP_DISPLAY_ON_USB`, `EINK_REFRESH_LOOP`, `UI_DISCOVER_SCREEN=0`, `UI_NO_HIBERNATE`.
+  `notify()` has an empty body on V4 (no buzzer/vibration); `toggleBuzzer` is a no-op.
+- **GPS page data**: upstream reads `LocationProvider`; here the page reads `CliSensors`
+  (`has_gps`, `gps_status`, `gps_start_once`) plus a shell-supplied altitude (CliGpsStatus has
+  no altitude field). The Heltec V4 platform's CliSensors is still the stub (has_gps false,
+  no settings), so the device renders `gps off` / `Can't access GPS`, whereas upstream
+  instantiates the NMEA provider on Serial1. The NMEA/EnvironmentSensorManager translation is
+  the M6 sensors boundary.
+- **Low battery / hibernate**: `AUTO_SHUTDOWN_MILLIVOLTS` is 3400 only in the BLE env
+  (`CompanionUiFlags.auto_shutdown_millivolts`); the UI draws the warning and returns
+  `low_battery`; the shell delays 3 s and enters deep sleep. Hibernate arms on ENTER and fires
+  once the button is released. Both call the new `DeviceAbi.power_off` (`mb_power_off` in
+  every firmware `main.c`): PA rail low + `rtc_gpio_hold_en`, `esp_sleep_disable_wakeup_source`
+  and `esp_deep_sleep_start` (HeltecV4Board plus ESP32Board behaviour; the SX1262 sleep call
+  and display OFF are not part of the shim - the shell turns the display off first). Neither
+  path was triggered physically on the board.
+- **RTC binding (companion shells)**: the companion shells previously fed uptime seconds to
+  `platform.now`; they now use `DeviceAbi.rtc_begin/rtc_get/rtc_set/rtc_tick` with the
+  upstream NOINIT backup and 1 Mar 2026 seed (`mb_rtc_*` added to the three companion C shims).
+  `HeltecV4Platform.set_epoch` records the epoch and raises `time_set_requested`; the shell
+  persists it next pass. `CMD_GET_DEVICE_TIME` therefore returns the RTC epoch.
+- **I2C bus retry**: a flush that starts while the ESP-IDF I2C master still reports busy logs
+  a driver timeout; `ssd1306_bus_flush` retries a failed chunk once (5 ms) and counts failures
+  in `Ssd1306.flush_errors` (`oled_errs=` in the marker); the C shim already resets the bus and
+  retries, and its transmit timeout was raised 100 -> 500 ms. Upstream Adafruit ignores Wire
+  errors, which loses a 16-pixel strip; evidence logs show 0 unrecovered chunks.
+- Verified host suite: 864 tests (companion_ui 44, heltec_v4 10); `blood check` ok; device
+  evidence `docs/evidence/m5-companion-ui.log` (three final binaries, frame hashes equal the host
+  renderer, dynamic BLE PIN pairing, saved PIN, Wi-Fi join and TCP query with the UI live).

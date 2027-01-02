@@ -1,0 +1,86 @@
+/// Host renderer for the companion UI first/home frame hash.
+///
+/// Reproduces the FNV-1a 64 frame hash a Heltec V4 companion build prints in its
+/// "MB:UI splash fb=" / "MB:UI home fb=" serial markers so an evidence log can be
+/// checked without a board. Uses the production render path (companion_ui.blood)
+/// over the Ssd1306 buffer; the unit suite asserts golden hashes for fixtures.
+///
+/// Usage (from the MeshBlood repo root, host target):
+///   blood run meshblood.platform.ui_hash_main -- splash
+///   blood run meshblood.platform.ui_hash_main -- home <usb|wifi|ble> <name> <batt_mv> <rtc_epoch> <conn 0|1> <ble_pin> <show_clock 0|1>
+///
+/// splash always prints 5772169415026604999 (version "v1.19.0", build date
+/// "3 Dec 2026"). home prints the hash for the given operational inputs under
+/// the Heltec V4 build flag sets: usb (no Wi-Fi, no BLE page), wifi (Wi-Fi
+/// page/IP, no BLE), ble (Wi-Fi + BLE page, BLE PIN, 3400 mV auto-shutdown).
+namespace meshblood.platform;
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        let args: Vec<str> = std.os.args()
+        if args.len() < 1u64 {
+            std.sys.Stdio.write_out("usage: ui_hash_main splash | home <usb|wifi|ble> <name> <batt_mv> <rtc> <conn> <pin> <show_clock> [ip]\n")?
+            return 2u8
+        }
+        let mode: str = args[0u64]
+        let flags: CompanionUiFlags = CompanionUiFlags {
+            env_include_gps: true, wifi_interface: false, ble_pin_defined: false,
+            ui_discover_screen: true, ui_no_hibernate: false, auto_shutdown_millivolts: 0u16
+        }
+        let prefs: meshblood.core.NodePrefs = meshblood.core.NodePrefs.new()
+        meshblood.core.str_helper_strncpy(mut prefs.node_name, "MB-RPT")
+        let ui: CompanionUi = CompanionUi.new()
+        companion_ui_begin(mut ui, flags, prefs, 0u32,
+            meshblood.core.COMPANION_FIRMWARE_VERSION, meshblood.core.COMPANION_FIRMWARE_DATE, 0u32)
+        let d: Ssd1306 = Ssd1306.new()
+        if mode == "splash" {
+            meshblood.core.DisplayDriver.start_frame(mut d, meshblood.core.UI_WINDOW_BKG)
+            let _ = companion_ui_render_splash(ui, mut d)
+            std.sys.Stdio.write_out("${meshblood.core.display_frame_hash(d.buf)}\n")?
+            return 0u8
+        }
+        if mode != "home" || args.len() < 8u64 {
+            std.sys.Stdio.write_out("usage: ui_hash_main home <usb|wifi|ble> <name> <batt_mv> <rtc> <conn> <pin> <show_clock> [ip]\n")?
+            return 2u8
+        }
+        let variant: str = args[1u64]
+        let name: str = args[2u64]
+        let batt: u16 = (std.num.parse_u64(args[3u64]) ?? 0u64).to_u16()
+        let rtc: u32 = (std.num.parse_u64(args[4u64]) ?? 0u64).to_u32()
+        let conn: u64 = std.num.parse_u64(args[5u64]) ?? 0u64
+        let pin: u32 = (std.num.parse_u64(args[6u64]) ?? 0u64).to_u32()
+        let clock: u64 = std.num.parse_u64(args[7u64]) ?? 0u64
+        let ip_s: str = if args.len() > 8u64 { args[8u64].clone() } else { "" }
+        let f2: CompanionUiFlags = CompanionUiFlags {
+            env_include_gps: true,
+            wifi_interface: variant == "wifi" || variant == "ble",
+            ble_pin_defined: variant == "ble",
+            ui_discover_screen: true, ui_no_hibernate: false,
+            auto_shutdown_millivolts: if variant == "ble" { 3400u16 } else { 0u16 }
+        }
+        meshblood.core.str_helper_strncpy(mut prefs.node_name, name)
+        prefs.ui.ui_show_clock = if clock != 0u64 { 1u8 } else { 0u8 }
+        let ui2: CompanionUi = CompanionUi.new()
+        companion_ui_begin(mut ui2, f2, prefs, pin,
+            meshblood.core.COMPANION_FIRMWARE_VERSION, meshblood.core.COMPANION_FIRMWARE_DATE, 0u32)
+        ui2.screen = UI_SCREEN_HOME
+        let inp: CompanionUiInputs = CompanionUiInputs.none()
+        inp.now_ms = 5000u32
+        inp.rtc_now = rtc
+        inp.battery_mv = batt
+        inp.has_connection = conn != 0u64
+        let ipl: u64 = std.num.min(ip_s.len(), 20u64)
+        let ipi: u64 = 0u64
+        while ipi < ipl {
+            inp.ip[ipi] = ip_s.byte(ipi)
+            ipi += 1u64
+        }
+        inp.ip_len = ipl.to_u32()
+        meshblood.core.DisplayDriver.start_frame(mut d, meshblood.core.UI_WINDOW_BKG)
+        let _ = companion_ui_render_home(ui2, mut d, prefs, inp)
+        std.sys.Stdio.write_out("${meshblood.core.display_frame_hash(d.buf)}\n")?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8,
+    }
+}

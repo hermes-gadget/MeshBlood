@@ -22,9 +22,13 @@ station link and the TCP frame transport on port 5000 (no USB companion interfac
 - Boot: bench LoRa profile 915 MHz / 250 kHz / SF10 / CR4.5 with LoRa TX refused; serial
   markers `MB:WIFI began=1 port=5000`, `MB:WIFI up ip=<addr>`, `MB:TCP client
   connected/gone`. Evidence: `docs/evidence/m5-companion-wifi.log`.
+- Display: SSD1306 OLED + companion-new UI task + GPIO0 button (`src/platform/companion_ui.blood`,
+  `MB:UI frame fb=` markers, host recomputation via `blood run meshblood.platform.main`);
+  the Wi-Fi build shows the IP line on the home page and has no BLE page. RTC NOINIT clock
+  bound (seed 1 Mar 2026, set via CMD_SET_DEVICE_TIME).
 - Known gaps: no mDNS advertisement (ENABLE_ESP_MDNS is not wired - the IDF mDNS
-  component is absent from the pinned toolchain); no BLE transport; no companion display
-  UI. The TCP link carries the normal companion protocol (device query, CLI, messages).
+  component is absent from the pinned toolchain); no BLE transport. The TCP link carries
+  the normal companion protocol (device query, CLI, messages).
 
 Written in Blood; the C shim only moves bytes through ESP-IDF. Licence: MIT (see the
 repository root).

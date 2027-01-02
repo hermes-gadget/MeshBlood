@@ -1,0 +1,1262 @@
+// MeshBlood translation of upstream MeshCore src/helpers/ui/companion-new/UITask.{h,cpp}
+// (with helpers/ui/UIScreen.h key codes, AbstractUITask.h and BaseUITask.h's shared
+// render loop) for the Heltec V4 OLED companion builds.
+//
+// M5 binding shape: upstream UITask is both the MeshEventListener and the display
+// task, holding pointers to board, display, sensors, NodePrefs, the MultiSerialInterface
+// and BaseChatMesh. Blood keeps the policy here as a plain state machine:
+//  * CompanionUi holds the task/screen state; the shell owns one instance (inside the
+//    listener adapter so the role's MeshEventListener callbacks feed it) and drives it
+//    with companion_ui_step once per main-loop pass.
+//  * Anything that calls into the firmware (display primitives, role sends, preference
+//    saves, RNG, sensors) is an explicit request returned in CompanionUiRequests and
+//    applied by the shell; the shell feeds results back with the small result helpers.
+//  * Effective Heltec V4 build flags are runtime fields in CompanionUiFlags:
+//    DISPLAY_CLASS=SSD1306Display (128x64, isEink false), PIN_USER_BTN=0 only
+//    (no joystick/NAV input/analogue button/rotary/backlight pins), ENV_INCLUDE_GPS=1,
+//    UI_DISCOVER_SCREEN default 1, UI_NO_HIBERNATE unset, BLE_PIN_CODE only in the BLE
+//    env, ENABLE_WIFI_INTERFACE in BLE+Wi-Fi envs, AUTO_SHUTDOWN_MILLIVOLTS 3400 only
+//    in the BLE env, UI_SENSORS_PAGE undefined.
+//  * Compile-guarded regions for other boards stay out of this module and are listed in
+//    docs/core-translation.md: PIN_BUZZER / PIN_VIBRATION / PIN_STATUS_LED /
+//    PIN_USER_BTN_ANA / BACKLIGHT (their bodies are empty or pin writes on V4),
+//    UI_HAS_JOYSTICK / UI_HAS_ROTARY_INPUT / UI_HAS_NAV_INPUT, UI_SENSORS_PAGE
+//    (needs the CayenneLPP reader from the sensors slice) and the e-ink driver
+//    branches (isEink() is always false for SSD1306Display).
+namespace meshblood.platform;
+
+// helpers/ui/UIScreen.h key codes (companion-orig uses them by name).
+pub const UI_KEY_LEFT: u8 = 0xB4u8
+pub const UI_KEY_UP: u8 = 0xB5u8
+pub const UI_KEY_DOWN: u8 = 0xB6u8
+pub const UI_KEY_RIGHT: u8 = 0xB7u8
+pub const UI_KEY_SELECT: u8 = 10u8
+pub const UI_KEY_ENTER: u8 = 13u8
+pub const UI_KEY_CANCEL: u8 = 27u8
+pub const UI_KEY_HOME: u8 = 0xF0u8
+pub const UI_KEY_NEXT: u8 = 0xF1u8
+pub const UI_KEY_PREV: u8 = 0xF2u8
+pub const UI_KEY_CONTEXT_MENU: u8 = 0xF3u8
+
+// UITask.cpp constants.
+pub const UI_BOOT_SCREEN_MILLIS: u32 = 3000u32
+pub const UI_RECENT_LIST_SIZE: u64 = 4u64
+pub const UI_DISCOVERED_NODES_TABLE_SIZE: u64 = 4u64
+pub const UI_MSG_PREVIEW_SIZE: u64 = 78u64
+pub const UI_MSG_ORIGIN_SIZE: u64 = 62u64
+pub const UI_MAX_UNREAD_MSGS: u32 = 32u32
+pub const UI_MSG_TEXT_CAP: u64 = 160u64
+pub const UI_CTL_TYPE_NODE_DISCOVER_REQ: u8 = 0x80u8
+pub const UI_CTL_TYPE_NODE_DISCOVER_RESP: u8 = 0x90u8
+pub const UI_MIN_VALID_RTC_EPOCH: u32 = 1735689600u32
+
+pub const UI_SCREEN_SPLASH: u8 = 0u8
+pub const UI_SCREEN_HOME: u8 = 1u8
+pub const UI_SCREEN_MSG_PREVIEW: u8 = 2u8
+
+// HomePage enum values (canonical, independent of which pages this build enables).
+pub const UI_PAGE_FIRST: u8 = 0u8
+pub const UI_PAGE_RECENT: u8 = 1u8
+pub const UI_PAGE_RADIO: u8 = 2u8
+pub const UI_PAGE_BLUETOOTH: u8 = 3u8
+pub const UI_PAGE_ADVERT: u8 = 4u8
+pub const UI_PAGE_GPS: u8 = 5u8
+pub const UI_PAGE_DISCOVERY: u8 = 6u8
+pub const UI_PAGE_SHUTDOWN: u8 = 7u8
+
+// UIEventType enum values.
+pub const UI_EVENT_NONE: u8 = 0u8
+pub const UI_EVENT_CONTACT_MESSAGE: u8 = 1u8
+pub const UI_EVENT_CHANNEL_MESSAGE: u8 = 2u8
+pub const UI_EVENT_ROOM_MESSAGE: u8 = 3u8
+pub const UI_EVENT_NEW_CONTACT_MESSAGE: u8 = 4u8
+pub const UI_EVENT_ACK: u8 = 5u8
+
+@derive(Copy)
+pub struct CompanionUiFlags {
+    pub env_include_gps: bool,
+    pub wifi_interface: bool,
+    pub ble_pin_defined: bool,
+    pub ui_discover_screen: bool,
+    pub ui_no_hibernate: bool,
+    pub auto_shutdown_millivolts: u16
+}
+
+pub fn CompanionUiFlags.none() -> CompanionUiFlags {
+    CompanionUiFlags { env_include_gps: false, wifi_interface: false, ble_pin_defined: false,
+        ui_discover_screen: true, ui_no_hibernate: false, auto_shutdown_millivolts: 0u16 }
+}
+
+@derive(Copy)
+pub struct CompanionUiAdvert {
+    pub name: [u8; 32],
+    pub recv_timestamp: u32
+}
+
+@derive(Copy)
+pub struct CompanionUiDiscovered {
+    pub snr_in: f32,
+    pub snr_out: f32,
+    pub pubkey_prefix: [u8; 9],
+    pub type_: u8,
+    pub name: [u8; 32]
+}
+
+pub struct CompanionUiMsg {
+    pub timestamp: u32,
+    pub origin: [u8; 62],
+    pub msg: [u8; 78]
+}
+
+pub struct CompanionUiInputs {
+    pub now_ms: u32,
+    pub rtc_now: u32,
+    pub battery_mv: u16,
+    pub external_powered: bool,
+    pub has_connection: bool,
+    pub bluetooth_enabled: bool,
+    pub noise_floor: i16,
+    pub button_event: i32,
+    pub button_pressed: bool,
+    pub last_snr: f32,
+    pub gps_present: bool,
+    pub gps: meshblood.core.CliGpsStatus,
+    pub gps_setting_on: bool,
+    pub gps_alt_mm: i32,
+    pub ip: [u8; 20],
+    pub ip_len: u32
+}
+
+pub fn CompanionUiInputs.none() -> CompanionUiInputs {
+    CompanionUiInputs {
+        now_ms: 0u32, rtc_now: 0u32, battery_mv: 0u16, external_powered: false,
+        has_connection: false, bluetooth_enabled: false, noise_floor: 0i16,
+        button_event: 0i32, button_pressed: false, last_snr: 0.0f32,
+        gps_present: false,
+        gps: meshblood.core.CliGpsStatus { on: false, active: false, hardware_enabled: Option.None,
+            period: 0u32, has_valid_fix: false, current_fix_valid: false, lat_e6: 0i32, lon_e6: 0i32,
+            satellites: 0i32, last_fix_age: 0u32, acquisition_age: 0u32 },
+        gps_setting_on: false, gps_alt_mm: 0i32, ip: [0u8; 20], ip_len: 0u32
+    }
+}
+
+pub struct CompanionUi {
+    pub flags: CompanionUiFlags,
+    pub screen: u8,
+    pub page: u8,
+    pub ble_pin: u32,
+    pub version_info: str,
+    pub build_date: str,
+    pub splash_dismiss_at: u32,
+    pub next_refresh: u32,
+    pub auto_off: u32,
+    pub alert_expiry: u32,
+    pub alert: str,
+    pub ui_started_at: u32,
+    pub next_batt_chk: u32,
+    pub msgcount: i64,
+    pub shutdown_init: bool,
+    pub recent: [CompanionUiAdvert; 4],
+    pub recent_next_idx: u32,
+    pub discovered: [CompanionUiDiscovered; 4],
+    pub disc_count: u32,
+    pub disc_tag: u32,
+    pub disc_req_time: u32,
+    pub unread: Vec<CompanionUiMsg>,
+    pub unread_head: u32,
+    pub unread_num: i32
+}
+
+pub fn CompanionUi.new() -> CompanionUi {
+    CompanionUi {
+        flags: CompanionUiFlags.none(), screen: UI_SCREEN_SPLASH, page: UI_PAGE_FIRST, ble_pin: 0u32,
+        version_info: "", build_date: "", splash_dismiss_at: 0u32, next_refresh: 0u32, auto_off: 0u32,
+        alert_expiry: 0u32, alert: "", ui_started_at: 0u32, next_batt_chk: 0u32, msgcount: 0i64,
+        shutdown_init: false,
+        recent: [CompanionUiAdvert { name: [0u8; 32], recv_timestamp: 0u32 }; 4],
+        recent_next_idx: 0u32,
+        discovered: [CompanionUiDiscovered { snr_in: 0.0f32, snr_out: 0.0f32, pubkey_prefix: [0u8; 9],
+            type_: 0u8, name: [0u8; 32] }; 4],
+        disc_count: 0u32, disc_tag: 0u32, disc_req_time: 0u32,
+        unread: [], unread_head: 31u32, unread_num: 0i32
+    }
+}
+
+// Requests the shell applies after companion_ui_step.
+@derive(Copy)
+pub struct CompanionUiRequests {
+    pub rescue_cli: bool,
+    pub bluetooth_toggle: i32, // -1 none, 0 disable, 1 enable
+    pub send_advert: bool,
+    pub gps_toggle: bool,
+    pub gps_trigger: bool,
+    pub send_discover: bool,
+    pub toggle_nd_name: bool,
+    pub persist_prefs: bool,
+    pub shutdown: bool,
+    pub low_battery: bool,
+    pub notify: u8
+}
+
+pub fn CompanionUiRequests.none() -> CompanionUiRequests {
+    CompanionUiRequests {
+        rescue_cli: false, bluetooth_toggle: -1i32, send_advert: false, gps_toggle: false,
+        gps_trigger: false, send_discover: false, toggle_nd_name: false, persist_prefs: false,
+        shutdown: false, low_battery: false, notify: UI_EVENT_NONE
+    }
+}
+
+// StrHelper::strncpy(dest, src, sizeof(dest)): copy up to size-1 bytes, NUL pad.
+// (upstream StrHelper::strncpy copies then terminates; extra bytes are zero)
+priv fn cui_store_bytes(mut dst: [u8], s: str) {
+    let cap: u64 = dst.len()
+    let n: u64 = std.num.min(s.len(), cap - 1u64)
+    let i: u64 = 0u64
+    while i < cap {
+        dst[i] = if i < n { s.byte(i) } else { 0u8 }
+        i += 1u64
+    }
+}
+
+priv fn cui_str_from_buf(buf: [u8]) -> str {
+    let n: u64 = 0u64
+    while n < buf.len() && buf[n] != 0u8 {
+        n += 1u64
+    }
+    if n == 0u64 { return "" }
+    std.text.from_utf8_slice(buf[0u64..n]) ?? ""
+}
+
+priv fn cui_copy_buf(mut dst: [u8], src: [u8]) {
+    let cap: u64 = dst.len()
+    let i: u64 = 0u64
+    while i < cap {
+        dst[i] = if i < src.len() { src[i] } else { 0u8 }
+        i += 1u64
+    }
+}
+
+// SplashScreen ctor: strip a dash suffix (v1.2.3-abcdef -> v1.2.3), cap at 11 bytes.
+pub fn companion_ui_version_info(ver: str) -> str {
+    let mut_len: u64 = ver.len()
+    let i: u64 = 0u64
+    while i < ver.len() {
+        if ver.byte(i) == 45u8 { mut_len = i; break }
+        i += 1u64
+    }
+    if mut_len > 11u64 { mut_len = 11u64 }
+    ver[0u64..mut_len].clone()
+}
+
+pub fn companion_ui_begin(mut ui: CompanionUi, flags: CompanionUiFlags, prefs: meshblood.core.NodePrefs,
+                          ble_pin: u32, ver: str, build_date: str, now: u32) {
+    ui.flags = flags
+    ui.ble_pin = ble_pin
+    ui.version_info = companion_ui_version_info(ver)
+    ui.build_date = build_date.clone()
+    ui.auto_off = now.wrapping_add(prefs.ui.ui_auto_off_delay.wrapping_mul(1000u32))
+    ui.ui_started_at = now
+    ui.alert_expiry = 0u32
+    ui.alert = ""
+    ui.splash_dismiss_at = now.wrapping_add(UI_BOOT_SCREEN_MILLIS)
+    ui.unread_head = UI_MAX_UNREAD_MSGS - 1u32
+    ui.unread_num = 0i32
+    ui.unread = []
+    ui.screen = UI_SCREEN_SPLASH
+    ui.page = companion_ui_page_at(flags, 0u32)
+    ui.next_refresh = 0u32
+    ui.recent_next_idx = 0u32
+    let r: u64 = 0u64
+    while r < 4u64 {
+        ui.recent[r].name = [0u8; 32]
+        ui.recent[r].recv_timestamp = 0u32
+        ui.discovered[r].name = [0u8; 32]
+        ui.discovered[r].pubkey_prefix = [0u8; 9]
+        ui.discovered[r].snr_in = 0.0f32
+        ui.discovered[r].snr_out = 0.0f32
+        r += 1u64
+    }
+    ui.disc_count = 0u32
+    ui.disc_req_time = 0u32
+    ui.disc_tag = 0u32
+    ui.shutdown_init = false
+    ui.next_batt_chk = 0u32
+    ui.msgcount = 0i64
+}
+
+pub fn companion_ui_show_alert(mut ui: CompanionUi, text: str, duration_ms: u32, now: u32) {
+    ui.alert = text.clone()
+    ui.alert_expiry = now.wrapping_add(duration_ms)
+}
+
+pub fn companion_ui_goto_home(mut ui: CompanionUi) {
+    ui.screen = UI_SCREEN_HOME
+    ui.next_refresh = 100u32
+}
+
+pub fn companion_ui_set_screen(mut ui: CompanionUi, screen: u8) {
+    ui.screen = screen
+    ui.next_refresh = 100u32
+}
+
+pub fn companion_ui_page_count(flags: CompanionUiFlags) -> u32 {
+    let n: u32 = 4u32 // FIRST, RECENT, RADIO, ADVERT
+    if flags.ble_pin_defined { n += 1u32 }
+    if flags.env_include_gps { n += 1u32 }
+    if flags.ui_discover_screen { n += 1u32 }
+    if !flags.ui_no_hibernate { n += 1u32 }
+    n
+}
+
+pub fn companion_ui_page_at(flags: CompanionUiFlags, idx: u32) -> u8 {
+    let k: u32 = 0u32
+    if idx == k { return UI_PAGE_FIRST }
+    k += 1u32
+    if idx == k { return UI_PAGE_RECENT }
+    k += 1u32
+    if idx == k { return UI_PAGE_RADIO }
+    k += 1u32
+    if flags.ble_pin_defined {
+        if idx == k { return UI_PAGE_BLUETOOTH }
+        k += 1u32
+    }
+    if idx == k { return UI_PAGE_ADVERT }
+    k += 1u32
+    if flags.env_include_gps {
+        if idx == k { return UI_PAGE_GPS }
+        k += 1u32
+    }
+    if flags.ui_discover_screen {
+        if idx == k { return UI_PAGE_DISCOVERY }
+        k += 1u32
+    }
+    if !flags.ui_no_hibernate {
+        if idx == k { return UI_PAGE_SHUTDOWN }
+        k += 1u32
+    }
+    UI_PAGE_FIRST
+}
+
+pub fn companion_ui_page_index(flags: CompanionUiFlags, page: u8) -> u32 {
+    let n: u32 = companion_ui_page_count(flags)
+    let i: u32 = 0u32
+    while i < n {
+        if companion_ui_page_at(flags, i) == page { return i }
+        i += 1u32
+    }
+    0u32
+}
+
+// MsgPreviewScreen::addPreview
+pub fn companion_ui_add_preview(mut ui: CompanionUi, path_count: u8, from_name: str, text: str, rtc_now: u32) {
+    let slot: u32 = (ui.unread_head + 1u32) % UI_MAX_UNREAD_MSGS
+    ui.unread_head = slot
+    if ui.unread_num < UI_MAX_UNREAD_MSGS.to_i32() { ui.unread_num += 1i32 }
+    while ui.unread.len() <= slot.to_u64() {
+        ui.unread.push(CompanionUiMsg { timestamp: 0u32, origin: [0u8; 62], msg: [0u8; 78] })
+    }
+    let origin: str = if path_count == 0xFFu8 { "(D) $from_name:" } else { "(${path_count.to_u64()}) $from_name:" }
+    ui.unread[slot.to_u64()].timestamp = rtc_now
+    cui_store_bytes(mut ui.unread[slot.to_u64()].origin, origin)
+    cui_store_bytes(mut ui.unread[slot.to_u64()].msg, text)
+}
+
+
+// HomeScreen::addToRecents
+pub fn companion_ui_add_recent(mut ui: CompanionUi, name: str, rtc_now: u32) {
+    let idx: u64 = ui.recent_next_idx.to_u64()
+    ui.recent_next_idx = ((ui.recent_next_idx + 1u32) % UI_RECENT_LIST_SIZE.to_u32())
+    cui_store_bytes(mut ui.recent[idx].name, name)
+    ui.recent[idx].recv_timestamp = rtc_now
+}
+
+// HomeScreen::handleDiscoverResponse payload part (packet payload bytes):
+// payload[0]&0xF type, payload[1] snr_out quarter-dB, payload[2..6] tag, payload[6..14] prefix.
+pub fn companion_ui_on_discover_response(mut ui: CompanionUi, payload: [u8], last_snr: f32) {
+    if payload.len() < 14u64 { return }
+    if ui.disc_count >= UI_DISCOVERED_NODES_TABLE_SIZE.to_u32() { return }
+    let tag: u32 = payload[2u64].to_u32() | (payload[3u64].to_u32() << 8u32)
+        | (payload[4u64].to_u32() << 16u32) | (payload[5u64].to_u32() << 24u32)
+    if tag != ui.disc_tag { return }
+    let idx: u64 = ui.disc_count.to_u64()
+    ui.disc_count += 1u32
+    let pk: [u8; 9] = [0u8; 9]
+    ui.discovered[idx].pubkey_prefix = pk
+    let i: u64 = 0u64
+    while i < 8u64 {
+        ui.discovered[idx].pubkey_prefix[i] = payload[6u64 + i]
+        i += 1u64
+    }
+    ui.discovered[idx].type_ = payload[0u64] & 0x0Fu8
+    ui.discovered[idx].snr_out = (payload[1u64].to_i8()).to_f32() / 4.0f32
+    ui.discovered[idx].snr_in = last_snr
+    ui.discovered[idx].name = [0u8; 32]
+}
+
+// Shell resolves the discovered node's contact name after the event pass: upstream
+// lookupContactByPubKey(&payload[6], 8) -> strncpy(d->name, c->name, 32), else "".
+pub fn companion_ui_set_discovered_name(mut ui: CompanionUi, idx: u32, name: str) {
+    if idx >= ui.disc_count { return }
+    cui_store_bytes(mut ui.discovered[idx.to_u64()].name, name)
+}
+
+pub fn companion_ui_on_queue_size_changed(mut ui: CompanionUi, msgcount: i64) {
+    ui.msgcount = msgcount
+    if msgcount == 0i64 { companion_ui_goto_home(mut ui) }
+}
+
+// Events drained from the listener adapter (mesh callbacks recorded raw so the shell
+// can apply them with display/prefs/clock context in companion_ui_step).
+pub const UI_EV_MSG: u8 = 1u8
+pub const UI_EV_CHANNEL_MSG: u8 = 2u8
+pub const UI_EV_QUEUE_SIZE: u8 = 3u8
+pub const UI_EV_DISCOVERED: u8 = 4u8
+pub const UI_EV_CONTROL_DATA: u8 = 5u8
+
+pub struct CompanionUiEvent {
+    pub kind: u8,
+    pub path_count: u8,
+    pub txt_type: u8,
+    pub msgcount: i64,
+    pub name: [u8; 32],
+    pub text: [u8; 160],
+    pub text_len: u32,
+    pub payload: [u8; 16],
+    pub payload_len: u32
+}
+
+pub fn CompanionUiEvent.new(kind: u8) -> CompanionUiEvent {
+    CompanionUiEvent { kind: kind, path_count: 0xFFu8, txt_type: 0u8, msgcount: 0i64,
+        name: [0u8; 32], text: [0u8; 160], text_len: 0u32, payload: [0u8; 16], payload_len: 0u32 }
+}
+
+pub struct CompanionUiListener {
+    pub ui: CompanionUi,
+    pub events: Vec<CompanionUiEvent>
+}
+
+pub fn CompanionUiListener.new() -> CompanionUiListener {
+    CompanionUiListener { ui: CompanionUi.new(), events: [] }
+}
+
+impl meshblood.core.MeshEventListener for CompanionUiListener {
+    fn on_message_recv(mut l: Self, mut pkt: meshblood.core.Packet, from: meshblood.core.ContactInfo, txt_type: u8, sender_timestamp: u32, text: [u8]) {
+        let _ = sender_timestamp
+        let ev: CompanionUiEvent = CompanionUiEvent.new(UI_EV_MSG)
+        let e: CompanionUiEvent = ev
+        e.txt_type = txt_type
+        e.path_count = if meshblood.core.Packet.is_route_flood(pkt) { meshblood.core.Packet.path_hash_count(pkt) } else { 0xFFu8 }
+        cui_copy_buf(mut e.name, from.name)
+        let n: u64 = std.num.min(text.len(), UI_MSG_TEXT_CAP)
+        let i: u64 = 0u64
+        while i < n {
+            e.text[i] = text[i]
+            i += 1u64
+        }
+        e.text_len = n.to_u32()
+        l.events.push(move e)
+    }
+
+    fn on_channel_message_recv(mut l: Self, mut pkt: meshblood.core.Packet, mut channel_details: meshblood.core.ChannelDetails, text: [u8]) {
+        let _ = channel_details
+        let e: CompanionUiEvent = CompanionUiEvent.new(UI_EV_CHANNEL_MSG)
+        e.path_count = if meshblood.core.Packet.is_route_flood(pkt) { meshblood.core.Packet.path_hash_count(pkt) } else { 0xFFu8 }
+        cui_copy_buf(mut e.name, channel_details.name)
+        let n: u64 = std.num.min(text.len(), UI_MSG_TEXT_CAP)
+        let i: u64 = 0u64
+        while i < n {
+            e.text[i] = text[i]
+            i += 1u64
+        }
+        e.text_len = n.to_u32()
+        l.events.push(move e)
+    }
+
+    fn on_queue_size_changed(mut l: Self, msgcount: i64) {
+        let e: CompanionUiEvent = CompanionUiEvent.new(UI_EV_QUEUE_SIZE)
+        e.msgcount = msgcount
+        l.events.push(move e)
+    }
+
+    fn on_discovered_contact(mut l: Self, mut contact: meshblood.core.ContactInfo, is_new: bool, path_len: u8, path: [u8]) {
+        let _ = is_new
+        let _ = path_len
+        let _ = path
+        let e: CompanionUiEvent = CompanionUiEvent.new(UI_EV_DISCOVERED)
+        cui_copy_buf(mut e.name, contact.name)
+        l.events.push(move e)
+    }
+
+    fn on_control_data_recv(mut l: Self, pkt: meshblood.core.Packet) {
+        let e: CompanionUiEvent = CompanionUiEvent.new(UI_EV_CONTROL_DATA)
+        let n: u64 = std.num.min(pkt.payload.len(), 16u64)
+        let i: u64 = 0u64
+        while i < n {
+            e.payload[i] = pkt.payload[i]
+            i += 1u64
+        }
+        e.payload_len = n.to_u32()
+        l.events.push(move e)
+    }
+
+    fn on_channel_data_recv(mut l: Self, mut pkt: meshblood.core.Packet, channel: meshblood.core.GroupChannel, data_type: u16, data: [u8]) {
+        let _ = pkt
+        let _ = channel
+        let _ = data_type
+        let _ = data
+    }
+
+    fn on_ack_recv(mut l: Self, ack_crc: u32) { let _ = ack_crc }
+
+    fn on_unhandled_request(mut l: Self, contact: meshblood.core.ContactInfo, sender_timestamp: u32, data: [u8], mut reply: [u8]) -> u8 {
+        let _ = contact
+        let _ = sender_timestamp
+        let _ = data
+        let _ = reply
+        0u8
+    }
+
+    fn on_unhandled_response(mut l: Self, from: meshblood.core.ContactInfo, tag: u32, data: [u8]) -> bool {
+        let _ = from
+        let _ = tag
+        let _ = data
+        false
+    }
+
+    fn on_trace_recv(mut l: Self, mut pkt: meshblood.core.Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8) {
+        let _ = pkt
+        let _ = tag
+        let _ = auth_code
+        let _ = flags
+        let _ = path_snrs
+        let _ = path_hashes
+        let _ = path_len
+    }
+
+    fn on_raw_data_recv(mut l: Self, mut pkt: meshblood.core.Packet) { let _ = pkt }
+}
+
+// Format helpers from UITask.cpp.
+pub fn companion_ui_age_text(secs: i64) -> str {
+    if secs < 60i64 { return "${secs}s" }
+    if secs < 3600i64 { return "${secs / 60i64}m" }
+    "${secs / 3600i64}h"
+}
+
+pub fn ui_format_gps_period(seconds: u32) -> str {
+    if seconds % 3600u32 == 0u32 { return "${seconds / 3600u32}h" }
+    if seconds % 60u32 == 0u32 { return "${seconds / 60u32}m" }
+    "${seconds}s"
+}
+
+pub fn ui_format_fix_age(seconds: u32) -> str {
+    if seconds < 60u32 { return "${seconds}s" }
+    if seconds < 3600u32 { return "${seconds / 60u32}m" }
+    "${seconds / 3600u32}h"
+}
+
+priv fn ui_ip_text(inputs: CompanionUiInputs) -> str {
+    if inputs.ip_len == 0u32 { return "0.0.0.0" }
+    let n: u64 = std.num.min(inputs.ip_len.to_u64(), 20u64)
+    std.text.from_utf8_slice(inputs.ip[0u64..n]) ?? "0.0.0.0"
+}
+
+// HomeScreen::renderBatteryIndicator (no buzzer / joystick icons on Heltec V4).
+pub fn companion_ui_render_battery<D: meshblood.core.DisplayDriver>(mut d: D, inputs: CompanionUiInputs) {
+    let min_mv: i32 = 3000i32
+    let max_mv: i32 = 4200i32
+    let mv: i32 = inputs.battery_mv.to_i32()
+    let mut_cent: i32 = ((mv - min_mv) * 100i32) / (max_mv - min_mv)
+    if mut_cent < 0i32 { mut_cent = 0i32 }
+    if mut_cent > 100i32 { mut_cent = 100i32 }
+    let icon_w: i32 = 24i32
+    let icon_h: i32 = 10i32
+    let icon_x: i32 = d.width() - icon_w - 5i32
+    let icon_y: i32 = 0i32
+    d.set_color(meshblood.core.UI_TITLE_TXT)
+    d.draw_rect(icon_x, icon_y, icon_w, icon_h)
+    d.fill_rect(icon_x + icon_w, icon_y + (icon_h / 4i32), 3i32, icon_h / 2i32)
+    let fill_w: i32 = (mut_cent * (icon_w - 4i32)) / 100i32
+    d.fill_rect(icon_x + 2i32, icon_y + 2i32, fill_w, icon_h - 4i32)
+    if inputs.external_powered {
+        let full_pct: i32 = 95i32
+        let bits: [u8] = if mut_cent >= full_pct { UI_ICON_PLUG_ICON } else { UI_ICON_CHARGING_ICON }
+        d.set_color(meshblood.core.UI_TITLE_TXT)
+        d.draw_xbm(icon_x - 9i32, icon_y + 1i32, bits, 8i32, 8i32)
+    }
+}
+
+// MsgPreviewScreen::render
+pub fn companion_ui_render_msg_preview<D: meshblood.core.DisplayDriver>(ui: CompanionUi, mut d: D, inputs: CompanionUiInputs) -> i64 {
+    let p: CompanionUiMsg = ui.unread[ui.unread_head.to_u64()].clone()
+    d.set_cursor(0i32, 0i32)
+    d.set_text_size(1i32)
+    d.set_color(meshblood.core.UI_CORP_BLUE)
+    d.print("Unread: ${ui.unread_num}")
+    let secs: i64 = inputs.rtc_now.wrapping_sub(p.timestamp).to_i32().to_i64()
+    let tmp: str = companion_ui_age_text(secs)
+    d.set_cursor(d.width() - d.get_text_width(tmp).to_i32() - 2i32, 0i32)
+    d.print(tmp)
+    d.draw_rect(0i32, 11i32, d.width(), 1i32)
+    d.set_cursor(0i32, 14i32)
+    d.set_color(meshblood.core.UI_SECONDARY_TXT)
+    d.print(meshblood.core.translate_utf8_to_blocks(p.origin))
+    d.set_cursor(0i32, 25i32)
+    d.set_color(meshblood.core.UI_PRIMARY_TXT)
+    meshblood.core.print_word_wrap_default(mut d, meshblood.core.translate_utf8_to_blocks(p.msg), d.width())
+    1000i64
+}
+
+// SplashScreen::render
+pub fn companion_ui_render_splash<D: meshblood.core.DisplayDriver>(ui: CompanionUi, mut d: D) -> i64 {
+    d.set_color(meshblood.core.UI_CORP_BLUE)
+    let logo_w: i32 = 128i32
+    d.draw_xbm((d.width() - logo_w) / 2i32, 3i32, UI_ICON_MESHCORE_LOGO, logo_w, 13i32)
+    let website: str = "https://meshcore.io"
+    d.set_color(meshblood.core.UI_PRIMARY_TXT)
+    d.set_text_size(1i32)
+    let ww: i32 = d.get_text_width(website).to_i32()
+    d.set_cursor((d.width() - ww) / 2i32, 22i32)
+    d.print(website)
+    d.set_color(meshblood.core.UI_PRIMARY_TXT)
+    d.set_text_size(1i32)
+    meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 35i32, ui.version_info)
+    d.set_color(meshblood.core.UI_SECONDARY_TXT)
+    d.set_text_size(1i32)
+    meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 48i32, ui.build_date)
+    1000i64
+}
+
+// HomeScreen::render (128x64 SSD1306; compact_screen true for height < 120).
+pub fn companion_ui_render_home<D: meshblood.core.DisplayDriver>(ui: CompanionUi, mut d: D,
+        prefs: meshblood.core.NodePrefs, inputs: CompanionUiInputs) -> i64 {
+    let flags: CompanionUiFlags = ui.flags
+    d.set_color(meshblood.core.UI_TITLE_BKG)
+    d.fill_rect(0i32, 0i32, d.width(), 12i32)
+    d.set_text_size(1i32)
+    d.set_color(meshblood.core.UI_TITLE_TXT)
+    let filtered_name: str = meshblood.core.translate_utf8_to_blocks(prefs.node_name)
+    d.set_cursor(0i32, 2i32)
+    d.print(filtered_name)
+    companion_ui_render_battery(mut d, inputs)
+    // current page indicator dots
+    if meshblood.core.UI_TITLE_BKG == meshblood.core.UI_WINDOW_BKG {
+        d.set_color(meshblood.core.UI_TITLE_TXT)
+    } else {
+        d.set_color(meshblood.core.UI_TITLE_BKG)
+    }
+    let count: i32 = companion_ui_page_count(flags).to_i32()
+    let cur: i32 = companion_ui_page_index(flags, ui.page).to_i32()
+    let y: i32 = 14i32
+    let mut_x: i32 = d.width() / 2i32 - 5i32 * (count - 1i32)
+    let pi: i32 = 0i32
+    while pi < count {
+        if pi == cur {
+            d.fill_rect(mut_x - 1i32, y - 1i32, 4i32, 4i32)
+        } else {
+            d.fill_rect(mut_x, y, 2i32, 2i32)
+        }
+        mut_x += 10i32
+        pi += 1i32
+    }
+    let page: u8 = ui.page
+    if page == UI_PAGE_FIRST {
+        let rtc_valid: bool = inputs.rtc_now >= UI_MIN_VALID_RTC_EPOCH
+        let compact: bool = d.height() < 120i32
+        let time_str: str = "--:--"
+        let date_str: str = if compact { "--/--/--" } else { "--/--/----" }
+        let show_clock: bool = prefs.ui.ui_show_clock != 0u8
+        if show_clock && rtc_valid {
+            let off_f: f32 = prefs.companion.tz_offset * 3600.0f32
+            let local64: i64 = inputs.rtc_now.to_i64() + off_f.to_i64()
+            let local_now: u32 = (local64 & 0xFFFF_FFFFi64).to_u32()
+            let dt: meshblood.core.UiDateTime = meshblood.core.ui_datetime_from_epoch(local_now)
+            time_str = "${meshblood.core.ui_pad_u32(dt.hour, 2u32)}:${meshblood.core.ui_pad_u32(dt.minute, 2u32)}"
+            if compact {
+                date_str = "${meshblood.core.ui_pad_u32(dt.day, 2u32)}/${meshblood.core.ui_pad_u32(dt.month, 2u32)}/${meshblood.core.ui_pad_u32((dt.year % 100i32).to_u32(), 2u32)}"
+            } else {
+                date_str = "${meshblood.core.ui_pad_u32(dt.day, 2u32)}/${meshblood.core.ui_pad_u32(dt.month, 2u32)}/${dt.year}"
+            }
+        }
+        if show_clock && compact {
+            d.set_color(meshblood.core.UI_PRIMARY_TXT)
+            d.set_text_size(1i32)
+            let msg_s: str = "MSG:${ui.msgcount}"
+            meshblood.core.draw_text_left_align(mut d, 0i32, 19i32, msg_s)
+            d.set_color(meshblood.core.UI_SECONDARY_TXT)
+            meshblood.core.draw_text_right_align(mut d, d.width() - 1i32, 19i32, date_str)
+            d.set_color(meshblood.core.UI_PRIMARY_TXT)
+            if flags.wifi_interface {
+                d.set_text_size(1i32)
+                meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 29i32, time_str)
+                let ip_s: str = "IP: ${ui_ip_text(inputs)}"
+                meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 40i32, ip_s)
+            } else {
+                d.set_text_size(2i32)
+                meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 30i32, time_str)
+            }
+            if inputs.has_connection {
+                d.set_color(meshblood.core.UI_WARNING_TXT)
+                d.set_text_size(1i32)
+                meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 51i32, "< Connected >")
+            } else if ui.ble_pin != 0u32 {
+                d.set_color(meshblood.core.UI_WARNING_TXT)
+                d.set_text_size(1i32)
+                let pin_s: str = "Pin:${ui.ble_pin}"
+                meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 51i32, pin_s)
+            }
+        } else {
+            d.set_color(meshblood.core.UI_PRIMARY_TXT)
+            if flags.wifi_interface {
+                d.set_text_size(1i32)
+                let msg_s: str = "Unread Msg: ${ui.msgcount}"
+                meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 22i32, msg_s)
+            } else {
+                d.set_text_size(2i32)
+                let msg_s: str = "MSG: ${ui.msgcount}"
+                meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 22i32, msg_s)
+            }
+            if show_clock {
+                d.set_text_size(3i32)
+                meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 60i32, time_str)
+                d.set_text_size(1i32)
+                meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 80i32, date_str)
+            }
+            if flags.wifi_interface {
+                let ip_s: str = "IP: ${ui_ip_text(inputs)}"
+                d.set_text_size(1i32)
+                meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 32i32, ip_s)
+            }
+            if inputs.has_connection {
+                d.set_color(meshblood.core.UI_WARNING_TXT)
+                d.set_text_size(1i32)
+                let cy: i32 = if show_clock { 110i32 } else { 43i32 }
+                meshblood.core.draw_text_centered(mut d, d.width() / 2i32, cy, "< Connected >")
+            } else if ui.ble_pin != 0u32 {
+                d.set_color(meshblood.core.UI_WARNING_TXT)
+                let pin_s: str = "Pin:${ui.ble_pin}"
+                if show_clock {
+                    d.set_text_size(1i32)
+                    meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 110i32, pin_s)
+                } else {
+                    d.set_text_size(2i32)
+                    meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 43i32, pin_s)
+                }
+            }
+        }
+        return 5000i64
+    }
+    if page == UI_PAGE_RECENT {
+        d.set_color(meshblood.core.UI_PRIMARY_TXT)
+        let mut_y: i32 = 20i32
+        let i: u64 = 0u64
+        while i < UI_RECENT_LIST_SIZE {
+            let k: u64 = (ui.recent_next_idx.to_u64() + i) % UI_RECENT_LIST_SIZE
+            let a: CompanionUiAdvert = ui.recent[k]
+            if a.name[0u64] != 0u8 {
+                let secs: i64 = inputs.rtc_now.wrapping_sub(a.recv_timestamp).to_i32().to_i64()
+                let tmp: str = companion_ui_age_text(secs)
+                let ts_w: i32 = d.get_text_width(tmp).to_i32()
+                let max_name_w: i32 = d.width() - ts_w - 1i32
+                let filtered: str = meshblood.core.translate_utf8_to_blocks(a.name)
+                meshblood.core.draw_text_ellipsized(mut d, 0i32, mut_y, max_name_w, filtered)
+                d.set_cursor(d.width() - ts_w - 1i32, mut_y)
+                d.print(tmp)
+                mut_y += 11i32
+            }
+            i += 1u64
+        }
+        if mut_y == 20i32 {
+            meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 32i32, "No recent adverts")
+        }
+        return 5000i64
+    }
+    if page == UI_PAGE_RADIO {
+        let r: meshblood.core.RadioPrefs = meshblood.core.NodePrefs.get_radio(prefs)
+        d.set_color(meshblood.core.UI_PRIMARY_TXT)
+        d.set_text_size(1i32)
+        d.set_cursor(0i32, 20i32)
+        d.print("FQ: ${meshblood.core.ui_fmt_f32(r.freq, 3u8, 6u32)}   SF: ${r.sf}")
+        d.set_cursor(0i32, 31i32)
+        d.print("BW: ${meshblood.core.ui_fmt_f32(r.bw, 2u8, 3u32)}     CR: ${r.cr}")
+        d.set_cursor(0i32, 42i32)
+        d.print("TX: ${r.tx_power_dbm.to_i64()}dBm")
+        d.set_cursor(0i32, 53i32)
+        d.print("Noise floor: ${inputs.noise_floor.to_i64()}")
+        return 5000i64
+    }
+    if page == UI_PAGE_BLUETOOTH {
+        d.set_color(meshblood.core.UI_CORP_BLUE)
+        let bits: [u8] = if inputs.bluetooth_enabled { UI_ICON_BLUETOOTH_ON } else { UI_ICON_BLUETOOTH_OFF }
+        d.draw_xbm((d.width() - 32i32) / 2i32, 18i32, bits, 32i32, 32i32)
+        d.set_color(meshblood.core.UI_SECONDARY_TXT)
+        d.set_text_size(1i32)
+        meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 64i32 - 11i32, "toggle: long press")
+        return 5000i64
+    }
+    if page == UI_PAGE_ADVERT {
+        d.set_color(meshblood.core.UI_CORP_BLUE)
+        d.draw_xbm((d.width() - 32i32) / 2i32, 18i32, UI_ICON_ADVERT_ICON, 32i32, 32i32)
+        d.set_color(meshblood.core.UI_SECONDARY_TXT)
+        meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 64i32 - 11i32, "advert: long press")
+        return 5000i64
+    }
+    if flags.env_include_gps && page == UI_PAGE_GPS {
+        return companion_ui_render_gps(mut d, prefs, inputs)
+    }
+    if flags.ui_discover_screen && page == UI_PAGE_DISCOVERY {
+        return companion_ui_render_discovery(ui, mut d, prefs, inputs)
+    }
+    if !flags.ui_no_hibernate && page == UI_PAGE_SHUTDOWN {
+        if ui.shutdown_init {
+            d.set_color(meshblood.core.UI_WARNING_TXT)
+            d.set_text_size(1i32)
+            meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 34i32, "hibernating...")
+        } else {
+            d.set_color(meshblood.core.UI_SECONDARY_TXT)
+            d.set_text_size(1i32)
+            d.draw_xbm((d.width() - 32i32) / 2i32, 18i32, UI_ICON_POWER_ICON, 32i32, 32i32)
+            meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 64i32 - 11i32, "hibernate:long press")
+        }
+        return 5000i64
+    }
+    5000i64
+}
+
+// HomePage::GPS branch (LocationProvider exposed through the CliSensors seam; the
+// upstream nmea == NULL case maps to !inputs.gps_present).
+priv fn companion_ui_render_gps<D: meshblood.core.DisplayDriver>(mut d: D,
+        prefs: meshblood.core.NodePrefs, inputs: CompanionUiInputs) -> i64 {
+    let _ = prefs
+    let buf: str = ""
+    let y: i32 = 18i32
+    let gps_state: bool = inputs.gps_setting_on
+    let st: meshblood.core.CliGpsStatus = inputs.gps
+    let hw_known: bool = inputs.gps_present && st.hardware_enabled is .Some(_)
+    let hw_state: bool = st.hardware_enabled ?? false
+    let gps_period: u32 = if inputs.gps_present { st.period } else { 0u32 }
+    let fix_buf: str = ""
+    let has_fix: bool = false
+    if inputs.gps_present {
+        if st.last_fix_age == 0xFFFF_FFFFu32 {
+            fix_buf = "no fix"
+        } else {
+            fix_buf = ui_format_fix_age(st.last_fix_age)
+            has_fix = true
+        }
+    }
+    if inputs.gps_present && hw_known && gps_state != hw_state {
+        buf = if gps_state { "gps off(hw)" } else { "gps off(sw)" }
+    } else if !gps_state {
+        buf = "gps off"
+    } else if gps_period == 0u32 {
+        buf = "gps on"
+    } else {
+        let act: str = if st.active { "active" } else { "sleep" }
+        buf = "$act (${ui_format_gps_period(gps_period)})"
+    }
+    d.set_color(meshblood.core.UI_PRIMARY_TXT)
+    meshblood.core.draw_text_left_align(mut d, 0i32, y, buf)
+    if !inputs.gps_present {
+        y += 12i32
+        d.set_color(meshblood.core.UI_SECONDARY_TXT)
+        meshblood.core.draw_text_left_align(mut d, 0i32, y, "Can't access GPS")
+        return 5000i64
+    }
+    d.set_color(meshblood.core.UI_PRIMARY_TXT)
+    meshblood.core.draw_text_right_align(mut d, d.width() - 1i32, y, fix_buf)
+    y += 12i32
+    d.set_color(meshblood.core.UI_SECONDARY_TXT)
+    meshblood.core.draw_text_left_align(mut d, 0i32, y, "sat")
+    d.set_color(meshblood.core.UI_PRIMARY_TXT)
+    meshblood.core.draw_text_right_align(mut d, d.width() - 1i32, y, "${st.satellites}")
+    if !has_fix { return 5000i64 }
+    y += 12i32
+    d.set_color(meshblood.core.UI_SECONDARY_TXT)
+    meshblood.core.draw_text_left_align(mut d, 0i32, y, "pos")
+    d.set_color(meshblood.core.UI_PRIMARY_TXT)
+    let lat: f64 = st.lat_e6.to_f64() / 1000000.0f64
+    let lon: f64 = st.lon_e6.to_f64() / 1000000.0f64
+    meshblood.core.draw_text_right_align(mut d, d.width() - 1i32, y,
+        "${meshblood.core.ui_fmt_f64(lat, 4u8, 0u32)} ${meshblood.core.ui_fmt_f64(lon, 4u8, 0u32)}")
+    y += 12i32
+    d.set_color(meshblood.core.UI_SECONDARY_TXT)
+    meshblood.core.draw_text_left_align(mut d, 0i32, y, "alt")
+    d.set_color(meshblood.core.UI_PRIMARY_TXT)
+    let alt: f64 = inputs.gps_alt_mm.to_f64() / 1000.0f64
+    meshblood.core.draw_text_right_align(mut d, d.width() - 1i32, y, meshblood.core.ui_fmt_f64(alt, 2u8, 0u32))
+    5000i64
+}
+
+priv fn cui_is_hex_name(a: CompanionUiDiscovered, use_name: bool) -> bool {
+    a.name[0u64] != 0u8 && use_name
+}
+
+// mesh::Utils::toHex(name, prefix, 4): 8 uppercase hex chars.
+pub fn companion_ui_hex4(prefix: [u8; 9]) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let b: u8 = prefix[i]
+        let hi: u8 = b >> 4u8
+        let lo: u8 = b & 0x0Fu8
+        std.text.push_scalar(mut out, cui_hex_char(hi).to_u32())
+        std.text.push_scalar(mut out, cui_hex_char(lo).to_u32())
+        i += 1u64
+    }
+    out
+}
+
+priv fn cui_hex_char(v: u8) -> u8 {
+    if v < 10u8 { 48u8 + v } else { 55u8 + v }
+}
+
+// HomePage::DISCOVERY branch.
+pub fn companion_ui_render_discovery<D: meshblood.core.DisplayDriver>(ui: CompanionUi, mut d: D,
+        prefs: meshblood.core.NodePrefs, inputs: CompanionUiInputs) -> i64 {
+    let count: u32 = ui.disc_count
+    d.set_color(meshblood.core.UI_PRIMARY_TXT)
+    let mut_y: i32 = 20i32
+    let i: u32 = 0u32
+    while i < count {
+        let a: CompanionUiDiscovered = ui.discovered[i.to_u64()]
+        let name: str = if !cui_is_hex_name(a, prefs.ui.ui_nd_name != 0u8) {
+            companion_ui_hex4(a.pubkey_prefix)
+        } else {
+            meshblood.core.translate_utf8_to_blocks(a.name)
+        }
+        let snr_s: str = if name.len() <= 8u64 {
+            "${meshblood.core.ui_fmt_f32(a.snr_out, 1u8, 2u32)}>${meshblood.core.ui_fmt_f32(a.snr_in, 1u8, 2u32)}"
+        } else {
+            meshblood.core.ui_fmt_f32(a.snr_in, 1u8, 2u32)
+        }
+        let snr_w: i32 = d.get_text_width(snr_s).to_i32()
+        let max_name_w: i32 = d.width() - snr_w - 1i32
+        meshblood.core.draw_text_ellipsized(mut d, 0i32, mut_y, max_name_w, name)
+        d.set_cursor(d.width() - snr_w - 1i32, mut_y)
+        d.print(snr_s)
+        mut_y += 11i32
+        i += 1u32
+    }
+    if inputs.now_ms < ui.disc_req_time.wrapping_add(5000u32) {
+        return 1000i64
+    }
+    if count < (UI_DISCOVERED_NODES_TABLE_SIZE - 1u64).to_u32() {
+        let y: i32 = 10i32 + 11i32 * UI_DISCOVERED_NODES_TABLE_SIZE.to_i32()
+        meshblood.core.draw_text_centered(mut d, d.width() / 2i32, y, "discover: long press")
+    }
+    5000i64
+}
+
+// HomeScreen::handleInput. Returns the shell requests the action needs.
+pub fn companion_ui_handle_key(mut ui: CompanionUi, c: u8, prefs: meshblood.core.NodePrefs,
+        inputs: CompanionUiInputs) -> CompanionUiRequests {
+    let req: CompanionUiRequests = CompanionUiRequests.none()
+    if ui.screen == UI_SCREEN_SPLASH {
+        return req
+    }
+    if ui.screen == UI_SCREEN_MSG_PREVIEW {
+        if c == UI_KEY_NEXT || c == UI_KEY_RIGHT {
+            ui.unread_head = (ui.unread_head + UI_MAX_UNREAD_MSGS - 1u32) % UI_MAX_UNREAD_MSGS
+            ui.unread_num -= 1i32
+            if ui.unread_num == 0i32 { companion_ui_goto_home(mut ui) }
+            return req
+        }
+        if c == UI_KEY_ENTER {
+            ui.unread_num = 0i32
+            companion_ui_goto_home(mut ui)
+            return req
+        }
+        return req
+    }
+    let flags: CompanionUiFlags = ui.flags
+    let now: u32 = inputs.now_ms
+    if c == UI_KEY_LEFT || c == UI_KEY_PREV {
+        let count: u32 = companion_ui_page_count(flags)
+        let idx: u32 = companion_ui_page_index(flags, ui.page)
+        ui.page = companion_ui_page_at(flags, (idx + count - 1u32) % count)
+        return req
+    }
+    if c == UI_KEY_NEXT || c == UI_KEY_RIGHT {
+        let count: u32 = companion_ui_page_count(flags)
+        let idx: u32 = companion_ui_page_index(flags, ui.page)
+        ui.page = companion_ui_page_at(flags, (idx + 1u32) % count)
+        if ui.page == UI_PAGE_RECENT { companion_ui_show_alert(mut ui, "Recent adverts", 800u32, now) }
+        if flags.ui_discover_screen && ui.page == UI_PAGE_DISCOVERY {
+            companion_ui_show_alert(mut ui, "Repeater disc", 800u32, now)
+        }
+        return req
+    }
+    if flags.ble_pin_defined && c == UI_KEY_ENTER && ui.page == UI_PAGE_BLUETOOTH {
+        req.bluetooth_toggle = if inputs.bluetooth_enabled { 0i32 } else { 1i32 }
+        return req
+    }
+    if c == UI_KEY_ENTER && ui.page == UI_PAGE_ADVERT {
+        req.notify = UI_EVENT_ACK
+        req.send_advert = true
+        return req
+    }
+    if flags.env_include_gps && c == UI_KEY_ENTER && ui.page == UI_PAGE_GPS {
+        if prefs.ui.ui_gps_action == 1u8 { req.gps_trigger = true } else { req.gps_toggle = true }
+        return req
+    }
+    if flags.ui_discover_screen && c == UI_KEY_ENTER && ui.page == UI_PAGE_DISCOVERY {
+        if now > ui.disc_req_time.wrapping_add(5000u32) { req.send_discover = true }
+        return req
+    }
+    if flags.ui_discover_screen && c == UI_KEY_SELECT && ui.page == UI_PAGE_DISCOVERY {
+        req.toggle_nd_name = true
+        return req
+    }
+    if !flags.ui_no_hibernate && c == UI_KEY_ENTER && ui.page == UI_PAGE_SHUTDOWN {
+        ui.shutdown_init = true
+        return req
+    }
+    req
+}
+
+// Display-on wrapper for input events (checkDisplayOn): wakes the panel and consumes
+// the event, extends the auto-off timer, and forces a refresh.
+pub fn companion_ui_check_display_on<D: meshblood.core.DisplayDriver>(mut ui: CompanionUi, mut d: D,
+        c: u8, prefs: meshblood.core.NodePrefs, now: u32) -> u8 {
+    let out: u8 = c
+    if !d.is_on() {
+        d.turn_on()
+        out = 0u8
+    }
+    ui.auto_off = now.wrapping_add(prefs.ui.ui_auto_off_delay.wrapping_mul(1000u32))
+    ui.next_refresh = 0u32
+    out
+}
+
+// One pass of the companion UI task, mirroring UITask::loop for the Heltec V4 build
+// (PIN_USER_BTN only, SSD1306 OLED, no buzzer/vibration/status LED/backlight).
+pub fn companion_ui_step<D: meshblood.core.DisplayDriver>(mut ui: CompanionUi, mut d: D,
+        inputs: CompanionUiInputs, prefs: meshblood.core.NodePrefs) -> CompanionUiRequests {
+    let req: CompanionUiRequests = CompanionUiRequests.none()
+    let now: u32 = inputs.now_ms
+    let c: u8 = 0u8
+    let ev: i32 = inputs.button_event
+    if ev == meshblood.core.BUTTON_EVENT_CLICK {
+        c = companion_ui_check_display_on(mut ui, mut d, UI_KEY_NEXT, prefs, now)
+    } else if ev == meshblood.core.BUTTON_EVENT_LONG_PRESS {
+        if now.wrapping_sub(ui.ui_started_at) < 8000u32 {
+            req.rescue_cli = true
+            c = 0u8
+        } else {
+            c = UI_KEY_ENTER
+        }
+    } else if ev == meshblood.core.BUTTON_EVENT_DOUBLE_CLICK {
+        c = companion_ui_check_display_on(mut ui, mut d, UI_KEY_PREV, prefs, now)
+    } else if ev == meshblood.core.BUTTON_EVENT_TRIPLE_CLICK {
+        let _ = companion_ui_check_display_on(mut ui, mut d, UI_KEY_SELECT, prefs, now)
+        c = 0u8 // handleTripleClick: checkDisplayOn then toggleBuzzer (empty without PIN_BUZZER), consume
+    }
+    if c != 0u8 {
+        let kr: CompanionUiRequests = companion_ui_handle_key(mut ui, c, prefs, inputs)
+        if kr.rescue_cli { req.rescue_cli = true }
+        if kr.bluetooth_toggle >= 0i32 { req.bluetooth_toggle = kr.bluetooth_toggle }
+        if kr.send_advert { req.send_advert = true }
+        if kr.gps_toggle { req.gps_toggle = true }
+        if kr.gps_trigger { req.gps_trigger = true }
+        if kr.send_discover { req.send_discover = true }
+        if kr.toggle_nd_name { req.toggle_nd_name = true }
+        if kr.persist_prefs { req.persist_prefs = true }
+        if kr.shutdown { req.shutdown = true }
+        if kr.notify != UI_EVENT_NONE { req.notify = kr.notify }
+        ui.auto_off = now.wrapping_add(prefs.ui.ui_auto_off_delay.wrapping_mul(1000u32))
+        ui.next_refresh = 100u32
+    }
+    // UIScreen::poll for the current screen.
+    if ui.screen == UI_SCREEN_SPLASH {
+        if now >= ui.splash_dismiss_at { companion_ui_goto_home(mut ui) }
+    } else if ui.screen == UI_SCREEN_HOME {
+        if ui.shutdown_init && !inputs.button_pressed { req.shutdown = true }
+    }
+    // Render pass.
+    if d.is_on() && now >= ui.next_refresh {
+        d.start_frame(meshblood.core.UI_WINDOW_BKG)
+        let delay: i64 = if ui.screen == UI_SCREEN_SPLASH {
+            companion_ui_render_splash(ui, mut d)
+        } else if ui.screen == UI_SCREEN_HOME {
+            companion_ui_render_home(ui, mut d, prefs, inputs)
+        } else {
+            companion_ui_render_msg_preview(ui, mut d, inputs)
+        }
+        if now < ui.alert_expiry {
+            d.set_text_size(1i32)
+            let y: i32 = d.height() / 3i32
+            let p: i32 = d.height() / 32i32
+            d.set_color(meshblood.core.UI_POPUP_BKG)
+            d.fill_rect(p, y, d.width() - p * 2i32, y)
+            d.set_color(meshblood.core.UI_POPUP_TXT)
+            d.draw_rect(p, y, d.width() - p * 2i32, y)
+            meshblood.core.draw_text_centered(mut d, d.width() / 2i32, y + p * 3i32, ui.alert)
+            ui.next_refresh = ui.alert_expiry
+        } else {
+            ui.next_refresh = now.wrapping_add(delay.to_u32())
+        }
+        d.end_frame()
+    }
+    // Auto display-off.
+    if prefs.ui.ui_auto_off_delay > 0u32 && d.is_on() {
+        if now > ui.auto_off {
+            if prefs.ui.ui_auto_off_blank != 0u8
+                    && !(prefs.ui.ui_auto_off_keep_msgs != 0u8 && ui.screen == UI_SCREEN_MSG_PREVIEW) {
+                d.turn_off()
+            } else {
+                d.turn_off()
+            }
+        }
+    }
+    // AUTO_SHUTDOWN_MILLIVOLTS (BLE env only): low battery screen + shutdown.
+    if ui.flags.auto_shutdown_millivolts > 0u16 && now > ui.next_batt_chk {
+        ui.next_batt_chk = now.wrapping_add(8000u32)
+        let mv: u16 = inputs.battery_mv
+        if mv > 0u16 && mv < ui.flags.auto_shutdown_millivolts && !inputs.external_powered {
+            d.start_frame(meshblood.core.UI_WINDOW_BKG)
+            d.set_text_size(2i32)
+            d.set_color(meshblood.core.UI_WARNING_TXT)
+            meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 20i32, "Low Battery.")
+            meshblood.core.draw_text_centered(mut d, d.width() / 2i32, 40i32, "Shutting Down!")
+            d.end_frame()
+            req.low_battery = true
+        }
+    }
+    req
+}
+
+// HomeScreen's shutdown wait: called after the key handler set shutdown_init and the
+// physical button is released (companion_ui_step requests shutdown in that pass).
+pub fn companion_ui_shutdown_armed(ui: CompanionUi) -> bool {
+    ui.screen == UI_SCREEN_HOME && ui.shutdown_init
+}
+
+// Result helpers the shell calls after applying a request, mirroring the alerts
+// UITask raises inline: advert result, GPS toggle result, discovery request timing.
+pub fn companion_ui_advert_result(mut ui: CompanionUi, ok: bool, now: u32) {
+    if ok {
+        companion_ui_show_alert(mut ui, "Advert sent!", 1000u32, now)
+    } else {
+        companion_ui_show_alert(mut ui, "Advert failed..", 1000u32, now)
+    }
+}
+
+pub fn companion_ui_gps_toggle_result(mut ui: CompanionUi, enabled: bool, now: u32) {
+    if enabled {
+        companion_ui_show_alert(mut ui, "GPS: Enabled", 800u32, now)
+    } else {
+        companion_ui_show_alert(mut ui, "GPS: Disabled", 800u32, now)
+    }
+    ui.next_refresh = 0u32
+}
+
+pub fn companion_ui_discover_start(mut ui: CompanionUi, tag: u32) {
+    ui.disc_count = 0u32
+    ui.disc_tag = tag
+}
+
+pub fn companion_ui_discover_sent(mut ui: CompanionUi, now: u32) {
+    ui.disc_req_time = now
+}
+
+// HomeScreen::sendDiscoverRequest header bytes: [DISCOVER_REQ|1, 0xFF, tag LE 4].
+pub fn companion_ui_discover_request(tag: u32) -> [u8; 6] {
+    [UI_CTL_TYPE_NODE_DISCOVER_REQ | 1u8, 0xFFu8,
+     (tag & 0xFFu32).to_u8(), ((tag >> 8u32) & 0xFFu32).to_u8(),
+     ((tag >> 16u32) & 0xFFu32).to_u8(), ((tag >> 24u32) & 0xFFu32).to_u8()]
+}
+
+// Remaining UITask entry points the shell applies around the step: the five mesh
+// listener callbacks are drained from CompanionUiListener.events with context here.
+pub fn companion_ui_drain_events<D: meshblood.core.DisplayDriver>(mut ui: CompanionUi, mut d: D,
+        events: Vec<CompanionUiEvent>, inputs: CompanionUiInputs, prefs: meshblood.core.NodePrefs) -> u8 {
+    let notify_out: u8 = UI_EVENT_NONE
+    let i: u64 = 0u64
+    while i < events.len() {
+        let e: CompanionUiEvent = events[i].clone()
+        if e.kind == UI_EV_MSG {
+            if e.txt_type == meshblood.core.TXT_TYPE_PLAIN || e.txt_type == meshblood.core.TXT_TYPE_SIGNED_PLAIN {
+                let name: str = cui_str_from_buf(e.name)
+                let text: str = ui_event_text(e)
+                companion_ui_add_preview(mut ui, e.path_count, name, text, inputs.rtc_now)
+                companion_ui_set_screen(mut ui, UI_SCREEN_MSG_PREVIEW)
+                if !d.is_on() && !inputs.has_connection { d.turn_on() }
+                if d.is_on() {
+                    ui.auto_off = inputs.now_ms.wrapping_add(prefs.ui.ui_auto_off_delay.wrapping_mul(1000u32))
+                    ui.next_refresh = 100u32
+                }
+                if !inputs.has_connection { notify_out = UI_EVENT_CONTACT_MESSAGE }
+            }
+        } else if e.kind == UI_EV_CHANNEL_MSG {
+            let name: str = cui_str_from_buf(e.name)
+            let text: str = ui_event_text(e)
+            companion_ui_add_preview(mut ui, e.path_count, name, text, inputs.rtc_now)
+            companion_ui_set_screen(mut ui, UI_SCREEN_MSG_PREVIEW)
+            if !d.is_on() && !inputs.has_connection { d.turn_on() }
+            if d.is_on() {
+                ui.auto_off = inputs.now_ms.wrapping_add(prefs.ui.ui_auto_off_delay.wrapping_mul(1000u32))
+                ui.next_refresh = 100u32
+            }
+            if !inputs.has_connection { notify_out = UI_EVENT_CHANNEL_MESSAGE }
+        } else if e.kind == UI_EV_QUEUE_SIZE {
+            companion_ui_on_queue_size_changed(mut ui, e.msgcount)
+        } else if e.kind == UI_EV_DISCOVERED {
+            let name: str = cui_str_from_buf(e.name)
+            companion_ui_add_recent(mut ui, name, inputs.rtc_now)
+            if !inputs.has_connection { notify_out = UI_EVENT_NEW_CONTACT_MESSAGE }
+        } else if e.kind == UI_EV_CONTROL_DATA {
+            let pl: [u8] = e.payload[0u64..e.payload_len.to_u64()]
+            if e.payload_len >= 14u32 && (e.payload[0u64] & 0xF0u8) == UI_CTL_TYPE_NODE_DISCOVER_RESP {
+                companion_ui_on_discover_response(mut ui, pl, inputs.last_snr)
+            }
+        }
+        i += 1u64
+    }
+    notify_out
+}
+
+priv fn ui_event_text(e: CompanionUiEvent) -> str {
+    if e.text_len == 0u32 { return "" }
+    let n: u64 = std.num.min(e.text_len.to_u64(), UI_MSG_TEXT_CAP)
+    std.text.from_utf8_slice(e.text[0u64..n]) ?? ""
+}
+
+// SensorManager setting lookups used by UITask::getGPSState()/toggleGPS(): the
+// interface reports a "gps" setting whose value "1" means on. A matching name
+// without a value counts as absent (common_setting_present semantics).
+pub fn companion_ui_gps_setting_present<S: meshblood.core.CliSensors>(sensors: S) -> bool {
+    let n: i32 = sensors.get_num_settings()
+    let i: i32 = 0i32
+    while i < n {
+        match sensors.get_setting_name(i) {
+            .Some(name) => {
+                if name == "gps" {
+                    if sensors.get_setting_value(i) is .Some(_) { return true }
+                    return false
+                }
+            }
+            .None => {}
+        }
+        i += 1i32
+    }
+    false
+}
+
+pub fn companion_ui_gps_setting_on<S: meshblood.core.CliSensors>(sensors: S) -> bool {
+    let n: i32 = sensors.get_num_settings()
+    let i: i32 = 0i32
+    while i < n {
+        match sensors.get_setting_name(i) {
+            .Some(name) => {
+                if name == "gps" {
+                    if sensors.get_setting_value(i) is .Some(v) { return v == "1" }
+                    return false
+                }
+            }
+            .None => {}
+        }
+        i += 1i32
+    }
+    false
+}

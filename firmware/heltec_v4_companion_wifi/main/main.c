@@ -13,6 +13,11 @@
 #include "esp_rom_sys.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/gpio.h"
+#include <sys/time.h>
+#include <time.h>
+#include "esp_attr.h"
+#include "driver/rtc_io.h"
+#include "esp_sleep.h"
 #include "driver/spi_master.h"
 #include "driver/i2c_master.h"
 #include "esp_event.h"
@@ -186,14 +191,14 @@ int32_t mb_i2c_probe(void)
 int32_t mb_i2c_write(const uint8_t *data, uint32_t len)
 {
     if (!s_i2c_dev) return -1;
-    esp_err_t err = i2c_master_transmit(s_i2c_dev, data, len, 100);
+    esp_err_t err = i2c_master_transmit(s_i2c_dev, data, len, 500);
     for (int attempt = 0; attempt < 2 && err != ESP_OK; attempt++) {
         // A failed transfer can leave the bus in a state where the next one times
         // out; reset the bus (like a Clock-stretch recovery) then retry, matching
         // the Arduino Wire path which never checked endTransmission's result.
         i2c_master_bus_reset(s_i2c_bus);
         vTaskDelay(pdMS_TO_TICKS(5));
-        err = i2c_master_transmit(s_i2c_dev, data, len, 100);
+        err = i2c_master_transmit(s_i2c_dev, data, len, 500);
     }
     return (int32_t)err;
 }
@@ -603,4 +608,62 @@ void app_main(void)
 {
     // Blood owns the role boot and loop; app_main only enters it.
     meshblood_firmware_wifi_run();
+}
+
+// HeltecV4Board::powerOff + ESP32Board::powerOff: drop the VFEM PA rail
+// (P_LORA_PA_POWER = 7) and hold it, then enter deep sleep with no wakeup.
+void mb_power_off(void)
+{
+    gpio_set_level((gpio_num_t)7, 0);
+    rtc_gpio_hold_en((gpio_num_t)7);
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    esp_deep_sleep_start();
+}
+
+// ESP32RTCClock equivalent (ESP32Board.h): system time restored from RTC
+// NOINIT memory after non-deep-sleep resets, else the upstream seed 1 Mar 2026.
+#define MB_RTC_BACKUP_MAGIC 0xAA55CC33u
+#define MB_RTC_TIME_MIN     1772323200u
+RTC_NOINIT_ATTR static uint32_t s_rtc_backup_time;
+RTC_NOINIT_ATTR static uint32_t s_rtc_backup_magic;
+
+void mb_rtc_begin(void)
+{
+    esp_reset_reason_t reason = esp_reset_reason();
+    if (reason == ESP_RST_DEEPSLEEP) return;  // ESP-IDF preserves system time across deep sleep
+    struct timeval tv;
+    if (s_rtc_backup_magic == MB_RTC_BACKUP_MAGIC && s_rtc_backup_time > MB_RTC_TIME_MIN) {
+        tv.tv_sec = (time_t)s_rtc_backup_time;
+    } else {
+        tv.tv_sec = (time_t)MB_RTC_TIME_MIN;
+    }
+    tv.tv_usec = 0;
+    settimeofday(&tv, NULL);
+}
+
+uint32_t mb_rtc_get(void)
+{
+    time_t now;
+    time(&now);
+    return (uint32_t)now;
+}
+
+void mb_rtc_set(uint32_t epoch)
+{
+    struct timeval tv;
+    tv.tv_sec = (time_t)epoch;
+    tv.tv_usec = 0;
+    settimeofday(&tv, NULL);
+    s_rtc_backup_time = epoch;
+    s_rtc_backup_magic = MB_RTC_BACKUP_MAGIC;
+}
+
+void mb_rtc_tick(void)
+{
+    time_t now;
+    time(&now);
+    if (now > (time_t)MB_RTC_TIME_MIN && (uint32_t)now != s_rtc_backup_time) {
+        s_rtc_backup_time = (uint32_t)now;
+        s_rtc_backup_magic = MB_RTC_BACKUP_MAGIC;
+    }
 }

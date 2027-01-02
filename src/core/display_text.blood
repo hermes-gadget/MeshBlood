@@ -1,0 +1,158 @@
+// Host- and device-shared text helpers for the MeshCore UI tasks, translated from
+// helpers/ui/DisplayDriver.h (base virtual bodies) and the printf shapes the
+// companion-new UITask uses.
+//
+// Documented Blood adaptations:
+//  * DisplayDriver::translateUTF8ToBlocks writes the CP437 full-block byte 0xDB for
+//    each non-ASCII run. Blood `str` is UTF-8 and push_byte requires < 128, so a
+//    non-ASCII run becomes '?' here (same run collapsing: one character per run,
+//    continuation bytes skipped, control bytes dropped). Drivers that can draw the
+//    CP437 block glyph would take a byte-level variant in the e-ink/other-display slice.
+//  * Formatting uses std.text.push_f32_ties_even (round-half-even, matching glibc
+//    printf of binary32 promoted to double) with explicit C width/zero padding.
+namespace meshblood.core;
+
+// C printf "%0<width>.<decimals>f" (zero flag), including negative values
+// ("-1.5" with width 4 -> "-1.50"; width is a minimum field width).
+pub fn ui_fmt_f32(v: f32, decimals: u8, width: u32) -> str {
+    let t: str = ""
+    std.text.push_f32_ties_even(mut t, v, decimals)
+    let out: str = t
+    let w: u64 = width.to_u64()
+    if out.len() >= w { return out.clone() }
+    let pad: u64 = w - out.len()
+    let zeros: str = "0".repeat(pad)
+    if out.starts_with("-") {
+        let rest: str = out[1u64..out.len()].clone()
+        return "-$zeros$rest"
+    }
+    "$zeros$out"
+}
+
+// C printf "%0<width>.<decimals>f" for binary64 values (GPS lat/lon/alt).
+pub fn ui_fmt_f64(v: f64, decimals: u8, width: u32) -> str {
+    let t: str = ""
+    std.text.push_f64_ties_even(mut t, v, decimals)
+    let out: str = t
+    let w: u64 = width.to_u64()
+    if out.len() >= w { return out.clone() }
+    let pad: u64 = w - out.len()
+    let zeros: str = "0".repeat(pad)
+    if out.starts_with("-") {
+        let rest: str = out[1u64..out.len()].clone()
+        return "-$zeros$rest"
+    }
+    "$zeros$out"
+}
+
+// C printf "%02d"-style zero padding for a non-negative integer.
+pub fn ui_pad_u32(v: u32, width: u32) -> str {
+    let t: str = ""
+    std.text.push_u64(mut t, v.to_u64())
+    let out: str = t
+    let w: u64 = width.to_u64()
+    if out.len() >= w { return out }
+    let zeros: str = "0".repeat(w - out.len())
+    "$zeros$out"
+}
+
+// DisplayDriver::translateUTF8ToBlocks (see file header for the 0xDB adaptation).
+pub fn translate_utf8_to_blocks(src: [u8]) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        let c: u8 = src[i]
+        if c == 0u8 { break }
+        if c >= 32u8 && c <= 126u8 {
+            std.text.push_scalar(mut out, c.to_u32())
+        } else if c >= 0x80u8 {
+            std.text.push_scalar(mut out, 63u32) // '?' replaces the CP437 block
+            let j: u64 = i + 1u64
+            while j < n && (src[j] & 0xC0u8) == 0x80u8 {
+                j += 1u64
+            }
+            i = j - 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+// Overload for a str source (upstream callers pass char* buffers as well).
+pub fn translate_utf8_blocks_str(src: str) -> str {
+    let bytes: [u8] = src
+    translate_utf8_to_blocks(bytes)
+}
+
+// DisplayDriver::drawTextLeftAlign(int x_anch, int y, const char* str).
+pub fn draw_text_left_align<D: DisplayDriver>(mut d: D, x_anch: i32, y: i32, s: str) {
+    d.set_cursor(x_anch, y)
+    d.print(s)
+}
+
+// DisplayDriver::drawTextRightAlign(int x_anch, int y, const char* str).
+pub fn draw_text_right_align<D: DisplayDriver>(mut d: D, x_anch: i32, y: i32, s: str) {
+    let w: i32 = d.get_text_width(s).to_i32()
+    d.set_cursor(x_anch - w, y)
+    d.print(s)
+}
+
+// DisplayDriver::drawTextEllipsized(int x, int y, int max_width, const char* str).
+pub fn draw_text_ellipsized<D: DisplayDriver>(mut d: D, x: i32, y: i32, max_width: i32, s: str) {
+    let text: str = s.clone()
+    if d.get_text_width(text).to_i32() <= max_width {
+        d.set_cursor(x, y)
+        d.print(text)
+        return
+    }
+    // variable-width fonts (GxEPD) add a space; fixed-width (OLED 5x7) does not.
+    let ellipsis: str = if d.get_text_width("i") != d.get_text_width("l") { "... " } else { "..." }
+    let ew: i32 = d.get_text_width(ellipsis).to_i32()
+    let mut_len: u64 = text.len()
+    while mut_len > 0u64 && d.get_text_width(text[0u64..mut_len]).to_i32() > max_width - ew {
+        mut_len -= 1u64
+    }
+    let head: str = text[0u64..mut_len].clone()
+    d.set_cursor(x, y)
+    d.print("$head$ellipsis")
+}
+
+// DisplayDriver::printWordWrap default body: drivers without an override (the
+// SSD1306 panel) print the string unchanged. Deliberately not word-wrapping here:
+// upstream SSD1306Display does not override printWordWrap.
+pub fn print_word_wrap_default<D: DisplayDriver>(mut d: D, s: str, max_width: i32) {
+    let _ = max_width
+    d.print(s)
+}
+
+@derive(Copy)
+pub struct UiDateTime {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32
+}
+
+// RTClib DateTime(uint32_t unix_seconds): civil UTC fields from a Unix timestamp.
+// Howard Hinnant's civil_from_days over the days since 1970-01-01.
+pub fn ui_datetime_from_epoch(epoch: u32) -> UiDateTime {
+    let days: i64 = (epoch / 86400u32).to_i64()
+    let rem: u32 = epoch % 86400u32
+    let z: i64 = days + 719468i64
+    let era: i64 = (if z >= 0i64 { z } else { z - 146096i64 }) / 146097i64
+    let doe: i64 = z - era * 146097i64
+    let yoe: i64 = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let y: i64 = yoe + era * 400i64
+    let doy: i64 = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp: i64 = (5i64 * doy + 2i64) / 153i64
+    let d: i64 = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let m: i64 = if mp < 10i64 { mp + 3i64 } else { mp - 9i64 }
+    let year: i64 = if m <= 2i64 { y + 1i64 } else { y }
+    UiDateTime {
+        year: year.to_i32(), month: m.to_u32(), day: d.to_u32(),
+        hour: rem / 3600u32, minute: (rem / 60u32) % 60u32, second: rem % 60u32
+    }
+}

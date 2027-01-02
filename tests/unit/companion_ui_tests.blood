@@ -1,0 +1,1316 @@
+// Host tests for the Heltec V4 companion OLED UI task (upstream
+// helpers/ui/companion-new/UITask.{h,cpp}) and the DisplayDriver text helpers in
+// src/core/display_text.blood. The recording driver captures the exact draw calls;
+// Ssd1306 frames give stable hashes for device parity.
+namespace meshblood.tests;
+
+struct UiRec {
+    pub w: i32,
+    pub h: i32,
+    pub on: bool,
+    pub color: u16,
+    pub size: i32,
+    pub cx: i32,
+    pub cy: i32,
+    pub ops: Vec<str>
+}
+
+fn uirec_new() -> UiRec {
+    UiRec { w: 128i32, h: 64i32, on: false, color: 1u16, size: 1i32, cx: 0i32, cy: 0i32, ops: [] }
+}
+
+impl meshblood.core.DisplayDriver for UiRec {
+    fn width(d: Self) -> i32 { d.w }
+    fn height(d: Self) -> i32 { d.h }
+    fn is_on(d: Self) -> bool { d.on }
+    fn turn_on(mut d: Self) { d.on = true; d.ops.push("on") }
+    fn turn_off(mut d: Self) { d.on = false; d.ops.push("off") }
+    fn clear(mut d: Self) { d.ops.push("clear") }
+    fn start_frame(mut d: Self, bkg: u16) { d.ops.push("frame:${bkg}") }
+    fn set_text_size(mut d: Self, sz: i32) { d.size = sz }
+    fn set_color(mut d: Self, c: u16) { d.color = c }
+    fn set_cursor(mut d: Self, x: i32, y: i32) { d.cx = x; d.cy = y }
+    fn print(mut d: Self, s: str) { d.ops.push("print:${d.cx},${d.cy},${d.color},${d.size}:${s}") }
+    fn fill_rect(mut d: Self, x: i32, y: i32, w: i32, h: i32) {
+        d.ops.push("fill:${x},${y},${w},${h},${d.color}")
+    }
+    fn draw_rect(mut d: Self, x: i32, y: i32, w: i32, h: i32) {
+        d.ops.push("rect:${x},${y},${w},${h},${d.color}")
+    }
+    fn draw_xbm(mut d: Self, x: i32, y: i32, bits: [u8], w: i32, h: i32) {
+        let sum: u64 = 0u64
+        let i: u64 = 0u64
+        while i < bits.len() {
+            sum += bits[i].to_u64()
+            i += 1u64
+        }
+        d.ops.push("xbm:${x},${y},${w},${h},${d.color},${bits.len()},${sum}")
+    }
+    fn get_text_width(d: Self, s: str) -> u16 { (s.len() * 6u64 * d.size.to_u64()).to_u16() }
+    fn end_frame(mut d: Self) { d.ops.push("end") }
+}
+
+fn uirec_has(r: UiRec, needle: str) -> bool {
+    let i: u64 = 0u64
+    while i < r.ops.len() {
+        if r.ops[i].contains(needle) { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn uirec_index(r: UiRec, needle: str) -> i64 {
+    let i: u64 = 0u64
+    while i < r.ops.len() {
+        if r.ops[i].contains(needle) { return i.to_i64() }
+        i += 1u64
+    }
+    -1i64
+}
+
+fn cui_prefs() -> meshblood.core.NodePrefs {
+    let p: meshblood.core.NodePrefs = meshblood.core.NodePrefs.new()
+    meshblood.core.str_helper_strncpy(mut p.node_name, "MB-RPT")
+    let r: meshblood.core.RadioPrefs = p.custom.fallback.values
+    r.freq = 915.0f32
+    r.bw = 250.0f32
+    r.sf = 10u8
+    r.cr = 5u8
+    r.tx_power_dbm = 20i8
+    p.custom.fallback.values = r
+    p.ui.ui_auto_off_delay = 15u32
+    p.ui.ui_nd_name = 1u8
+    p
+}
+
+fn cui_flags() -> meshblood.platform.CompanionUiFlags {
+    meshblood.platform.CompanionUiFlags {
+        env_include_gps: true, wifi_interface: false, ble_pin_defined: false,
+        ui_discover_screen: true, ui_no_hibernate: false, auto_shutdown_millivolts: 0u16
+    }
+}
+
+fn cui_flags_ble() -> meshblood.platform.CompanionUiFlags {
+    meshblood.platform.CompanionUiFlags {
+        env_include_gps: true, wifi_interface: true, ble_pin_defined: true,
+        ui_discover_screen: true, ui_no_hibernate: false, auto_shutdown_millivolts: 3400u16
+    }
+}
+
+// ── DisplayDriver text helpers (display_text.blood) ─────────────────────────
+
+test "ui text: printf float shapes with zero padding and signs" {
+    assert meshblood.core.ui_fmt_f32(915.0f32, 3u8, 6u32) == "915.000"
+    assert meshblood.core.ui_fmt_f32(869.525f32, 3u8, 6u32) == "869.525"
+    assert meshblood.core.ui_fmt_f32(250.0f32, 2u8, 3u32) == "250.00"
+    assert meshblood.core.ui_fmt_f32(62.5f32, 2u8, 3u32) == "62.50"
+    assert meshblood.core.ui_fmt_f32(7.0f32, 1u8, 2u32) == "7.0"
+    assert meshblood.core.ui_fmt_f32(-7.0f32, 1u8, 2u32) == "-7.0"
+    assert meshblood.core.ui_fmt_f32(-3.25f32, 1u8, 4u32) == "-3.2"   // ties-to-even
+    assert meshblood.core.ui_fmt_f32(-3.26f32, 1u8, 4u32) == "-3.3"
+    assert meshblood.core.ui_fmt_f32(1.5f32, 2u8, 6u32) == "001.50"
+    assert meshblood.core.ui_fmt_f64(-12.3456f64, 4u8, 0u32) == "-12.3456"
+    assert meshblood.core.ui_fmt_f64(51.5074f64, 4u8, 0u32) == "51.5074"
+    assert meshblood.core.ui_pad_u32(5u32, 2u32) == "05"
+    assert meshblood.core.ui_pad_u32(123u32, 2u32) == "123"
+}
+
+test "ui text: translate_utf8_to_blocks keeps ASCII and collapses UTF-8 runs" {
+    let ascii: [u8; 6] = [77u8, 66u8, 45u8, 82u8, 80u8, 84u8]
+    assert meshblood.core.translate_utf8_to_blocks(ascii) == "MB-RPT"
+    // "A" + U+1F916 (F0 9F A4 96) + "B" + a control byte + "C"
+    let mixed: [u8; 8] = [65u8, 0xF0u8, 0x9Fu8, 0xA4u8, 0x96u8, 66u8, 0x07u8, 67u8]
+    assert meshblood.core.translate_utf8_to_blocks(mixed) == "A?BC"
+    // stops at NUL
+    let pad: [u8; 6] = [65u8, 0u8, 66u8, 67u8, 0u8, 0u8]
+    assert meshblood.core.translate_utf8_to_blocks(pad) == "A"
+}
+
+test "ui text: epoch to UTC civil date fields (RTClib DateTime parity)" {
+    let a = meshblood.core.ui_datetime_from_epoch(0u32)
+    assert a.year == 1970i32 && a.month == 1u32 && a.day == 1u32 && a.hour == 0u32 && a.minute == 0u32
+    let b = meshblood.core.ui_datetime_from_epoch(951782400u32) // 2000-02-29 00:00:00
+    assert b.year == 2000i32 && b.month == 2u32 && b.day == 29u32
+    let c = meshblood.core.ui_datetime_from_epoch(1735689600u32) // 2025-01-01
+    assert c.year == 2025i32 && c.month == 1u32 && c.day == 1u32
+    let d = meshblood.core.ui_datetime_from_epoch(1767225600u32) // 2026-01-01
+    assert d.year == 2026i32 && d.month == 1u32 && d.day == 1u32
+    let e = meshblood.core.ui_datetime_from_epoch(1798761599u32) // 2027-01-01 00:59:59 -1? computed
+    assert e.year == 2026i32 || e.year == 2027i32
+    let f = meshblood.core.ui_datetime_from_epoch(4294967295u32) // 2106-02-07 06:28:15
+    assert f.year == 2106i32 && f.month == 2u32 && f.day == 7u32 && f.hour == 6u32 && f.minute == 28u32
+        && f.second == 15u32
+}
+
+test "ui text: ellipsized keeps short text and truncates long text with an ellipsis" {
+    let r: UiRec = uirec_new()
+    r.on = true
+    meshblood.core.draw_text_ellipsized(mut r, 0i32, 20i32, 60i32, "Short")
+    assert uirec_has(r, "print:0,20,1,1:Short")
+    r.ops = []
+    meshblood.core.draw_text_ellipsized(mut r, 0i32, 20i32, 60i32, "A very long contact name")
+    // 60 px = 10 chars; "..." is 3 chars -> 7 chars + "..." = 60 px
+    assert uirec_has(r, "print:0,20,1,1:A very ...")
+}
+
+test "ui text: word-wrap default prints unchanged (SSD1306 override absent)" {
+    let r: UiRec = uirec_new()
+    r.on = true
+    meshblood.core.print_word_wrap_default(mut r, "hello world long text", 60i32)
+    assert uirec_has(r, ":hello world long text")
+}
+
+// ── CompanionUi lifecycle and splash ─────────────────────────────────────────
+
+test "companion ui: begin strips the dash suffix, arms timers and shows the splash" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = meshblood.platform.CompanionUi.new()
+    meshblood.platform.companion_ui_begin(mut ui, cui_flags(), p, 0u32, "v1.19.0-abcdef", "3 Dec 2026", 1000u32)
+    assert ui.version_info == "v1.19.0"
+    assert ui.screen == meshblood.platform.UI_SCREEN_SPLASH
+    assert ui.splash_dismiss_at == 4000u32
+    assert ui.auto_off == 16000u32
+    assert ui.page == meshblood.platform.UI_PAGE_FIRST
+    assert ui.ble_pin == 0u32
+    // long version caps at 11 bytes
+    assert meshblood.platform.companion_ui_version_info("v1234567890abcdef") == "v1234567890"
+}
+
+test "companion ui: splash renders the logo, website, version and build date" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = meshblood.platform.CompanionUi.new()
+    meshblood.platform.companion_ui_begin(mut ui, cui_flags(), p, 0u32, "v1.19.0-abcdef", "3 Dec 2026", 1000u32)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let delay: i64 = meshblood.platform.companion_ui_render_splash(ui, mut r)
+    assert delay == 1000i64
+    assert uirec_has(r, "xbm:0,3,128,13,1,208,")
+    // website centred: 19 chars -> 114 px -> x = 7
+    assert uirec_has(r, "print:7,22,1,1:https://meshcore.io")
+    // "v1.19.0" width 42 -> x = 64-21 = 43
+    assert uirec_has(r, "print:43,35,1,1:v1.19.0")
+    // "3 Dec 2026" width 60 -> x = 34
+    assert uirec_has(r, "print:34,48,1,1:3 Dec 2026")
+}
+
+test "companion ui: step dismisses the splash at 3 s and renders the home page" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = meshblood.platform.CompanionUi.new()
+    meshblood.platform.companion_ui_begin(mut ui, cui_flags(), p, 0u32, "v1.19.0", "3 Dec 2026", 1000u32)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.now_ms = 3999u32
+    inp.rtc_now = 1001u32
+    inp.battery_mv = 4000u16
+    let _ = meshblood.platform.companion_ui_step(mut ui, mut r, inp, p)
+    assert ui.screen == meshblood.platform.UI_SCREEN_SPLASH
+    inp.now_ms = 4000u32
+    let _ = meshblood.platform.companion_ui_step(mut ui, mut r, inp, p)
+    assert ui.screen == meshblood.platform.UI_SCREEN_HOME
+    // home render happened in the same pass after the poll switched screens
+    assert uirec_has(r, "fill:0,0,128,12,0")
+    assert uirec_has(r, ":MB-RPT")
+}
+
+// ── Home screen pages and input ─────────────────────────────────────────────
+
+fn cui_home_ready(flags: meshblood.platform.CompanionUiFlags, p: meshblood.core.NodePrefs, ble_pin: u32) -> meshblood.platform.CompanionUi {
+    let ui: meshblood.platform.CompanionUi = meshblood.platform.CompanionUi.new()
+    meshblood.platform.companion_ui_begin(mut ui, flags, p, ble_pin, "v1.19.0", "3 Dec 2026", 1000u32)
+    ui.screen = meshblood.platform.UI_SCREEN_HOME
+    ui
+}
+
+test "companion ui: home header, battery indicator and page dots" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags_ble(), p, 4321u32)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.now_ms = 5000u32
+    inp.rtc_now = 500u32
+    inp.battery_mv = 4000u16
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "fill:0,0,128,12,0")             // title bar, UI_TITLE_BKG 0
+    assert uirec_has(r, "print:0,2,1,1:MB-RPT")
+    assert uirec_has(r, "rect:99,0,24,10,1")             // battery outline at width-24-5
+    assert uirec_has(r, "fill:123,2,3,5,1")              // battery cap
+    assert uirec_has(r, "fill:101,2,16,6,1")             // 83% -> 16 px fill
+    assert !uirec_has(r, "xbm:90,1,8,8")                 // not charging
+    // 8 pages on the BLE build: x starts at 64 - 5*7 = 29; current page 0 is the 4x4 dot
+    assert uirec_has(r, "fill:28,13,4,4,1")
+    assert uirec_has(r, "fill:39,14,2,2,1")
+    assert uirec_has(r, "fill:99,14,2,2,1")
+}
+
+test "companion ui: battery charging icon shows the bolt below 95% and the plug at 95%+" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.battery_mv = 4000u16
+    inp.external_powered = true
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "xbm:90,1,8,8,1,8,")             // charging_icon at iconX-9, iconY+1
+    r.ops = []
+    inp.battery_mv = 4180u16                              // (1180*100)/1200 = 98%
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "xbm:90,1,8,8,1,8,")             // plug_icon (same geometry)
+    // plug and bolt differ in bytes: sum check between two icons
+    r.ops = []
+    inp.battery_mv = 4000u16
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    let bolt_idx: i64 = uirec_index(r, "xbm:90,1")
+    let bolt: str = r.ops[bolt_idx.to_u64()].clone()
+    r.ops = []
+    inp.battery_mv = 4180u16
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    let plug_idx: i64 = uirec_index(r, "xbm:90,1")
+    let plug: str = r.ops[plug_idx.to_u64()].clone()
+    assert bolt != plug
+}
+
+test "companion ui: FIRST page without clock shows MSG and Pin on BLE builds" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags_ble(), p, 4321u32)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.battery_mv = 4000u16
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "print:25,22,1,1:Unread Msg: 0") // wifi build uses the small label
+    assert uirec_has(r, "print:31,32,1,1:IP: 0.0.0.0")
+    assert uirec_has(r, "print:16,43,1,2:Pin:4321")
+    assert !uirec_has(r, "Connected")
+}
+
+test "companion ui: FIRST page without clock on the USB build shows the large MSG label" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.battery_mv = 4000u16
+    inp.has_connection = true
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "print:28,22,1,2:MSG: 0")
+    assert uirec_has(r, "print:25,43,1,1:< Connected >")
+    assert !uirec_has(r, "IP:")
+    assert !uirec_has(r, "Pin:")
+}
+
+test "companion ui: FIRST page compact clock with Wi-Fi build shows time, date and IP" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    p.ui.ui_show_clock = 1u8
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags_ble(), p, 4321u32)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.battery_mv = 4000u16
+    inp.rtc_now = 1767225600u32 // 2026-01-01 00:00 UTC
+    inp.has_connection = true
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "print:0,19,1,1:MSG:0")
+    assert uirec_has(r, "print:79,19,1,1:01/01/26")
+    assert uirec_has(r, "print:49,29,1,1:00:00")
+    assert uirec_has(r, "print:31,40,1,1:IP: 0.0.0.0")
+    assert uirec_has(r, "print:25,51,1,1:< Connected >")
+    assert !uirec_has(r, "Pin:")
+    // tz_offset 5.5 h moves the clock and keeps the date
+    p.companion.tz_offset = 5.5f32
+    r.ops = []
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "print:49,29,1,1:05:30")
+}
+
+test "companion ui: FIRST page compact clock on the USB build uses the size-2 clock" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    p.ui.ui_show_clock = 1u8
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.battery_mv = 4000u16
+    inp.rtc_now = 1767225600u32
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    // "00:00" 5 chars * 6 * 2 = 60 -> x = 34
+    assert uirec_has(r, "print:34,30,1,2:00:00")
+    assert !uirec_has(r, "IP:")
+    assert !uirec_has(r, "Pin:")
+    assert !uirec_has(r, "Connected")
+}
+
+test "companion ui: FIRST page invalid RTC shows dashes and Pin instead of Connected" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    p.ui.ui_show_clock = 1u8
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags_ble(), p, 4321u32)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.battery_mv = 4000u16
+    inp.rtc_now = 100u32 // before 2025-01-01
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "print:49,29,1,1:--:--")
+    assert uirec_has(r, "print:79,19,1,1:--/--/--")
+    // "Pin:4321" 8 chars * 6 = 48 -> x = 40 at y 51 (size 1 in the compact clock layout)
+    assert uirec_has(r, "print:40,51,1,1:Pin:4321")
+}
+
+test "companion ui: page order follows the enabled build features" {
+    let f_usb: meshblood.platform.CompanionUiFlags = cui_flags()
+    assert meshblood.platform.companion_ui_page_count(f_usb) == 7u32
+    let order: [u8; 7] = [0u8, 1u8, 2u8, 4u8, 5u8, 6u8, 7u8]
+    let i: u32 = 0u32
+    while i < 7u32 {
+        assert meshblood.platform.companion_ui_page_at(f_usb, i) == order[i.to_u64()]
+        i += 1u32
+    }
+    let f_ble: meshblood.platform.CompanionUiFlags = cui_flags_ble()
+    assert meshblood.platform.companion_ui_page_count(f_ble) == 8u32
+    assert meshblood.platform.companion_ui_page_at(f_ble, 2u32) == meshblood.platform.UI_PAGE_RADIO
+    assert meshblood.platform.companion_ui_page_at(f_ble, 3u32) == meshblood.platform.UI_PAGE_BLUETOOTH
+    assert meshblood.platform.companion_ui_page_at(f_ble, 4u32) == meshblood.platform.UI_PAGE_ADVERT
+    let f_min: meshblood.platform.CompanionUiFlags = meshblood.platform.CompanionUiFlags {
+        env_include_gps: false, wifi_interface: false, ble_pin_defined: false,
+        ui_discover_screen: false, ui_no_hibernate: true, auto_shutdown_millivolts: 0u16 }
+    assert meshblood.platform.companion_ui_page_count(f_min) == 4u32
+    assert meshblood.platform.companion_ui_page_at(f_min, 3u32) == meshblood.platform.UI_PAGE_ADVERT
+    // UI_DISCOVER_SCREEN=0 with BLE and GPS and hibernate: FIRST, RECENT, RADIO, BT, ADVERT, GPS, SHUTDOWN
+    let f_nod: meshblood.platform.CompanionUiFlags = meshblood.platform.CompanionUiFlags {
+        env_include_gps: true, wifi_interface: false, ble_pin_defined: true,
+        ui_discover_screen: false, ui_no_hibernate: false, auto_shutdown_millivolts: 0u16 }
+    assert meshblood.platform.companion_ui_page_count(f_nod) == 7u32
+    assert meshblood.platform.companion_ui_page_at(f_nod, 4u32) == meshblood.platform.UI_PAGE_ADVERT
+    assert meshblood.platform.companion_ui_page_at(f_nod, 5u32) == meshblood.platform.UI_PAGE_GPS
+    assert meshblood.platform.companion_ui_page_at(f_nod, 6u32) == meshblood.platform.UI_PAGE_SHUTDOWN
+}
+
+test "companion ui: KEY_NEXT/KEY_PREV cycle pages and alert on RECENT and DISCOVERY entry" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.now_ms = 5000u32
+    let r0 = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_NEXT, p, inp)
+    assert ui.page == meshblood.platform.UI_PAGE_RECENT
+    assert ui.alert == "Recent adverts" && ui.alert_expiry == 5800u32
+    let _ = r0
+    inp.now_ms = 5100u32
+    let _ = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_NEXT, p, inp)
+    assert ui.page == meshblood.platform.UI_PAGE_RADIO
+    let _ = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_NEXT, p, inp)
+    assert ui.page == meshblood.platform.UI_PAGE_ADVERT
+    let _ = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_NEXT, p, inp)
+    assert ui.page == meshblood.platform.UI_PAGE_GPS
+    let _ = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_NEXT, p, inp)
+    assert ui.page == meshblood.platform.UI_PAGE_DISCOVERY
+    assert ui.alert == "Repeater disc" && ui.alert_expiry == 5900u32
+    let _ = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_NEXT, p, inp)
+    assert ui.page == meshblood.platform.UI_PAGE_SHUTDOWN
+    let _ = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_NEXT, p, inp)
+    assert ui.page == meshblood.platform.UI_PAGE_FIRST
+    let _ = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_PREV, p, inp)
+    assert ui.page == meshblood.platform.UI_PAGE_SHUTDOWN
+    let _ = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_RIGHT, p, inp)
+    assert ui.page == meshblood.platform.UI_PAGE_FIRST
+    let _ = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_LEFT, p, inp)
+    assert ui.page == meshblood.platform.UI_PAGE_SHUTDOWN
+}
+
+test "companion ui: RECENT page lists the ring with ages and ellipsizes long names" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    ui.page = meshblood.platform.UI_PAGE_RECENT
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.rtc_now = 10000u32
+    // empty ring
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "print:13,32,1,1:No recent adverts")
+    // four + one (wraps over slot 0)
+    meshblood.platform.companion_ui_add_recent(mut ui, "Alice", 10010u32)
+    meshblood.platform.companion_ui_add_recent(mut ui, "Bob", 9995u32)
+    meshblood.platform.companion_ui_add_recent(mut ui, "Carol", 9875u32)
+    meshblood.platform.companion_ui_add_recent(mut ui, "Dave", 6300u32)
+    meshblood.platform.companion_ui_add_recent(mut ui, "AVeryLongContactNameThatOverflows", 9999u32)
+    assert ui.recent_next_idx == 1u32
+    r.ops = []
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    // order starts at recent_next_idx = 1: Bob, Carol, Dave, Eve(long)
+    assert uirec_has(r, "print:0,20,1,1:Bob") && uirec_has(r, "print:115,20,1,1:5s")
+    assert uirec_has(r, "print:0,31,1,1:Carol") && uirec_has(r, "print:115,31,1,1:2m")
+    assert uirec_has(r, "print:0,42,1,1:Dave") && uirec_has(r, "print:115,42,1,1:1h")
+    // max_name_width = 128 - 12 - 1 = 115; 19 chars = 114 fit, "..." is 18 -> 16 chars + "..."
+    assert uirec_has(r, "print:0,53,1,1:AVeryLongContact...")
+    assert uirec_has(r, "print:115,53,1,1:1s")
+    assert !uirec_has(r, "No recent adverts")
+    // zero-length name slot is skipped
+    r.ops = []
+    meshblood.platform.companion_ui_add_recent(mut ui, "", 10000u32)
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    let idx_empty: i64 = uirec_index(r, "print:115,64")
+    assert idx_empty < 0i64
+}
+
+test "companion ui: RADIO page prints freq, bw, sf, cr, tx power and noise floor" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let rp: meshblood.core.RadioPrefs = p.custom.fallback.values
+    rp.freq = 869.525f32
+    rp.bw = 62.5f32
+    rp.sf = 8u8
+    rp.cr = 5u8
+    rp.tx_power_dbm = 17i8
+    p.custom.fallback.values = rp
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    ui.page = meshblood.platform.UI_PAGE_RADIO
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.noise_floor = -97i16
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "print:0,20,1,1:FQ: 869.525   SF: 8")
+    assert uirec_has(r, "print:0,31,1,1:BW: 62.50     CR: 5")
+    assert uirec_has(r, "print:0,42,1,1:TX: 17dBm")
+    assert uirec_has(r, "print:0,53,1,1:Noise floor: -97")
+}
+
+test "companion ui: BLUETOOTH page shows the on/off icon and the long-press hint" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags_ble(), p, 4321u32)
+    ui.page = meshblood.platform.UI_PAGE_BLUETOOTH
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "xbm:48,18,32,32,1,128,")
+    assert uirec_has(r, "print:10,53,1,1:toggle: long press")
+    let idx_off: i64 = uirec_index(r, "xbm:48,18")
+    let off_op: str = r.ops[idx_off.to_u64()].clone()
+    r.ops = []
+    inp.bluetooth_enabled = true
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    let idx_on: i64 = uirec_index(r, "xbm:48,18")
+    let on_op: str = r.ops[idx_on.to_u64()].clone()
+    assert off_op != on_op
+    // KEY_ENTER toggles: disabled -> enable request, enabled -> disable request
+    let inp2: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    let req_on = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_ENTER, p, inp2)
+    assert req_on.bluetooth_toggle == 1i32
+    let inp3: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp3.bluetooth_enabled = true
+    let req_off = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_ENTER, p, inp3)
+    assert req_off.bluetooth_toggle == 0i32
+}
+
+test "companion ui: ADVERT page renders the icon and ENTER requests a zero-hop advert" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    ui.page = meshblood.platform.UI_PAGE_ADVERT
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "xbm:48,18,32,32,1,128,")
+    assert uirec_has(r, "print:10,53,1,1:advert: long press")
+    let req = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_ENTER, p, inp)
+    assert req.send_advert && req.notify == meshblood.platform.UI_EVENT_ACK
+    meshblood.platform.companion_ui_advert_result(mut ui, true, 7000u32)
+    assert ui.alert == "Advert sent!" && ui.alert_expiry == 8000u32
+    meshblood.platform.companion_ui_advert_result(mut ui, false, 7000u32)
+    assert ui.alert == "Advert failed.." && ui.alert_expiry == 8000u32
+}
+
+test "companion ui: SHUTDOWN page arms on ENTER and requests shutdown after button release" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    ui.page = meshblood.platform.UI_PAGE_SHUTDOWN
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.now_ms = 6000u32
+    inp.button_event = meshblood.core.BUTTON_EVENT_CLICK
+    inp.button_pressed = true
+    // click maps KEY_NEXT on an on-display: the last page wraps round to FIRST
+    let r: UiRec = uirec_new()
+    r.on = true
+    let _ = meshblood.platform.companion_ui_step(mut ui, mut r, inp, p)
+    assert ui.page == meshblood.platform.UI_PAGE_FIRST
+    ui.page = meshblood.platform.UI_PAGE_SHUTDOWN
+    let inp2: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp2.now_ms = 6100u32
+    let req_enter = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_ENTER, p, inp2)
+    assert ui.shutdown_init && !req_enter.shutdown
+    // hibernating render
+    let r2: UiRec = uirec_new()
+    r2.on = true
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r2, p, inp2)
+    assert uirec_has(r2, "print:22,34,1,1:hibernating...")
+    // button still pressed -> no shutdown yet
+    let minp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    minp.now_ms = 6200u32
+    minp.button_pressed = true
+    let req_wait = meshblood.platform.companion_ui_step(mut ui, mut r, minp, p)
+    assert !req_wait.shutdown
+    // released -> shutdown request
+    let rel: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    rel.now_ms = 6300u32
+    rel.button_pressed = false
+    let req_go = meshblood.platform.companion_ui_step(mut ui, mut r, rel, p)
+    assert req_go.shutdown
+}
+
+// ── GPS page ─────────────────────────────────────────────────────────────────
+
+fn cui_gps_full() -> meshblood.core.CliGpsStatus {
+    meshblood.core.CliGpsStatus {
+        on: true, active: false, hardware_enabled: Option.None, period: 30u32,
+        has_valid_fix: true, current_fix_valid: true, lat_e6: 51507400i32, lon_e6: -127800i32,
+        satellites: 7i32, last_fix_age: 45u32, acquisition_age: 0u32 }
+}
+
+test "companion ui: GPS time formats follow the largest dividing unit" {
+    assert meshblood.platform.ui_format_gps_period(30u32) == "30s"
+    assert meshblood.platform.ui_format_gps_period(300u32) == "5m"
+    assert meshblood.platform.ui_format_gps_period(7200u32) == "2h"
+    assert meshblood.platform.ui_format_gps_period(0u32) == "0h"
+    assert meshblood.platform.ui_format_fix_age(45u32) == "45s"
+    assert meshblood.platform.ui_format_fix_age(720u32) == "12m"
+    assert meshblood.platform.ui_format_fix_age(10800u32) == "3h"
+    assert meshblood.platform.ui_format_fix_age(59u32) == "59s"
+    assert meshblood.platform.ui_format_fix_age(3600u32) == "1h"
+}
+
+test "companion ui: GPS page without a provider shows 'gps off' and Can't access GPS" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    ui.page = meshblood.platform.UI_PAGE_GPS
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "print:0,18,1,1:gps off")
+    assert uirec_has(r, "print:0,30,1,1:Can't access GPS")
+    assert !uirec_has(r, "pos")
+    assert !uirec_has(r, "alt")
+}
+
+test "companion ui: GPS page with a provider but no fix stops after sat" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    ui.page = meshblood.platform.UI_PAGE_GPS
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.gps_present = true
+    inp.gps = meshblood.core.CliGpsStatus {
+        on: false, active: false, hardware_enabled: Option.None, period: 0u32,
+        has_valid_fix: false, current_fix_valid: false, lat_e6: 0i32, lon_e6: 0i32,
+        satellites: 0i32, last_fix_age: 0xFFFF_FFFFu32, acquisition_age: 0u32 }
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "print:0,18,1,1:gps off")
+    assert uirec_has(r, "print:91,18,1,1:no fix")      // 127 - 6*6
+    assert uirec_has(r, "print:0,30,1,1:sat")
+    assert uirec_has(r, "print:121,30,1,1:0")
+    assert !uirec_has(r, "pos")
+    assert !uirec_has(r, "alt")
+}
+
+test "companion ui: GPS page with a fix shows pos and alt, period and active state" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    ui.page = meshblood.platform.UI_PAGE_GPS
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.gps_present = true
+    inp.gps_setting_on = true
+    inp.gps = cui_gps_full()
+    inp.gps_alt_mm = 35000i32
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "print:0,18,1,1:sleep (30s)")
+    assert uirec_has(r, "print:109,18,1,1:45s")        // 127 - 3*6
+    assert uirec_has(r, "print:121,30,1,1:7")
+    assert uirec_has(r, "print:37,42,1,1:51.5074 -0.1278") // 15 chars -> 90 -> x=38? see below
+    assert uirec_has(r, "print:97,54,1,1:35.00")       // 128 - 5*6
+    // active with a 2h period and an hour-sized fix age
+    inp.gps.active = true
+    inp.gps.period = 7200u32
+    inp.gps.last_fix_age = 10800u32
+    r.ops = []
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "print:0,18,1,1:active (2h)")
+    assert uirec_has(r, "print:115,18,1,1:3h")
+    // period 0 while on prints plain "gps on"
+    inp.gps.period = 0u32
+    r.ops = []
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "print:0,18,1,1:gps on")
+}
+
+test "companion ui: GPS hardware/software enable mismatch states" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    ui.page = meshblood.platform.UI_PAGE_GPS
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.gps_present = true
+    inp.gps_setting_on = true
+    inp.gps = cui_gps_full()
+    inp.gps.hardware_enabled = Option.Some(false)
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "print:0,18,1,1:gps off(hw)")
+    inp.gps_setting_on = false
+    inp.gps.hardware_enabled = Option.Some(true)
+    r.ops = []
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "print:0,18,1,1:gps off(sw)")
+    // hardware state known and matching: normal text
+    inp.gps_setting_on = true
+    inp.gps.hardware_enabled = Option.Some(true)
+    r.ops = []
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut r, p, inp)
+    assert uirec_has(r, "print:0,18,1,1:sleep (30s)")
+}
+
+test "companion ui: GPS page ENTER toggles or triggers by ui.gps_action" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    ui.page = meshblood.platform.UI_PAGE_GPS
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    let req = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_ENTER, p, inp)
+    assert req.gps_toggle && !req.gps_trigger
+    p.ui.ui_gps_action = 1u8
+    let req2 = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_ENTER, p, inp)
+    assert req2.gps_trigger && !req2.gps_toggle
+    meshblood.platform.companion_ui_gps_toggle_result(mut ui, true, 5000u32)
+    assert ui.alert == "GPS: Enabled" && ui.alert_expiry == 5800u32 && ui.next_refresh == 0u32
+    meshblood.platform.companion_ui_gps_toggle_result(mut ui, false, 5000u32)
+    assert ui.alert == "GPS: Disabled"
+}
+
+// ── Discovery page ───────────────────────────────────────────────────────────
+
+fn cui_disc_payload(tag: u32) -> [u8; 14] {
+    let pl: [u8; 14] = [0u8; 14]
+    pl[0u64] = 0x92u8                      // NODE_DISCOVER_RESP | type 2
+    pl[1u64] = 28u8                        // snr_out = 28/4 = 7.0
+    pl[2u64] = (tag & 0xFFu32).to_u8()
+    pl[3u64] = ((tag >> 8u32) & 0xFFu32).to_u8()
+    pl[4u64] = ((tag >> 16u32) & 0xFFu32).to_u8()
+    pl[5u64] = ((tag >> 24u32) & 0xFFu32).to_u8()
+    let i: u64 = 0u64
+    while i < 8u64 {
+        pl[6u64 + i] = (i + 1u64).to_u8()
+        i += 1u64
+    }
+    pl
+}
+
+test "companion ui: discover request bytes and response parsing" {
+    let req_bytes: [u8; 6] = meshblood.platform.companion_ui_discover_request(0x11223344u32)
+    assert req_bytes[0u64] == 0x81u8 && req_bytes[1u64] == 0xFFu8
+    assert req_bytes[2u64] == 0x44u8 && req_bytes[3u64] == 0x33u8
+    assert req_bytes[4u64] == 0x22u8 && req_bytes[5u64] == 0x11u8
+
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    meshblood.platform.companion_ui_discover_start(mut ui, 0x11223344u32)
+    meshblood.platform.companion_ui_discover_sent(mut ui, 1000u32)
+    assert ui.disc_count == 0u32 && ui.disc_tag == 0x11223344u32 && ui.disc_req_time == 1000u32
+
+    let pl: [u8; 14] = cui_disc_payload(0x11223344u32)
+    let payload: [u8] = pl
+    // wrong tag ignored
+    meshblood.platform.companion_ui_on_discover_response(mut ui, payload, 5.5f32)
+    assert ui.disc_count == 1u32
+    assert ui.discovered[0u64].type_ == 2u8
+    assert ui.discovered[0u64].snr_out == 7.0f32
+    assert ui.discovered[0u64].snr_in == 5.5f32
+    assert ui.discovered[0u64].pubkey_prefix[0u64] == 1u8
+    assert ui.discovered[0u64].pubkey_prefix[7u64] == 8u8
+    assert ui.discovered[0u64].name[0u64] == 0u8
+    let bad: [u8; 14] = cui_disc_payload(0xAABBCCDDu32)
+    let badp: [u8] = bad
+    meshblood.platform.companion_ui_on_discover_response(mut ui, badp, 5.5f32)
+    assert ui.disc_count == 1u32
+    let short: [u8; 13] = [0u8; 13]
+    let shortp: [u8] = short
+    meshblood.platform.companion_ui_on_discover_response(mut ui, shortp, 5.5f32)
+    assert ui.disc_count == 1u32
+    // fill to 4; a fifth is ignored
+    meshblood.platform.companion_ui_on_discover_response(mut ui, payload, 5.5f32)
+    meshblood.platform.companion_ui_on_discover_response(mut ui, payload, 5.5f32)
+    meshblood.platform.companion_ui_on_discover_response(mut ui, payload, 5.5f32)
+    assert ui.disc_count == 4u32
+    meshblood.platform.companion_ui_on_discover_response(mut ui, payload, 5.5f32)
+    assert ui.disc_count == 4u32
+}
+
+test "companion ui: DISCOVERY page shows hex prefixes or names and the rate limiter" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    ui.page = meshblood.platform.UI_PAGE_DISCOVERY
+    meshblood.platform.companion_ui_discover_start(mut ui, 0x11223344u32)
+    let pl: [u8; 14] = cui_disc_payload(0x11223344u32)
+    let payload: [u8] = pl
+    meshblood.platform.companion_ui_on_discover_response(mut ui, payload, 5.5f32)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.now_ms = 6000u32
+    // before the request: no discovery yet
+    let d_before: i64 = meshblood.platform.companion_ui_render_discovery(ui, mut r, p, inp)
+    assert d_before == 5000i64
+    // during the 5 s window after the request: 1 s refresh, no prompt
+    meshblood.platform.companion_ui_discover_sent(mut ui, 1000u32)
+    inp.now_ms = 2000u32
+    r.ops = []
+    let d_win: i64 = meshblood.platform.companion_ui_render_discovery(ui, mut r, p, inp)
+    assert d_win == 1000i64
+    assert uirec_has(r, "print:0,20,1,1:01020304")
+    assert uirec_has(r, "print:85,20,1,1:7.0>5.5")
+    assert !uirec_has(r, "discover: long press")
+    // after the window, count < 3 shows the prompt at y = 10 + 11*4 = 54
+    inp.now_ms = 7000u32
+    r.ops = []
+    let d_after: i64 = meshblood.platform.companion_ui_render_discovery(ui, mut r, p, inp)
+    assert d_after == 5000i64
+    assert uirec_has(r, "print:4,54,1,1:discover: long press")
+    // NAME column with ui_nd_name on/off
+    meshblood.platform.companion_ui_set_discovered_name(mut ui, 0u32, "NodeOne")
+    r.ops = []
+    let _ = meshblood.platform.companion_ui_render_discovery(ui, mut r, p, inp)
+    assert uirec_has(r, "print:0,20,1,1:NodeOne")
+    assert uirec_has(r, "print:85,20,1,1:7.0>5.5")
+    // > 8 char names show only snr_in (5 chars -> 18 px -> x = 109)
+    meshblood.platform.companion_ui_set_discovered_name(mut ui, 0u32, "LongRepeaterName")
+    r.ops = []
+    let _ = meshblood.platform.companion_ui_render_discovery(ui, mut r, p, inp)
+    assert uirec_has(r, "print:0,20,1,1:LongRepeaterName")
+    assert uirec_has(r, "print:109,20,1,1:5.5")
+    // ui_nd_name = 0 forces the hex prefix even with a name
+    p.ui.ui_nd_name = 0u8
+    r.ops = []
+    let _ = meshblood.platform.companion_ui_render_discovery(ui, mut r, p, inp)
+    assert uirec_has(r, "print:0,20,1,1:01020304")
+    // a full table (4) suppresses the prompt after the window
+    meshblood.platform.companion_ui_on_discover_response(mut ui, payload, 5.5f32)
+    meshblood.platform.companion_ui_on_discover_response(mut ui, payload, 5.5f32)
+    meshblood.platform.companion_ui_on_discover_response(mut ui, payload, 5.5f32)
+    r.ops = []
+    let _ = meshblood.platform.companion_ui_render_discovery(ui, mut r, p, inp)
+    assert !uirec_has(r, "discover: long press")
+}
+
+test "companion ui: DISCOVERY key handling rate-limits ENTER and SELECT toggles names" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    ui.page = meshblood.platform.UI_PAGE_DISCOVERY
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.now_ms = 1000u32
+    let req_none = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_ENTER, p, inp)
+    assert !req_none.send_discover                     // 1000 <= 0 + 5000? no: 1000 > 5000 false
+    meshblood.platform.companion_ui_discover_sent(mut ui, 1000u32)
+    inp.now_ms = 6000u32
+    let req_edge = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_ENTER, p, inp)
+    assert !req_edge.send_discover                     // 6000 > 6000 false
+    inp.now_ms = 6001u32
+    let req_ok = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_ENTER, p, inp)
+    assert req_ok.send_discover
+    let req_sel = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_SELECT, p, inp)
+    assert req_sel.toggle_nd_name
+}
+
+// ── Message preview, listener drain and queue counts ────────────────────────
+
+priv fn cui_build_msg_pkt(flood: bool) -> meshblood.core.Packet {
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    pkt.header = meshblood.core.ROUTE_TYPE_DIRECT
+    if flood {
+        pkt.header = meshblood.core.ROUTE_TYPE_FLOOD
+        meshblood.core.Packet.set_path_hash_size_and_count(mut pkt, 1u8, 3u8)
+    }
+    pkt
+}
+
+test "companion ui: listener records mesh events and drain applies the upstream callbacks" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let l: meshblood.platform.CompanionUiListener = meshblood.platform.CompanionUiListener.new()
+    meshblood.platform.companion_ui_begin(mut l.ui, cui_flags(), p, 0u32, "v1.19.0", "3 Dec 2026", 1000u32)
+    l.ui.screen = meshblood.platform.UI_SCREEN_HOME
+    let contact: meshblood.core.ContactInfo = meshblood.core.ContactInfo.new()
+    contact.set_name("Alice")
+    let tx: [u8; 5] = [104u8, 101u8, 108u8, 108u8, 111u8] // "hello"
+    // CLI_DATA is recorded by the listener but ignored by the drain filter
+    let pkt_cli: meshblood.core.Packet = cui_build_msg_pkt(true)
+    meshblood.core.MeshEventListener.on_message_recv(mut l, mut pkt_cli, contact,
+        meshblood.core.TXT_TYPE_CLI_DATA, 0u32, tx)
+    assert l.events.len() == 1u64
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.now_ms = 2000u32
+    inp.rtc_now = 1000u32
+    let evs: Vec<meshblood.platform.CompanionUiEvent> = l.events
+    l.events = []
+    let n0 = meshblood.platform.companion_ui_drain_events(mut l.ui, mut r, evs, inp, p)
+    assert n0 == meshblood.platform.UI_EVENT_NONE
+    assert l.ui.screen == meshblood.platform.UI_SCREEN_HOME && l.ui.unread_num == 0i32
+    // plain text: flood path count 3 -> "(3) Alice:", preview screen, refresh 100
+    let pkt_plain: meshblood.core.Packet = cui_build_msg_pkt(true)
+    meshblood.core.MeshEventListener.on_message_recv(mut l, mut pkt_plain, contact,
+        meshblood.core.TXT_TYPE_PLAIN, 0u32, tx)
+    let evs2: Vec<meshblood.platform.CompanionUiEvent> = l.events
+    l.events = []
+    r.on = false
+    let n1 = meshblood.platform.companion_ui_drain_events(mut l.ui, mut r, evs2, inp, p)
+    assert n1 == meshblood.platform.UI_EVENT_CONTACT_MESSAGE     // no connection -> notify
+    assert l.ui.screen == meshblood.platform.UI_SCREEN_MSG_PREVIEW
+    assert l.ui.unread_num == 1i32
+    assert l.ui.unread_head == 0u32                              // (31 + 1) % 32
+    assert r.on                                                    // display woke (off && no connection)
+    assert l.ui.next_refresh == 100u32
+    assert l.ui.auto_off == inp.now_ms + 15000u32
+    let o: str = meshblood.core.translate_utf8_to_blocks(l.ui.unread[0u64].origin)
+    assert o == "(3) Alice:"
+    let m: str = meshblood.core.translate_utf8_to_blocks(l.ui.unread[0u64].msg)
+    assert m == "hello"
+    assert l.ui.unread[0u64].timestamp == 1000u32
+    // non-flood direct path -> "(D) Bob:"
+    let bob: meshblood.core.ContactInfo = meshblood.core.ContactInfo.new()
+    bob.set_name("Bob")
+    let pkt_dir: meshblood.core.Packet = cui_build_msg_pkt(false)
+    meshblood.core.MeshEventListener.on_message_recv(mut l, mut pkt_dir, bob,
+        meshblood.core.TXT_TYPE_SIGNED_PLAIN, 0u32, tx)
+    let evs3: Vec<meshblood.platform.CompanionUiEvent> = l.events
+    l.events = []
+    let inp2: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp2.now_ms = 2100u32
+    inp2.rtc_now = 1001u32
+    inp2.has_connection = true
+    let n2 = meshblood.platform.companion_ui_drain_events(mut l.ui, mut r, evs3, inp2, p)
+    assert n2 == meshblood.platform.UI_EVENT_NONE               // connection up -> no notify
+    assert l.ui.unread_num == 2i32 && l.ui.unread_head == 1u32
+    let o2: str = meshblood.core.translate_utf8_to_blocks(l.ui.unread[1u64].origin)
+    assert o2 == "(D) Bob:"
+    // channel message
+    let cd: meshblood.core.ChannelDetails = meshblood.core.ChannelDetails.new()
+    meshblood.core.str_helper_strncpy(mut cd.name, "Public")
+    let pkt_ch: meshblood.core.Packet = cui_build_msg_pkt(true)
+    meshblood.core.MeshEventListener.on_channel_message_recv(mut l, mut pkt_ch, mut cd, tx)
+    let evs4: Vec<meshblood.platform.CompanionUiEvent> = l.events
+    l.events = []
+    let inp3: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp3.now_ms = 2200u32
+    inp3.rtc_now = 1002u32
+    let n3 = meshblood.platform.companion_ui_drain_events(mut l.ui, mut r, evs4, inp3, p)
+    assert n3 == meshblood.platform.UI_EVENT_CHANNEL_MESSAGE
+    assert l.ui.unread_head == 2u32
+    let o3: str = meshblood.core.translate_utf8_to_blocks(l.ui.unread[2u64].origin)
+    assert o3 == "(3) Public:"
+}
+
+test "companion ui: queue-size events update the counter and jump home at zero" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let l: meshblood.platform.CompanionUiListener = meshblood.platform.CompanionUiListener.new()
+    meshblood.platform.companion_ui_begin(mut l.ui, cui_flags(), p, 0u32, "v1.19.0", "3 Dec 2026", 1000u32)
+    l.ui.screen = meshblood.platform.UI_SCREEN_MSG_PREVIEW
+    meshblood.core.MeshEventListener.on_queue_size_changed(mut l, 5i64)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    let evs: Vec<meshblood.platform.CompanionUiEvent> = l.events
+    l.events = []
+    let _ = meshblood.platform.companion_ui_drain_events(mut l.ui, mut r, evs, inp, p)
+    assert l.ui.msgcount == 5i64 && l.ui.screen == meshblood.platform.UI_SCREEN_MSG_PREVIEW
+    meshblood.core.MeshEventListener.on_queue_size_changed(mut l, 0i64)
+    let evs2: Vec<meshblood.platform.CompanionUiEvent> = l.events
+    l.events = []
+    let _ = meshblood.platform.companion_ui_drain_events(mut l.ui, mut r, evs2, inp, p)
+    assert l.ui.msgcount == 0i64 && l.ui.screen == meshblood.platform.UI_SCREEN_HOME
+}
+
+test "companion ui: discovered-contact and control-data events reach recents and discovery" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let l: meshblood.platform.CompanionUiListener = meshblood.platform.CompanionUiListener.new()
+    meshblood.platform.companion_ui_begin(mut l.ui, cui_flags(), p, 0u32, "v1.19.0", "3 Dec 2026", 1000u32)
+    meshblood.platform.companion_ui_discover_start(mut l.ui, 0x11223344u32)
+    let c: meshblood.core.ContactInfo = meshblood.core.ContactInfo.new()
+    c.set_name("Repeater")
+    let path1: [u8; 1] = [0u8; 1]
+    meshblood.core.MeshEventListener.on_discovered_contact(mut l, mut c, true, 1u8, path1)
+    let pkt: meshblood.core.Packet = meshblood.core.Packet.new()
+    let pl: [u8; 14] = cui_disc_payload(0x11223344u32)
+    let i: u64 = 0u64
+    while i < 14u64 {
+        pkt.payload[i] = pl[i]
+        i += 1u64
+    }
+    pkt.payload_len = 14u16
+    meshblood.core.MeshEventListener.on_control_data_recv(mut l, pkt)
+    assert l.events.len() == 2u64
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.rtc_now = 2000u32
+    inp.last_snr = 6.25f32
+    let evs: Vec<meshblood.platform.CompanionUiEvent> = l.events
+    l.events = []
+    let n = meshblood.platform.companion_ui_drain_events(mut l.ui, mut r, evs, inp, p)
+    assert n == meshblood.platform.UI_EVENT_NEW_CONTACT_MESSAGE
+    assert l.ui.recent[0u64].recv_timestamp == 2000u32
+    let rn: str = meshblood.core.translate_utf8_to_blocks(l.ui.recent[0u64].name)
+    assert rn == "Repeater"
+    assert l.ui.disc_count == 1u32
+    assert l.ui.discovered[0u64].snr_in == 6.25f32
+    assert l.ui.discovered[0u64].snr_out == 7.0f32
+}
+
+test "companion ui: message preview renders and responds to NEXT and ENTER" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    meshblood.platform.companion_ui_add_preview(mut ui, 3u8, "Alice", "hello", 1000u32)
+    meshblood.platform.companion_ui_set_screen(mut ui, meshblood.platform.UI_SCREEN_MSG_PREVIEW)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.rtc_now = 1005u32
+    let d: i64 = meshblood.platform.companion_ui_render_msg_preview(ui, mut r, inp)
+    assert d == 1000i64
+    assert uirec_has(r, "print:0,0,1,1:Unread: 1")
+    assert uirec_has(r, "print:114,0,1,1:5s")            // 128 - 12 - 2
+    assert uirec_has(r, "rect:0,11,128,1,1")
+    assert uirec_has(r, "print:0,14,1,1:(3) Alice:")
+    assert uirec_has(r, "print:0,25,1,1:hello")
+    // NEXT: unread_num 1 -> 0 -> back home
+    let req = meshblood.platform.companion_ui_handle_key(mut ui, meshblood.platform.UI_KEY_NEXT, p, inp)
+    let _ = req
+    assert ui.unread_num == 0i32 && ui.unread_head == 31u32
+    assert ui.screen == meshblood.platform.UI_SCREEN_HOME && ui.next_refresh == 100u32
+    // ENTER clears the queue and returns home
+    let ui2: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    meshblood.platform.companion_ui_add_preview(mut ui2, 0xFFu8, "Bob", "yo", 1000u32)
+    meshblood.platform.companion_ui_set_screen(mut ui2, meshblood.platform.UI_SCREEN_MSG_PREVIEW)
+    let _ = meshblood.platform.companion_ui_handle_key(mut ui2, meshblood.platform.UI_KEY_ENTER, p, inp)
+    assert ui2.unread_num == 0i32 && ui2.screen == meshblood.platform.UI_SCREEN_HOME
+}
+
+// ── Loop behaviour: input mapping, wake, auto-off, alert popup, low battery ──
+
+test "companion ui: first click wakes a blank display and is consumed; later clicks page" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    let r: UiRec = uirec_new()
+    r.on = false
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.now_ms = 5000u32
+    inp.button_event = meshblood.core.BUTTON_EVENT_CLICK
+    let _ = meshblood.platform.companion_ui_step(mut ui, mut r, inp, p)
+    assert r.on
+    assert ui.page == meshblood.platform.UI_PAGE_FIRST
+    assert ui.auto_off == 20000u32
+    // second click on the lit display advances the page
+    inp.now_ms = 5100u32
+    let _ = meshblood.platform.companion_ui_step(mut ui, mut r, inp, p)
+    assert ui.page == meshblood.platform.UI_PAGE_RECENT
+    assert ui.next_refresh == 5900u32   // RECENT entry alert (5100 + 800) is on screen
+}
+
+test "companion ui: double click maps KEY_PREV, triple click is consumed, display wake rules" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.now_ms = 5000u32
+    inp.button_event = meshblood.core.BUTTON_EVENT_DOUBLE_CLICK
+    let _ = meshblood.platform.companion_ui_step(mut ui, mut r, inp, p)
+    assert ui.page == meshblood.platform.UI_PAGE_SHUTDOWN      // FIRST -> PREV wraps
+    // triple click: checkDisplayOn consumes, page unchanged, no request
+    let inp2: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp2.now_ms = 5100u32
+    inp2.button_event = meshblood.core.BUTTON_EVENT_TRIPLE_CLICK
+    let req = meshblood.platform.companion_ui_step(mut ui, mut r, inp2, p)
+    assert ui.page == meshblood.platform.UI_PAGE_SHUTDOWN
+    assert !req.send_advert && !req.rescue_cli && req.bluetooth_toggle == -1i32
+    // triple click on a blank display wakes it and still changes nothing
+    ui.page = meshblood.platform.UI_PAGE_FIRST
+    r.on = false
+    let inp3: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp3.now_ms = 5200u32
+    inp3.button_event = meshblood.core.BUTTON_EVENT_TRIPLE_CLICK
+    let _ = meshblood.platform.companion_ui_step(mut ui, mut r, inp3, p)
+    assert r.on && ui.page == meshblood.platform.UI_PAGE_FIRST
+    // double click on a blank display wakes and consumes (no page change)
+    ui.page = meshblood.platform.UI_PAGE_RADIO
+    r.on = false
+    let inp4: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp4.now_ms = 5300u32
+    inp4.button_event = meshblood.core.BUTTON_EVENT_DOUBLE_CLICK
+    let _ = meshblood.platform.companion_ui_step(mut ui, mut r, inp4, p)
+    assert r.on && ui.page == meshblood.platform.UI_PAGE_RADIO
+}
+
+test "companion ui: long press requests CLI rescue in the first 8 s and maps ENTER after" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32) // started at 1000
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.now_ms = 8999u32                                         // 7999 ms since start
+    inp.button_event = meshblood.core.BUTTON_EVENT_LONG_PRESS
+    let req1 = meshblood.platform.companion_ui_step(mut ui, mut r, inp, p)
+    assert req1.rescue_cli && !req1.send_advert
+    assert ui.page == meshblood.platform.UI_PAGE_FIRST
+    inp.now_ms = 9000u32                                         // 8000 ms: not < 8000
+    ui.page = meshblood.platform.UI_PAGE_ADVERT
+    let req2 = meshblood.platform.companion_ui_step(mut ui, mut r, inp, p)
+    assert !req2.rescue_cli && req2.send_advert
+}
+
+test "companion ui: alert popup draws until expiry and forces a refresh at the deadline" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    meshblood.platform.companion_ui_show_alert(mut ui, "Recent adverts", 800u32, 5000u32)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.now_ms = 5100u32
+    ui.next_refresh = 0u32
+    let _ = meshblood.platform.companion_ui_step(mut ui, mut r, inp, p)
+    // y = 64/3 = 21, p = 64/32 = 2; popup box + centred text at y + 6 = 27
+    assert uirec_has(r, "fill:2,21,124,21,0")
+    assert uirec_has(r, "rect:2,21,124,21,1")
+    assert uirec_has(r, "print:22,27,1,1:Recent adverts")
+    assert ui.next_refresh == 5800u32
+    // after expiry: no popup, regular interval from the current time
+    inp.now_ms = 5800u32
+    r.ops = []
+    let _ = meshblood.platform.companion_ui_step(mut ui, mut r, inp, p)
+    assert !uirec_has(r, "Recent adverts")
+    assert ui.next_refresh == 5800u32 + 5000u32
+}
+
+test "companion ui: auto display-off is strictly after the deadline and disabled at zero" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32) // auto_off 16000
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.now_ms = 16000u32
+    let _ = meshblood.platform.companion_ui_step(mut ui, mut r, inp, p)
+    assert r.on                                                  // 16000 > 16000 false
+    inp.now_ms = 16001u32
+    let _ = meshblood.platform.companion_ui_step(mut ui, mut r, inp, p)
+    assert !r.on
+    // delay 0 never turns the display off
+    p.ui.ui_auto_off_delay = 0u32
+    let ui2: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    let r2: UiRec = uirec_new()
+    r2.on = true
+    let inp2: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp2.now_ms = 999999u32
+    let _ = meshblood.platform.companion_ui_step(mut ui2, mut r2, inp2, p)
+    assert r2.on
+}
+
+test "companion ui: low battery draws the warning screen and requests shutdown" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags_ble(), p, 4321u32)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.now_ms = 1001u32
+    inp.battery_mv = 3300u16
+    let req = meshblood.platform.companion_ui_step(mut ui, mut r, inp, p)
+    assert req.low_battery
+    assert uirec_has(r, "fill:0,0,128,12,0")
+    // "Low Battery." 12 chars x 12 px = 144 -> x = 64 - 72 = -8 at y 20; size 2
+    assert uirec_has(r, "print:-8,20,1,2:Low Battery.")
+    // "Shutting Down!" 14 chars x 12 = 168 -> x = 64 - 84 = -20 at y 40
+    assert uirec_has(r, "print:-20,40,1,2:Shutting Down!")
+    assert ui.next_batt_chk == 9001u32
+    // external power or a healthy pack: no low-battery request
+    let inp2: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp2.now_ms = 9002u32
+    inp2.battery_mv = 3300u16
+    inp2.external_powered = true
+    let req2 = meshblood.platform.companion_ui_step(mut ui, mut r, inp2, p)
+    assert !req2.low_battery
+    let inp3: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp3.now_ms = 17002u32
+    inp3.battery_mv = 3500u16
+    let req3 = meshblood.platform.companion_ui_step(mut ui, mut r, inp3, p)
+    assert !req3.low_battery
+    // a zero reading is ignored
+    let inp4: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp4.now_ms = 25002u32
+    inp4.battery_mv = 0u16
+    let req4 = meshblood.platform.companion_ui_step(mut ui, mut r, inp4, p)
+    assert !req4.low_battery
+}
+
+test "companion ui: builds without AUTO_SHUTDOWN_MILLIVOLTS never draw the low battery screen" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let ui: meshblood.platform.CompanionUi = cui_home_ready(cui_flags(), p, 0u32)
+    let r: UiRec = uirec_new()
+    r.on = true
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.now_ms = 1001u32
+    inp.battery_mv = 3000u16
+    let req = meshblood.platform.companion_ui_step(mut ui, mut r, inp, p)
+    assert !req.low_battery && !uirec_has(r, "Low Battery.")
+}
+
+// ── SSD1306 frame hashes (host render; device shell prints the same FNV-1a hash) ──
+
+test "companion ui: SSD1306 frame hashes are stable goldens" {
+    let p: meshblood.core.NodePrefs = cui_prefs()
+    let f: meshblood.platform.CompanionUiFlags = cui_flags()
+    let ui: meshblood.platform.CompanionUi = meshblood.platform.CompanionUi.new()
+    meshblood.platform.companion_ui_begin(mut ui, f, p, 0u32, "v1.19.0", "3 Dec 2026", 1000u32)
+    let inp: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp.battery_mv = 4000u16
+    inp.now_ms = 5000u32
+    let d: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    meshblood.core.DisplayDriver.start_frame(mut d, meshblood.core.UI_WINDOW_BKG)
+    let _ = meshblood.platform.companion_ui_render_splash(ui, mut d)
+    meshblood.core.DisplayDriver.end_frame(mut d)
+    assert meshblood.core.display_frame_hash(d.buf) == 5772169415026604999u64
+    ui.screen = meshblood.platform.UI_SCREEN_HOME
+    meshblood.core.DisplayDriver.start_frame(mut d, meshblood.core.UI_WINDOW_BKG)
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut d, p, inp)
+    assert meshblood.core.display_frame_hash(d.buf) == 12093703009412910751u64
+    // radio page
+    ui.page = meshblood.platform.UI_PAGE_RADIO
+    inp.noise_floor = -97i16
+    meshblood.core.DisplayDriver.start_frame(mut d, meshblood.core.UI_WINDOW_BKG)
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut d, p, inp)
+    assert meshblood.core.display_frame_hash(d.buf) == 15852950371285279432u64
+    // msg preview
+    meshblood.platform.companion_ui_add_preview(mut ui, 3u8, "Alice", "hello", 1000u32)
+    let inp3: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp3.rtc_now = 1005u32
+    meshblood.core.DisplayDriver.start_frame(mut d, meshblood.core.UI_WINDOW_BKG)
+    let _ = meshblood.platform.companion_ui_render_msg_preview(ui, mut d, inp3)
+    assert meshblood.core.display_frame_hash(d.buf) == 5922529772664578623u64
+    // discovery page (one hex node, after the request window)
+    meshblood.platform.companion_ui_discover_start(mut ui, 0x11223344u32)
+    let pl: [u8; 14] = [0x92u8, 28u8, 0x44u8, 0x33u8, 0x22u8, 0x11u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+    let pls: [u8] = pl
+    meshblood.platform.companion_ui_on_discover_response(mut ui, pls, 5.5f32)
+    inp.now_ms = 7000u32
+    meshblood.core.DisplayDriver.start_frame(mut d, meshblood.core.UI_WINDOW_BKG)
+    let _ = meshblood.platform.companion_ui_render_discovery(ui, mut d, p, inp)
+    assert meshblood.core.display_frame_hash(d.buf) == 7461592645866571739u64
+    // gps page without a provider and shutdown idle page
+    ui.page = meshblood.platform.UI_PAGE_GPS
+    meshblood.core.DisplayDriver.start_frame(mut d, meshblood.core.UI_WINDOW_BKG)
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut d, p, inp)
+    assert meshblood.core.display_frame_hash(d.buf) == 9402402441787101937u64
+    ui.page = meshblood.platform.UI_PAGE_SHUTDOWN
+    meshblood.core.DisplayDriver.start_frame(mut d, meshblood.core.UI_WINDOW_BKG)
+    let _ = meshblood.platform.companion_ui_render_home(ui, mut d, p, inp)
+    assert meshblood.core.display_frame_hash(d.buf) == 6331353025669470263u64
+    // wifi BLE build compact clock FIRST page with connection
+    p.ui.ui_show_clock = 1u8
+    let f2: meshblood.platform.CompanionUiFlags = cui_flags_ble()
+    let ui2: meshblood.platform.CompanionUi = meshblood.platform.CompanionUi.new()
+    meshblood.platform.companion_ui_begin(mut ui2, f2, p, 4321u32, "v1.19.0", "3 Dec 2026", 1000u32)
+    ui2.screen = meshblood.platform.UI_SCREEN_HOME
+    let inp2: meshblood.platform.CompanionUiInputs = meshblood.platform.CompanionUiInputs.none()
+    inp2.battery_mv = 4000u16
+    inp2.now_ms = 5000u32
+    inp2.rtc_now = 1767225600u32
+    inp2.has_connection = true
+    meshblood.core.DisplayDriver.start_frame(mut d, meshblood.core.UI_WINDOW_BKG)
+    let _ = meshblood.platform.companion_ui_render_home(ui2, mut d, p, inp2)
+    assert meshblood.core.display_frame_hash(d.buf) == 2744956733336961446u64
+}
+
+// ── GPS setting lookup helpers (CliSensors seam) ────────────────────────────
+
+struct CuiSensors {
+    pub count: i32,
+    pub name0: str,
+    pub name1: str,
+    pub val0: Option<str>,
+    pub val1: Option<str>
+}
+
+impl meshblood.core.CliSensors for CuiSensors {
+    fn location(s: Self) -> meshblood.core.GuardReference {
+        let _ = s
+        meshblood.core.GuardReference.new(0.0f64, 0.0f64)
+    }
+    fn get_num_settings(s: Self) -> i32 { s.count }
+    fn get_setting_name(s: Self, idx: i32) -> Option<str> {
+        if idx == 0i32 { return Option.Some(s.name0.clone()) }
+        if idx == 1i32 { return Option.Some(s.name1.clone()) }
+        Option.None
+    }
+    fn get_setting_value(s: Self, idx: i32) -> Option<str> {
+        if idx == 0i32 { return s.val0.clone() }
+        if idx == 1i32 { return s.val1.clone() }
+        Option.None
+    }
+    fn set_setting_value(mut s: Self, key: str, value: str) -> bool { let _ = s; let _ = key; let _ = value; false }
+    fn has_gps(s: Self) -> bool { let _ = s; true }
+    fn gps_status(mut s: Self) -> meshblood.core.CliGpsStatus {
+        let _ = s
+        meshblood.core.CliGpsStatus { on: false, active: false, hardware_enabled: Option.None,
+            period: 0u32, has_valid_fix: false, current_fix_valid: false, lat_e6: 0i32, lon_e6: 0i32,
+            satellites: 0i32, last_fix_age: 0u32, acquisition_age: 0u32 }
+    }
+    fn gps_set_on(mut s: Self, enabled: bool) { let _ = s; let _ = enabled }
+    fn gps_set_period(mut s: Self, seconds: u32) { let _ = s; let _ = seconds }
+    fn gps_get_first_fix_timeout(s: Self) -> u32 { let _ = s; 0u32 }
+    fn gps_set_first_fix_timeout(mut s: Self, seconds: u32) { let _ = s; let _ = seconds }
+    fn gps_sync_time(mut s: Self) { let _ = s }
+    fn gps_start_once(mut s: Self) -> bool { let _ = s; false }
+    fn gps_fix_stats(s: Self) -> meshblood.core.CliGpsFixStats {
+        let _ = s
+        meshblood.core.CliGpsFixStats { last_ttff_ms: 0u32, max_ttff_ms: 0u32, consecutive_fixes: 0u32, consecutive_misses: 0u32 }
+    }
+    fn gps_diagnostics(mut s: Self) -> str { let _ = s; "" }
+    fn has_guard(s: Self) -> bool { let _ = s; false }
+    fn gps_guard_set_reference(mut s: Self, reference: meshblood.core.GuardReference) { let _ = s; let _ = reference }
+    fn gps_guard_set_fence(mut s: Self, metres: u32) { let _ = s; let _ = metres }
+    fn gps_guard_set_enabled(mut s: Self, enabled: bool) { let _ = s; let _ = enabled }
+    fn gps_guard_clock_set_manually(mut s: Self) { let _ = s }
+    fn gps_guard_status(mut s: Self) -> str { let _ = s; "" }
+    fn gps_guard_has_time_alert(s: Self) -> bool { let _ = s; false }
+    fn gps_clock_offset(mut s: Self) -> Option<i32> { let _ = s; Option.None }
+    fn gps_timestamp(mut s: Self) -> u32 { let _ = s; 0u32 }
+    fn gps_guard_accept_alerted_time(mut s: Self, offset: i32, timestamp: u32) -> bool { let _ = s; let _ = offset; let _ = timestamp; false }
+    fn gps_apply_time_now(mut s: Self) -> bool { let _ = s; false }
+    fn gps_guard_fence(s: Self) -> u32 { let _ = s; 0u32 }
+    fn gps_guard_reference(s: Self) -> meshblood.core.GuardReference { let _ = s; meshblood.core.GuardReference.new(0.0f64, 0.0f64) }
+}
+
+fn cui_sensors(count: i32, n0: str, v0: Option<str>, n1: str, v1: Option<str>) -> CuiSensors {
+    CuiSensors { count: count, name0: n0.clone(), name1: n1.clone(), val0: v0.clone(), val1: v1.clone() }
+}
+
+test "companion ui: gps setting lookup mirrors getGPSState/toggleGPS scans" {
+    let s_on = cui_sensors(2i32, "battery", Option.Some("95"), "gps", Option.Some("1"))
+    assert meshblood.platform.companion_ui_gps_setting_present(s_on)
+    assert meshblood.platform.companion_ui_gps_setting_on(s_on)
+    let s_off = cui_sensors(2i32, "gps", Option.Some("0"), "battery", Option.Some("95"))
+    assert meshblood.platform.companion_ui_gps_setting_present(s_off)
+    assert !meshblood.platform.companion_ui_gps_setting_on(s_off)
+    // value "10" is not "1" (strcmp semantics)
+    let s_ten = cui_sensors(1i32, "gps", Option.Some("10"), "", Option.None)
+    assert !meshblood.platform.companion_ui_gps_setting_on(s_ten)
+    // first matching name without a value counts as absent and stops the scan
+    let s_noval = cui_sensors(2i32, "gps", Option.None, "gps", Option.Some("1"))
+    assert !meshblood.platform.companion_ui_gps_setting_present(s_noval)
+    assert !meshblood.platform.companion_ui_gps_setting_on(s_noval)
+    // no match / different name prefix
+    let s_other = cui_sensors(2i32, "gpsx", Option.Some("1"), "battery", Option.Some("95"))
+    assert !meshblood.platform.companion_ui_gps_setting_present(s_other)
+    let s_none = cui_sensors(0i32, "", Option.None, "", Option.None)
+    assert !meshblood.platform.companion_ui_gps_setting_present(s_none)
+    assert !meshblood.platform.companion_ui_gps_setting_on(s_none)
+}

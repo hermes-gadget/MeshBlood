@@ -1,4 +1,4 @@
-# Heltec V4 companion firmware (M5 slice 4)
+# Heltec V4 companion firmware (M5: USB role, display UI, RTC)
 
 **EXPERIMENTAL — NOT FOR DAILY USE.** Blood-authored MeshBlood companion
 firmware for the Heltec WiFi LoRa 32 V4 (OLED). This slice boots the companion
@@ -15,8 +15,13 @@ with `get/set radio.fem.rxgain` + `fem_rxgain` persistence, and
 `set radio.rxgain on|off` writing the SX126x RX boosted gain.
 **RF transmit stays refused** — `DeviceRadio.start_send_raw` returns false, the
 lab allowlist is empty (`docs/legacy-rf-test-policy.md`). The modem runs the
-§9.2 lab bench profile, never the UK main/narrow profile. No display, Wi-Fi,
-BLE, GPS or user button is bound yet.
+§9.2 lab bench profile, never the UK main/narrow profile. The SSD1306 OLED is
+bound to the companion-new UI task (`src/platform/companion_ui.blood`: splash,
+home pages, message preview and alert popup, rendered through the same
+`DisplayDriver` trait as the server UI), the GPIO0 user button drives the
+`MomentaryButton` state machine, and the ESP32RTCClock equivalent (RTC NOINIT
+backup, seed 1 Mar 2026) supplies the UI clock and device time. Wi-Fi, BLE and
+GPS drivers are not bound in this shell.
 
 Build from the MeshBlood repository root:
 
@@ -43,5 +48,15 @@ MeshBlood Heltec V4 companion boot (RX on, TX off)
 MB:RADIO OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 errs=0 ptype=1 ver=SX1261 V
 MB:RADIO CFG sf=10 bw=250000 cr=5 freq=915000000 rxgain=1
 MB:BATT raw=244 mv=4261
+MB:UI frame fb=5772169415026604999 batt=4279 rtc=1772323201 conn=1 ip= pin=0 name=MeshBlood oled_errs=0
 MB:RX-READY in_rx=1 noise=-93 raw=188
+MB:UI frame fb=4795777612825138017 batt=4279 rtc=1772323204 conn=1 ip= pin=0 name=MeshBlood oled_errs=0
 ```
+
+`MB:UI frame` is printed whenever the 1024-byte SSD1306 frame buffer changes
+(FNV-1a 64 over the same buffer); the first frame is the splash, the next the
+home page once the splash dismisses at 3 s. Host check:
+`blood run meshblood.platform.main -- splash` and
+`blood run meshblood.platform.main -- home usb MeshBlood <batt_mv> <rtc> 1 0 0`
+recompute the same hashes from `src/platform/ui_frame_hash.blood`. Evidence:
+`docs/evidence/m5-companion-ui.log`.

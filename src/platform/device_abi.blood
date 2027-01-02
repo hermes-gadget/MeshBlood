@@ -49,4 +49,5 @@ extern service DeviceAbi {
     fn tcp_read(@ptr out: [u8], cap: u32) -> i32 = "mb_tcp_read";
     fn tcp_write(@ptr data: [u8], len: u32) -> i32 = "mb_tcp_write";
     fn reboot() = "mb_reboot"
+    fn power_off() = "mb_power_off"
 }

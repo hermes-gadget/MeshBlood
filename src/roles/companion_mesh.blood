@@ -3176,3 +3176,17 @@ priv fn CompanionNode.dispatch_rescue<G: meshblood.core.Rng, C: meshblood.core.M
         companion_rescue_text(mut n.host.role.chat.app.platform, "  Error: unknown command\r\n")
     }
 }
+
+// UITask HomeScreen::handleDiscoverResponse name lookup: the contact whose public
+// key starts with the 8-byte prefix, or "" when no contact matches.
+pub fn CompanionNode.ui_discover_contact_name<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, prefix: [u8; 9]) -> str {
+    let key: [u8; 8] = [0u8; 8]
+    let i: u64 = 0u64
+    while i < 8u64 {
+        key[i] = prefix[i]
+        i += 1u64
+    }
+    let idx: i64 = n.host.role.chat.lookup_contact_by_pub_key(key, 8i64)
+    if idx < 0i64 { return "" }
+    companion_text(n.host.role.chat.contacts[idx.to_u64()].name)
+}

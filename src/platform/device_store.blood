@@ -91,7 +91,7 @@ priv fn ds_list(files: Vec<DeviceFile>, path: str) -> Vec<meshblood.core.Compani
         let fp: str = files[i].path.clone()
         if fp.starts_with(prefix) && fp.len() > prefix.len() {
             let tail: str = fp[prefix.len()..fp.len()].clone()
-            let end: u64 = meshblood.core.find_byte(tail, 47u8)
+            let end: u64 = tail.find("/") ?? tail.len
             let name: str = tail[0u64..end].clone()
             let is_dir: bool = end < tail.len()
             let found: bool = false

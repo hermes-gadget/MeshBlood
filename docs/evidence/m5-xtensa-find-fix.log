@@ -1,0 +1,48 @@
+# Xtensa movemask fix: MeshBlood re-verification and str.find workaround removal
+Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (V4.3 OLED, KCT8103L FEM), /dev/ttyACM0
+on hermes-portable.
+
+Compiler: Blood-ESP32 working tree = 1c8f0842b + PR #18 (issue #17 fix: scalar Xtensa
+Movemask lane fold), built as /tmp/blood-m5h3 (`blood build --dev blood.drive.main`),
+std store /tmp/stdstore-m5h3 (host clang 18.1.3). Detailed before/after probe evidence is
+in Blood-ESP32 docs/evidence/m5-xtensa-movemask.log.
+
+Host:
+  BLOOD_STD_STORE=/tmp/stdstore-m5h3 /tmp/blood-m5h3 check            -> ok: check
+  BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-m5h3 \
+    /tmp/blood-m5h3 test tests/unit
+    -> ok listed=0 picked=812 executed=812 passed=812 failed=0 skipped=0 refused=0
+  with the 6 str.find workarounds replaced by `s.find("x") ?? s.len`
+  (common_cli set split ' ', device_store '/' split, companion set_custom_var ':' split,
+  sensor/repeater/room setperm ' ' split) and meshblood.core.find_byte deleted.
+
+Device (repeater firmware rebuilt with /tmp/blood-m5h3):
+  app: firmware/heltec_v4_repeater/build/meshblood_repeater.bin
+       2,864,000 bytes  MD5 d7d46b4d5af1e4367e04c4a2684fa0fc
+  boot markers (unchanged):
+    MB:REPEATER OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 id=ok idp=189
+      rtc=1772323200 reset=Unknown reset reason (11) oled=ok bkind=0
+    MB:OLED w=128 h=64 fb=6575351860994147116
+    MB:BATT raw=244 mv=4261
+    MB:REPEATER RX-READY in_rx=1 noise=-69 rx=0 mcu_c10=279
+    MB:OLED main fb=2946537870994215481
+  serial console (commands CR-terminated, 115200):
+    set name MB-LONGNAME-16PLUS  -> "  -> OK"            (18-byte argument tail, the
+                                                          >=16 path that failed before)
+    get name                     -> "  -> > MB-LONGNAME-16PLUS"
+    set name MB-RPT              -> "  -> OK"
+    get name                     -> "  -> > MB-RPT"
+    get role                     -> "  -> > repeater"
+    set radio.fem.rxgain off     -> "  -> OK - LoRa FEM RX gain off"
+    get radio.fem.rxgain         -> "  -> > off"
+  (after this session the board holds name MB-RPT and radio.fem.rxgain off)
+
+Also verified on the scratch mmprobe app with the same compiler (see the Blood-ESP32 log):
+find(" ") on 15/17/19-byte literals = 4, 2-byte needle = 5, std.bytes.find_byte on a
+runtime 20-byte buffer = 4, runtime 16/32-lane bitmasks = 0x5555 / 0x55555555, OR of three
+compares = 0x880, from_bitmask -> select sum = 1775.
+
+Notes: the ESP-NOW-bridge / companion / KISS / terminal / room / sensor firmware binaries
+were not rebuilt in this change (only the repeater app was rebuilt for this proof); the
+final M5 validation pass rebuilds every shell with the fixed compiler. RF remains
+disabled for transmit (bench profile 915 MHz / 250 kHz / SF10, RX only).

@@ -3057,7 +3057,7 @@ pub fn RepeaterMesh.handle_command_core<F: meshblood.core.FileStore + RepeaterFi
 
     if rest.starts_with("setperm ") {
         let hex: str = rest[8u64..rest.len()].clone()
-        let found: u64 = meshblood.core.find_byte(hex, 32u8)
+        let found: u64 = hex.find(" ") ?? hex.len
         if found < hex.len() {
             let at: u64 = found
             {

@@ -19,22 +19,6 @@ pub fn is_hex_char(c: u8) -> bool {
     c == '0' || hex_val(c) > 0u8
 }
 
-// Offset of the first byte `c` in `s`, or s.len() when absent.
-//
-// Scalar byte scan on purpose: std.text.find's single-byte path switches to the
-// SIMD `(u8x16 == splat).bitmask()` scan for haystacks of 16+ bytes, whose mask
-// reads back 0 on the ESP32-S3 target (Blood-ESP32 defect, issue #17: str.find
-// on a 16-byte string returns NotFound). The 1-byte scan is exact on every
-// target and the inputs here are short CLI strings.
-pub fn find_byte(s: str, c: u8) -> u64 {
-    let i: u64 = 0u64
-    while i < s.len() {
-        if s.byte(i) == c { return i }
-        i += 1u64
-    }
-    s.len()
-}
-
 // Uppercase hex of `src`, exactly 2*src.len() characters.
 //
 // Difference from upstream: toHex writes into a caller buffer and NUL-terminates there;

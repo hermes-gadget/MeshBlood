@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.0.78 — 2027-01-02 (Xtensa movemask fix landed; str.find workaround removed)
+
+- Blood-ESP32 PR #18 (fixes issue #17): `emit_lane_movemask` no longer forms a wide
+  `<W x i1>` vector on Xtensa (scalar `extractelement` lane fold); runtime
+  `(v == c).bitmask()` works for W >= 16 on the ESP32-S3. Built here as compiler
+  `/tmp/blood-m5h3` (from 1c8f0842b + PR #18) with its own std store.
+- Removed the scalar `meshblood.core.find_byte` workaround: `common_cli.blood`
+  (`set` split on ' '), `device_store.blood` ('/' split), `companion_mesh.blood`
+  (`set_custom_var` ':' split) and `sensor`/`repeater`/`room` `setperm` (' ' split) are
+  back to `s.find("x") ?? s.len`; the helper is deleted from `utils.blood`.
+- Tests: 812/812 with the new compiler; `blood check` ok.
+- Device proof `docs/evidence/m5-xtensa-find-fix.log`: repeater firmware rebuilt
+  (2,864,000 B MD5 d7d46b4d5af1e4367e04c4a2684fa0fc) and flashed; serial console
+  `set name MB-LONGNAME-16PLUS` -> OK (18-byte argument tail), `get name` ->
+  `> MB-LONGNAME-16PLUS`, `get role` -> `> repeater`, `set radio.fem.rxgain off` -> OK,
+  `get radio.fem.rxgain` -> `> off`; name restored to MB-RPT.
+- docs/platform-support.md: dropped the #17 workaround note (the defect is fixed in
+  Blood-ESP32 PR #18).
+
 ## 0.0.77 — 2027-01-02 (M5 slice 12: Heltec V4 companion Wi-Fi firmware)
 
 - **SerialWifiInterface** `src/platform/serial_wifi.blood`: upstream TCP frame transport

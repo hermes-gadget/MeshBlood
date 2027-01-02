@@ -1333,23 +1333,25 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
             return Option.None
         }
         if h.contacts_recovery_pending && !companion_same_source(h.contact_origin, origin) { return Option.None }
-        if !h.contacts_recovery_pending { h.chat.reset_contacts() }
-        // Commands and radio adverts recover before mutation. Direct callers of
-        // BaseChatMesh can also have staged additions before asking us to save.
-        let count: i64 = h.chat.num_contacts
-        let staged: Vec<meshblood.core.ContactInfo> = []
+        // Anonymous slots can be occupied even with zero permanent contacts.
+        // Preserve every slot for rollback, but decode each source into a clean
+        // roster and consider only permanent slots for the recovery delta.
         let first: u64 = meshblood.core.MAX_ANON_CONTACTS
-        if count > first.to_i64() {
+        let count: i64 = first.to_i64()
+        let staged: Vec<meshblood.core.ContactInfo> = []
+        if h.contacts_recovery_pending {
+            count = h.chat.num_contacts
             let empty: Vec<meshblood.core.ContactInfo> = []
             staged = std.mem.replace(mut h.chat.contacts, move empty)
-            h.chat.reset_contacts()
         }
+        h.chat.reset_contacts()
         h.chat.app.defer_overwrites = true
         let accepted: u64 = companion_read_contacts(mut h, image.view_of())
         let advancing: bool = !h.contact_waiting.is_empty() || !companion_same_source(origin, destination)
         let recovering: bool = h.contacts_recovery_pending && !advancing
         let before: Vec<u8> = if recovering { companion_contacts_image(h, companion_keep_contact) } else { [] }
         let edits: Vec<u64> = []
+        let cleared_alias: bool = false
         // Only surviving permanent additions/changes are staged. Direct
         // BaseChatMesh.remove_contact has no tombstone here; the command
         // path resolves recovery before allowing deletion.
@@ -1377,6 +1379,7 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
                 let anon = h.chat.contacts[slot]
                 if !anon.is_empty_slot() && companion_prefix_equal(anon.id.pub_key, c.id.pub_key, 32u64) {
                     h.chat.contacts[slot] = meshblood.core.ContactInfo.new()
+                    cleared_alias = true
                 }
             }
             let idx: i64 = h.chat.lookup_contact_by_pub_key(c.id.pub_key, 32i64)
@@ -1438,7 +1441,9 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
                     return Option.None
                 }
             }
-            if merged.len() != before.len() || !companion_prefix_equal(merged.view_of(), before.view_of(), before.len()) {
+            // Both images omit transient slots. Without publication a restart
+            // would put the alias back ahead of an identical permanent match.
+            if cleared_alias || merged.len() != before.len() || !companion_prefix_equal(merged.view_of(), before.view_of(), before.len()) {
                 commit = Option.Some(CompanionTableCommit { bytes: merged, prior_count: count,
                     contacts: staged, channels: [] })
                 return Option.Some(accepted)

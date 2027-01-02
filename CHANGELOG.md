@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.52 — 2027-01-02 (M4 review 12 fixes: build-supplied radio parameters and first-boot identity across all five firmware roles)
+
+- **Companion**: `CompanionRadioBuild` gains frequency/bandwidth/SF/CR/TX power + optional max
+  (absent inherits TX power); saved prefs override before clamping; startup/self-info/TX
+  commands share the maximum; `CompanionPlatform.max_tx_power()` removed.
+- **Secure chat**: `SecureChatRadioBuild` + `SecureChatMesh.new_with_radio` +
+  `SecureChatAppPlatform.apply_radio`; startup applies saved frequency/power with build
+  BW/SF/CR before the boot advert.
+- **Repeater/room/sensor**: build structs gain LORA_* radio params plus advert name, latitude,
+  longitude, admin password (room optional ROOM_PASSWORD); added `SensorRadioBuild` +
+  `SensorMesh.new_with_radio_build`; all applied before saved prefs with C++ fallbacks preserved.
+- **Tests**: fallback, PlatformIO (869.618/62.5/8/5/20), station_g2 (TX 7/max 19, advert
+  identity), heltec_v4 (TX 10/max 22), saved overrides, effective startup driver args/snapshots
+  and decoded first-boot adverts; 648/648 (299 role + 5 helper; companion 101, repeater 67,
+  room 44, KISS 24, sensor 35, sensor app 5, secure chat 23).
+- **Ledger/docs**: ROLE symbol and attribution corrections; contract RX boost defaults and
+  rxgain ordering prose fixed; evidence hygiene notes.
+
 ## 0.0.51 — 2027-01-02 (M4 review 11 fixes: repeater/room build-selected RX boost, role ledger metadata corrections, KISS test strengthening)
 
 - **Repeater/room RX boost defaults**: `RepeaterRadioBuild`/`RoomRadioBuild` +

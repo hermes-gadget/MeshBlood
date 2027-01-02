@@ -39,6 +39,24 @@ pub const SECURE_CHAT_LORA_BW: f32 = 250.0f32
 pub const SECURE_CHAT_LORA_SF: u8 = 10u8
 pub const SECURE_CHAT_LORA_CR: u8 = 5u8
 pub const SECURE_CHAT_LORA_TX_POWER: i8 = 20i8
+
+// The same five fields describe the build and the effective setup driver arguments.
+@derive(Copy)
+pub struct SecureChatRadioBuild {
+    pub freq_mhz: f32,
+    pub bw_khz: f32,
+    pub sf: u8,
+    pub cr: u8,
+    pub tx_power_dbm: i8
+}
+
+pub fn SecureChatRadioBuild.new() -> SecureChatRadioBuild {
+    SecureChatRadioBuild {
+        freq_mhz: SECURE_CHAT_LORA_FREQ, bw_khz: SECURE_CHAT_LORA_BW,
+        sf: SECURE_CHAT_LORA_SF, cr: SECURE_CHAT_LORA_CR, tx_power_dbm: SECURE_CHAT_LORA_TX_POWER
+    }
+}
+
 // #ifndef MAX_CONTACTS #define MAX_CONTACTS 100 (upstream main.cpp 39-41, defined
 // before including BaseChatMesh.h). SecureChatRole.begin installs it as the
 // BaseChatMesh slot capacity with set_capacity before loading contacts/prefs.
@@ -80,8 +98,10 @@ pub trait SecureChatClock {
 }
 
 // The full application uses the same RTC for timestamp reads, writes and ticks.
-// Only app_step requires this extra binding, not mesh-only callers.
+// Node setup and app_step require this binding; standalone role callers do not.
 pub trait SecureChatAppPlatform {
+    // main.cpp:596-597: setParams(freq, bw, sf, cr), then setTxPower(tx_power_dbm).
+    fn apply_radio(mut p: Self, config: SecureChatRadioBuild);
     fn rtc_tick(mut p: Self);
     fn watchdog_loop(mut p: Self);
 }
@@ -114,13 +134,17 @@ pub struct SecureChatPrefs {
 }
 
 // MyMesh ctor defaults: memset 0 then airtime_factor = 1.0, strcpy "NONAME",
-// freq = LORA_FREQ (915.0), tx_power_dbm = LORA_TX_POWER (20).
+// Only frequency and TX power are part of the saved image.
 pub fn SecureChatPrefs.new() -> SecureChatPrefs {
+    SecureChatPrefs.from_radio(SecureChatRadioBuild.new())
+}
+
+priv fn SecureChatPrefs.from_radio(build: SecureChatRadioBuild) -> SecureChatPrefs {
     let name: [u8; 32] = [0u8; 32]
     str_helper_strncpy(mut name, "NONAME")
     SecureChatPrefs {
         airtime_factor: 1.0f32, node_name: name, node_lat: 0.0f64, node_lon: 0.0f64,
-        freq: SECURE_CHAT_LORA_FREQ, tx_power_dbm: SECURE_CHAT_LORA_TX_POWER
+        freq: build.freq_mhz, tx_power_dbm: build.tx_power_dbm
     }
 }
 
@@ -442,6 +466,7 @@ pub struct SecureChatMesh<F: meshblood.core.FileStore + Discard, K: SecureChatCl
     pub rtc: K,
     pub console: Q,
     pub prefs: SecureChatPrefs,
+    pub radio_build: SecureChatRadioBuild,
     // uint32_t expected_ack_crc
     pub expected_ack_crc: u32,
     // unsigned long last_msg_sent (zero-initialised global upstream)
@@ -465,8 +490,13 @@ pub struct SecureChatMesh<F: meshblood.core.FileStore + Discard, K: SecureChatCl
 
 pub fn SecureChatMesh.new<F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
     move fs: F, move rtc: K, move console: Q) -> SecureChatMesh<F, K, Q> {
+    SecureChatMesh.new_with_radio(move fs, move rtc, move console, SecureChatRadioBuild.new())
+}
+
+pub fn SecureChatMesh.new_with_radio<F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    move fs: F, move rtc: K, move console: Q, build: SecureChatRadioBuild) -> SecureChatMesh<F, K, Q> {
     SecureChatMesh {
-        fs: fs, rtc: rtc, console: console, prefs: SecureChatPrefs.new(),
+        fs: fs, rtc: rtc, console: console, prefs: SecureChatPrefs.from_radio(build), radio_build: build,
         expected_ack_crc: 0u32, last_msg_sent: 0u32, recipient_idx: -1i64,
         now_ms: 0u32, contacts_dirty: false, cmd_buf: [0u8; 522],
         callback_contact: meshblood.core.ContactInfo.new(), callback_path_len: 0u8
@@ -1435,10 +1465,15 @@ pub fn SecureChatNode.new<G: meshblood.core.Rng, C: meshblood.core.MillisecondCl
 // Upstream order: Dispatcher.begin (Mesh::begin) then MyMesh::begin (identity,
 // prefs, contacts, Public channel). The node keeps mesh.self_id on the role identity
 // so Mesh routing and advert verification see the generated key.
-pub fn SecureChatNode.begin<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(
+pub fn SecureChatNode.begin<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock + SecureChatAppPlatform, Q: SecureChatConsole, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(
     mut n: SecureChatNode<G, C, M, A, F, K, Q, T, R>) {
     meshblood.core.Dispatcher.begin(mut n.d, mut n.host, mut n.radio)
     SecureChatRole.begin(mut n.host.role)
+    // Overlay only the two persisted fields after loading, before the boot advert.
+    let config = n.host.role.chat.app.radio_build
+    config.freq_mhz = n.host.role.get_freq_pref()
+    config.tx_power_dbm = n.host.role.get_tx_power_pref()
+    n.host.role.chat.app.rtc.apply_radio(config)
     let id: meshblood.core.LocalIdentity = n.host.role.chat.self_id.clone()
     n.host.mesh.self_id = id
     SecureChatNode.sync(mut n)

@@ -3431,7 +3431,8 @@ default_flood_scope_name: str)` (models `MAX_NEIGHBOURS`, the IdentityStore dir 
 `airtime_factor` 1.0, `rx_delay_base` 0.0, `tx_delay_factor` 0.5, `direct_tx_delay_factor` 0.3,
 `advert_interval` 1 (2 min), `flood_advert_interval` 47 h, `flood_max`/`flood_max_unscoped` 64,
 `flood_max_advert` 8, `loop_detect` minimal, bridge defaults, name `"repeater"`, password
-`"password"`, `advert_loc_policy` prefs, `rx_boosted_gain` 1, FEM rx 1 / tx 0.
+`"password"`, `advert_loc_policy` prefs, `rx_boosted_gain` 0 unless the build selects
+SX1262/SX1268 (then `SX126X_RX_BOOSTED_GAIN` if defined else 1), FEM rx 1 / tx 0.
 
 ```
 RepeaterMesh.begin(mut r)                                  // prefs, ACL, regions, default scope, radio params, timers, ADC
@@ -3478,8 +3479,10 @@ takes callbacks plus prefs/board/sensors/regions/rtc as siblings. The role there
 `RepeaterCli` snapshot per invocation (`repeater_make_cli`) implementing
 `CommonCliCallbacks`: the synchronous answers are rendered by the role before the call
 (stats-core/radio/packets, neighbours text, firmware strings, self id, pre-executed
-`erase`/`set radio.rxgain`/`region save` results) and every side effect is recorded as an
-intent that `RepeaterMesh.apply_cli` applies afterwards. `RepeaterMesh.handle_command_core`
+`erase`/`region save` results; `set radio.rxgain` is parsed by `CommonCli`, then the role
+calls the radio driver synchronously and persists preferences before echoing the driver
+result) and every side effect is recorded as an intent that `RepeaterMesh.apply_cli`
+applies afterwards. `RepeaterMesh.handle_command_core`
 keeps the upstream `MyMesh::handleCommand` branches (region-load lines, `setperm`, `get acl`,
 `discover.neighbors`, the optional 3-byte `xx|` companion prefix) and then calls
 `CommonCli.handle_command`. Over-the-air admin CLI (`onPeerDataRecv` TXT) runs the same core
@@ -3659,7 +3662,8 @@ constructor: 915/250/10/5/20 dBm, `airtime_factor` 1.0, `rx_delay_base` 0.0,
 `tx_delay_factor` 0.5, `direct_tx_delay_factor` 0.2, `advert_interval` 1 (2 min),
 `flood_advert_interval` 47 h, `flood_max`/`flood_max_unscoped` 64, `flood_max_advert` 8,
 `disable_fwd` **1**, name `"Test BBS"`, admin password `"password"`, guest password empty
-unless supplied, `advert_loc_policy` prefs, `rx_boosted_gain` 1, FEM rx 1 / tx 0.
+unless supplied, `advert_loc_policy` prefs, `rx_boosted_gain` 0 unless the build selects
+SX1262/SX1268 (then `SX126X_RX_BOOSTED_GAIN` if defined else 1), FEM rx 1 / tx 0.
 `MAX_UNSYNCED_POSTS` defaults to 32 (role option); `ROOM_MAX_POST_TEXT_LEN` is 151 and
 the per-post text buffer is 152 bytes, matching `PostInfo`.
 
@@ -3725,8 +3729,10 @@ Blood rejects passing a struct together with its own fields, and
 siblings. Per invocation the role builds a `RoomCli` snapshot implementing
 `CommonCliCallbacks`: synchronous answers are rendered before the call (stats-core/radio/
 packets, `"not supported"` neighbours, firmware strings, self id, pre-executed
-`erase`/`set radio.rxgain`/`region save` results) and every side effect is recorded as an
-intent that `RoomMesh.apply_cli` applies afterwards. `handle_command_core` keeps the
+`erase`/`region save` results; `set radio.rxgain` is parsed by `CommonCli`, then the role
+calls the radio driver synchronously and persists preferences before echoing the driver
+result) and every side effect is recorded as an intent that `RoomMesh.apply_cli` applies
+afterwards. `handle_command_core` keeps the
 upstream `MyMesh::handleCommand` branches (region-load lines, `setperm`, serial-only
 `get acl`, `room.post`, the deprecated `set repeat on` reply, the optional 3-byte `xx|`
 companion prefix), then calls `CommonCli.handle_command`. Over-the-air admin TXT CLI runs
@@ -5869,3 +5875,49 @@ role loops are now production host-tested code:
   `CommonCli.handle_command`); the review-8 GPS feature-flag note qualifies root
   `platformio.ini [sensor_base]` plus board variants; repeater/room/sensor identity helper
   comments describe the initial draw plus at most 10 retries (11 candidates, 11th saved).
+## Controller contract update — M4 review 12 fixes (supersedes earlier statements where they conflict)
+
+- **Build-supplied radio parameters (all five firmware roles)** — `platformio.ini [env]`
+  supplies `LORA_FREQ=869.618`, `LORA_BW=62.5`, `LORA_SF=8`; `LORA_CR=5` and `LORA_TX_POWER=20`
+  are the per-file C++ fallbacks when undefined; `MAX_LORA_TX_POWER` defaults to the selected
+  TX power (companion `MyMesh.h:53-54`). Variants override: `station_g2` TX power 7 / max 19,
+  `heltec_v4` TX power 10 / max 22. Each role now takes build inputs and applies them as
+  constructor/pref defaults **before** saved preferences load, preserving the C++ fallbacks when
+  inputs are absent:
+  - **Companion**: `CompanionRadioBuild` extended with frequency, bandwidth, SF, CR, TX power and
+    optional maximum power (absent maximum inherits the selected TX power); saved preferences
+    override build defaults and sanitisation clamps TX power to the effective maximum; startup,
+    self-info and TX commands share that maximum; the independent
+    `CompanionPlatform.max_tx_power()` method was removed.
+  - **Secure chat**: `SecureChatRadioBuild`, `SecureChatMesh.new_with_radio` and
+    `SecureChatAppPlatform.apply_radio`; startup applies the saved frequency and TX power
+    alongside build-selected BW/SF/CR before the boot advert; `SecureChatNode` startup requires
+    the `SecureChatAppPlatform` seam.
+  - **Repeater / room / sensor**: `RepeaterRadioBuild` and `RoomRadioBuild` extended with
+    frequency, bandwidth, SF, CR, TX power, advert name, latitude, longitude, admin password
+    (room also optional guest password via `ROOM_PASSWORD` while preserving the legacy guest
+    argument); `SensorRadioBuild` and `SensorMesh.new_with_radio_build` added with the same
+    surface. Saved preferences override every field. No role-level `MAX_LORA_TX_POWER` clamp is
+    added because the pinned simple roles do not reference it.
+  - Tests cover the C++ fallback profile, the PlatformIO profile, `station_g2`, `heltec_v4`,
+    saved overrides, effective startup driver arguments/snapshots and decoded first-boot advert
+    identity for the production roles.
+- **ROLE ledger metadata** — `ROLE-REPEATER-0001` now lists `RepeaterRadioBuild` and
+  `RepeaterMesh.new_with_radio_build` (the room structs had been attached by mistake);
+  `ROLE-SENSOR-0002` lists the actual `SensorApp` trait instead of `SensorAppState` (declared in
+  `sensor_app.blood`); `ROLE-ROOM-0001` lists `RoomRadioBuild`/`RoomMesh.new_with_radio_build`;
+  `ROLE-SENSOR-0001` lists `SensorRadioBuild`/`SensorMesh.new_with_radio_build`; `ROLE-CHAT-0001`
+  lists `SecureChatRadioBuild`/`SecureChatMesh.new_with_radio`. Further attribution residue
+  removed: companion DataStore rows no longer claim the MyMesh flood-scope startup policy;
+  companion `main.cpp` notes no longer include `CMD_SET_CUSTOM_VAR` (recorded under
+  `ROLE-COMPANION-0003`, MyMesh.cpp:1858-1867); KISS notes say physical drivers are M5 and the
+  application loop is `KissModem.app_step`; TimeSeriesData rows describe only sample recording
+  and min/max/average (telemetry encoding belongs to `SensorMesh.cpp:232-262`).
+- **Contract prose** — repeater/room constructor summaries now say RX boost defaults to 0 unless
+  the build selects SX1262/SX1268; the CLI adapter descriptions say `set radio.rxgain` is parsed
+  by `CommonCli`, then the role calls the radio driver synchronously and persists preferences
+  before echoing the result (no longer listed as pre-executed before `CommonCli`).
+- **Evidence hygiene** — evidence logs record the worktree state at validation time; manifest and
+  `PARITY.md` updates made after the source commit may appear uncommitted during the test run and
+  are committed separately, while all Blood source/tests/evidence correspond to the recorded
+  tested source commit. The lint command in the evidence log lists each changed file once.

@@ -1,0 +1,28 @@
+# M4 review 11 fixes — full host validation, uncached (BLOOD_NO_VERDICT_CACHE=1)
+# date: 2027-01-02T02:57:39Z
+# tested tree commit: 643089bf30577f38f11b6aafc75b6a5b25428cb4
+# tested tree object: 9b54f0182259eac5bfac5e63de9f393138e65e0a
+# worktree clean at run: NO: M parity-manifest.json
+# compiler: blood 0.0.29 (store vintage #2fd8df65)  binary sha256 7a49cc47c4b08f3a7a0d497f702d7f3536d64f4c045f3f2abab7417ad911a6a4
+# compiler source (Blood-ESP32): a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b
+# upstream MeshCore pin: 0ec908371c9e3e6c9244edff323990cfcf794a88
+# provenance note: this tested source/test tree commit precedes the PR's later commits, which change only parity-manifest.json, docs/PARITY.md and this log — never source or tests.
+# review 11 scope: (B1) repeater/room build-selected RX boost: new RepeaterRadioBuild/RoomRadioBuild + new_with_radio_build seed rx_boosted_gain=0 unless USE_SX1262/USE_SX1268, then SX126X_RX_BOOSTED_GAIN if set else 1, before saved prefs (fem_rxgain stays 1); saved prefs override; final value applied once to driver at startup and reported by get radio.rxgain; tests neither radio, SX1262, SX1268, explicit 0/1, station_g2, saved overrides both directions, driver call value + CLI readback for both roles. (B2) ROLE metadata corrections: ROLE-REPEATER-0003 RateLimiter now single-counter RTC-seconds limiter with wrapping start+secs (not per-key/ms/wrap-safe); ROLE-ROOM-0003 destination names shared repeater_mesh.blood for RoleConsoleEthernet; ROLE-SENSOR-0005 destination names sensor_app.blood for SensorAppState/SensorConsole; ROLE-KISS-0003 no boot advert; companion constructor radio defaults + first-boot identity selection attributed to ROLE-COMPANION-0003 MyMesh.cpp (removed from ROLE-COMPANION-0005 main.cpp); stale counts companion_mesh 2721, KISS 24 fixed. Non-blocking: KISS exhaustion test reloads persisted 11th candidate and checks zero further draws; valid-seed test uses index 3; contract set radio.rxgain ordering rewritten (parse -> driver -> persist); review-8 GPS flag note qualified root platformio [sensor_base] + variants; repeater/room/sensor retry comments initial + <=10 retries (11 candidates, 11th saved).
+
+## TEST
+$ cd /home/ben/projects/MeshBlood && BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb test tests/unit/ tests/golden/
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+ok listed=0 picked=637 executed=637 passed=637 failed=0 skipped=0 refused=0
+
+## CHECK
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb check src/core/*.blood src/routing/*.blood src/roles/*.blood
+ok: check
+
+## LINT
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb lint src/roles/repeater_mesh.blood src/roles/room_mesh.blood src/roles/sensor_mesh.blood tests/unit/repeater_mesh_tests.blood tests/unit/room_mesh_tests.blood tests/unit/kiss_modem_tests.blood tests/unit/kiss_modem_tests.blood
+ok: 0 lint findings
+
+## LEDGER
+$ cd /home/ben/projects/MeshBlood && python3 tools/check_ledger.py --tree-root /home/ben/meshblood-work/meshcore-upstream
+ledger check ok: 988 entries, 128411 lines, statuses {'inventoried': 934, 'host verified': 54}

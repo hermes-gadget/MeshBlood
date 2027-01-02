@@ -360,6 +360,8 @@ priv fn sc_contact_at(i: u64) -> meshblood.core.ContactInfo {
         key[k] = ((i * 7u64 + k + 2u64) & 0xFFu64).to_u8()
         k += 1u64
     }
+    // The low byte repeats after 256 records; keep the high byte as well.
+    key[31u64] = (i >> 8u64).to_u8()
     c.id = meshblood.core.Identity.from_bytes(key)
     c.set_name("N${i.to_u32()}")
     if (i % 2u64) == 0u64 {
@@ -446,7 +448,8 @@ test "secure_chat: saved frequency and power override build while bandwidth SF a
     assert(meshblood.core.SecureChatRole.save_prefs(mut rig.role))
     let fs = sc_fs_clone(rig.role.chat.app.fs)
     let build = meshblood.core.SecureChatRadioBuild {
-        freq_mhz: 869.618f32, bw_khz: 62.5f32, sf: 8u8, cr: 7u8, tx_power_dbm: 7i8
+        freq_mhz: 869.618f32, bw_khz: 62.5f32, sf: 8u8, cr: 7u8, tx_power_dbm: 7i8,
+        max_contacts: 100u64, max_group_channels: 40u64
     }
     let restored = sc_radio_rig(move fs, move sc_console_enter(), 1u32, 1000u64, 1700000000u32, build)
     assert(restored.role.chat.app.prefs.freq == 869.618f32 && restored.role.chat.app.prefs.tx_power_dbm == 7i8)
@@ -1355,4 +1358,92 @@ test "secure_chat: the 100-contact capacity boundary rejects the 101st and round
     let raw2: Vec<u8> = sc_fs_get(rig2.role.chat.app.fs, "/contacts")
     assert(raw2.len() == 14000u64)
     assert(sc_bytes_eq(raw.view_of(), raw2.view_of()))
+}
+
+test "secure_chat: Heltec V4 terminal preserves 350 ordered contacts and rejects the 351st across restart" {
+    let build = meshblood.core.SecureChatRadioBuild.new()
+    build.max_contacts = 350u64
+    build.max_group_channels = 1u64
+    let rig = sc_first_radio(build)
+    meshblood.core.SecureChatRole.begin(mut rig.role)
+    assert(rig.role.chat.max_contacts == 350u64 && rig.role.chat.contacts.len() == 358u64)
+    rig.role.chat.app.prefs.freq = 433.5f32
+    assert(meshblood.core.SecureChatRole.save_prefs(mut rig.role))
+    let i: u64 = 0u64
+    while i < 350u64 {
+        sc_add_contact(mut rig, sc_contact_at(i))
+        i += 1u64
+    }
+    assert(!meshblood.core.BaseChatMesh.add_contact(mut rig.role.chat, sc_contact_at(350u64)))
+    assert(rig.role.chat.num_contacts == 358i64)
+    assert(meshblood.core.SecureChatRole.save_contacts(mut rig.role))
+    let raw = sc_fs_get(rig.role.chat.app.fs, "/contacts")
+    assert(raw.len() == 49000u64)
+    let fs = sc_fs_clone(rig.role.chat.app.fs)
+    let restored = sc_radio_rig(move fs, move ScConsole.new(), 5u32, 2000u64, 1700000000u32, build)
+    meshblood.core.SecureChatRole.begin(mut restored.role)
+    assert(restored.role.chat.app.prefs.freq == 433.5f32)
+    assert(restored.role.chat.max_contacts == 350u64 && restored.role.chat.num_contacts == 358i64)
+    assert(restored.role.chat.channels.len() == 1u64 && restored.role.public_idx == 0i64)
+    i = 0u64
+    while i < 350u64 {
+        let want = sc_contact_at(i)
+        let got = restored.role.chat.contacts[8u64 + i]
+        assert(sc_bytes_eq(got.id.pub_key, want.id.pub_key) && sc_bytes_eq(got.name, want.name))
+        assert(got.typ == want.typ && got.flags == want.flags)
+        assert(got.out_path_len == want.out_path_len && sc_bytes_eq(got.out_path, want.out_path))
+        assert(got.last_advert_timestamp == want.last_advert_timestamp)
+        assert(got.lastmod == 0u32 && got.gps_lat == 0i32 && got.gps_lon == 0i32)
+        i += 1u64
+    }
+    restored.role.chat.app.console.out.truncate(0u64)
+    sc_cmd(mut restored, "list 1")
+    assert(sc_out(restored).starts_with("   N349 - "))
+    sc_cmd(mut restored, "to N349")
+    assert(restored.role.chat.app.recipient_idx == 357i64)
+    assert(!meshblood.core.BaseChatMesh.add_contact(mut restored.role.chat, sc_contact_at(350u64)))
+    assert(meshblood.core.SecureChatRole.save_contacts(mut restored.role))
+    let again = sc_fs_get(restored.role.chat.app.fs, "/contacts")
+    assert(sc_bytes_eq(raw.view_of(), again.view_of()))
+
+    // A smaller build loads the prefix without rewriting the larger file on boot.
+    let small = sc_rig_with(sc_fs_clone(restored.role.chat.app.fs), move ScConsole.new(), 5u32, 2000u64, 1700000000u32)
+    meshblood.core.SecureChatRole.begin(mut small.role)
+    assert(small.role.chat.num_contacts == 108i64)
+    assert(meshblood.core.secure_chat_text(small.role.chat.contacts[107u64].name) == "N99")
+    let unchanged = sc_fs_get(small.role.chat.app.fs, "/contacts")
+    assert(sc_bytes_eq(raw.view_of(), unchanged.view_of()))
+}
+
+test "secure_chat: default 40 channels versus terminal Public only, rebuilt on boot" {
+    let rig = sc_rig()
+    meshblood.core.SecureChatRole.begin(mut rig.role)
+    assert(rig.role.chat.channels.len() == 40u64 && rig.role.public_idx == 0i64)
+    let other = "AQIDBAUGBwgJCgsMDQ4PEA=="
+    let idx: i64 = 1i64
+    while idx < 40i64 {
+        assert(meshblood.core.BaseChatMesh.add_channel(mut rig.role.chat, "Other", other) == idx)
+        idx += 1i64
+    }
+    assert(meshblood.core.BaseChatMesh.add_channel(mut rig.role.chat, "Extra", other) == -1i64)
+    let second = meshblood.core.ChannelDetails.new()
+    assert(meshblood.core.BaseChatMesh.get_channel(rig.role.chat, 1i64, mut second))
+    assert(meshblood.core.BaseChatMesh.find_channel_idx(rig.role.chat, second.channel) == 1i64)
+    assert(meshblood.core.SecureChatRole.save_prefs(mut rig.role))
+    assert(meshblood.core.SecureChatRole.save_contacts(mut rig.role))
+    let build = meshblood.core.SecureChatRadioBuild.new()
+    build.max_group_channels = 1u64
+    let fs = sc_fs_clone(rig.role.chat.app.fs)
+    let one = sc_radio_rig(move fs, move ScConsole.new(), 5u32, 2000u64, 1700000000u32, build)
+    meshblood.core.SecureChatRole.begin(mut one.role)
+    assert(one.role.chat.channels.len() == 1u64 && one.role.public_idx == 0i64)
+    assert(meshblood.core.BaseChatMesh.add_channel(mut one.role.chat, "Other", other) == -1i64)
+    assert(!meshblood.core.BaseChatMesh.set_channel(mut one.role.chat, 1i64, second))
+    assert(meshblood.core.BaseChatMesh.find_channel_idx(one.role.chat, second.channel) == -1i64)
+    let ch = meshblood.core.ChannelDetails.new()
+    assert(!meshblood.core.BaseChatMesh.get_channel(one.role.chat, 1i64, mut ch))
+    assert(meshblood.core.BaseChatMesh.get_channel(one.role.chat, 0i64, mut ch))
+    assert(one.role.chat.num_channels == 1i64 && meshblood.core.secure_chat_text(ch.name) == "Public")
+    assert(ch.channel.hash[0u64] == 17u8)
+    assert(meshblood.core.BaseChatMesh.find_channel_idx(one.role.chat, ch.channel) == 0i64)
 }

@@ -629,16 +629,8 @@ pub fn RoomMesh.new_with_radio_build<F: meshblood.core.FileStore + RoomFileOps, 
     p.gps.node_lat = build.advert_lat
     p.gps.node_lon = build.advert_lon
     p.power.adc_multiplier = 0.0f32
-    if build.advert_name.is_empty() {
-        meshblood.core.str_helper_strncpy(mut p.node_name, ROOM_ADVERT_NAME)
-    } else {
-        meshblood.core.str_helper_strncpy(mut p.node_name, build.advert_name)
-    }
-    if build.admin_password.is_empty() {
-        meshblood.core.str_helper_strncpy(mut p.password, ROOM_ADMIN_PASSWORD)
-    } else {
-        meshblood.core.str_helper_strncpy(mut p.password, build.admin_password)
-    }
+    meshblood.core.str_helper_strncpy(mut p.node_name, build.advert_name)
+    meshblood.core.str_helper_strncpy(mut p.password, build.admin_password)
     // The legacy guest_password argument supplies ROOM_PASSWORD only when absent here.
     if build.room_password is .Some(guest) {
         meshblood.core.str_helper_strncpy(mut p.guest_password, guest)

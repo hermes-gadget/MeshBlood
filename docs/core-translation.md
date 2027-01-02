@@ -4872,7 +4872,7 @@ immediately after the `BaseChatMesh` call returns (so the file is already update
 | `StdRNG::begin(millis())` before the `ENTER` identity draw | M5 RNG binding (see D7) |
 | `rtc_clock.tick()` in `loop()` | M5 RTC binding (`SecureChatClock` is the RTClib-equivalent clock; `tick()`/RTClib itself is outside the pinned tree) |
 | `ENABLE_ADVERT_ON_BOOT == 1`: `the_mesh.sendSelfAdvert(1200)` | Handled by `SecureChatNode.begin`: when `role.advert_on_boot` (default true) it creates the advert and queues it flood at 1200 ms against the startup clock. M5 must NOT call `send_self_advert` separately (that would double-send). |
-| `setup()` order | M5 driver: Serial/board/watchdog/radio/RNG/FS → `SecureChatNode.begin(mut node)` (includes the boot advert when `advert_on_boot`) → radio params from getters → `SecureChatRole.show_welcome(mut role)`; `loop()` → `SecureChatNode.app_step(mut node)` (mesh step → RTC tick → watchdog when `has_external_watchdog`) |
+| `setup()` order | M5 driver: Serial/board/watchdog/radio/RNG/FS → `SecureChatNode.begin(mut node)` (applies the effective radio configuration once — build-selected BW/SF/CR overlaid with saved frequency/TX power — then includes the boot advert when `advert_on_boot`) → `SecureChatRole.show_welcome(mut role)`; `loop()` → `SecureChatNode.app_step(mut node)` (mesh step → RTC tick → watchdog when `has_external_watchdog`). No second radio application: upstream applies radio params, prints showWelcome, then queues the advert (main.cpp:596-603); Blood queues the advert inside `begin` and prints the welcome immediately after, the only remaining ordering difference. |
 
 ## 9. Deviations from upstream (all documented at the site)
 
@@ -5777,12 +5777,13 @@ role loops are now production host-tested code:
   sensor flags and define `ENV_INCLUDE_GPS=1` (e.g. `variants/heltec_v4/platformio.ini`) select
   the enabled policy — per-board effective configuration is an M5 binding input.
 - **Secure-chat startup ordering (documented deviation)**: upstream setup applies radio
-  parameters, prints `showWelcome()`, then queues the boot advert. `SecureChatNode.begin` creates
-  and queues the 1,200 ms flood advert at its existing startup point, before M5's radio-parameter
-  application and `show_welcome` call. The advert payload is built from identity/name/lat/lon
-  preferences (not radio parameters), and the call cannot move until the transport exists; M5
-  must apply radio parameters and print the welcome immediately after `begin`, before the first
-  loop pass.
+  parameters, prints `showWelcome()`, then queues the boot advert (main.cpp:596-603).
+  `SecureChatNode.begin` applies the effective radio configuration **once** (build-selected
+  BW/SF/CR overlaid with saved frequency/TX power) and then creates and queues the 1,200 ms
+  flood boot advert. The advert payload is built from identity/name/lat/lon preferences (not
+  radio parameters). `show_welcome` remains a caller/M5 call immediately after `begin`, so the
+  only remaining difference is that the welcome prints after the advert was queued rather than
+  before it; M5 must NOT apply radio parameters again.
 - **M5 adapter obligations**: companion's `platform.has_guard()` is the effective GPS-guard
   capability and must include both compile-time availability (`GPS_GUARD`) and runtime provider
   presence, matching `guard_configured` in the other roles. Repeated `CompanionNode.start_interface`
@@ -5921,3 +5922,54 @@ role loops are now production host-tested code:
   `PARITY.md` updates made after the source commit may appear uncommitted during the test run and
   are committed separately, while all Blood source/tests/evidence correspond to the recorded
   tested source commit. The lint command in the evidence log lists each changed file once.
+
+## Controller contract update — M4 review 13 fixes (supersedes earlier statements where they conflict)
+
+- **Companion `OFFLINE_QUEUE_SIZE`** (`MyMesh.h:61-62,253-254`; `MyMesh.cpp:225-245`): build input
+  `offline_queue_size` in `CompanionRadioBuild` (default 16; heltec_v4 and station_g2 BLE/Wi-Fi
+  companion envs select 256; USB variants keep 16). Queue storage is heap-reserved for the selected
+  capacity; behaviour matches upstream: append until full; at capacity evict the oldest channel
+  message (shifting later frames) and append the new frame; if no channel message exists drop the
+  new frame without changing the queue; FIFO order preserved by get-from-queue. Tests cover
+  capacities 16/128/256, first over-capacity frame, oldest-channel eviction (mixed direct/channel),
+  all-direct rejection and retrieval order.
+- **Companion `MAX_CONTACTS`** (`MyMesh.h:57-58`; variants heltec_v4/station_g2 select 350):
+  `CompanionRadioBuild.max_contacts` (default 100) propagates to `BaseChatMesh` capacity,
+  `CompanionDataStore` contact limit/read/save/migration via `DataStoreHost.contact_capacity()`
+  and `CompanionDataStore.new_with_build()`, contact allocation and device-query reply
+  (`MAX_CONTACTS / 2`: 50 default, 175 at 350). Contact reads/saves/migration support 350
+  permanent records (53,200 bytes at 152 bytes/record), excluding transient contacts. Tests cover
+  device query bytes, 100/350 full-roster save→restart→load order, overflow at 101/351 and legacy
+  migration.
+- **Companion TX power wire coverage**: command-frame tests assert the self-info maximum TX power
+  byte at 19/20/22 dBm (station_g2/default/heltec_v4) and `CMD_SET_RADIO_TX_POWER` acceptance at
+  the ceiling and rejection above it, using the same shared effective maximum as startup.
+- **Secure-chat capacities**: `SecureChatRadioBuild.max_contacts` (default 100; heltec_v4 terminal
+  chat selects 350) and `max_group_channels` (default fallback 40; heltec_v4 terminal chat selects
+  1) propagate to `BaseChatMesh` at construction, allocation, list/query and contacts persistence.
+  Contacts records are 140 bytes upstream: reads/saves now use capacity-sized heap buffers
+  (14,000 bytes at 100, 49,000 bytes at 350) instead of a fixed 16 KiB read. Tests cover 350
+  ordered restart, overflow at 351, re-save, preference preservation, smaller-build loading,
+  list/query and 40-vs-1 channel behaviour (Public recreated at boot as upstream does).
+- **Secure-chat startup (single radio application)**: `SecureChatNode.begin` applies the effective
+  radio configuration once (build-selected BW/SF/CR overlaid with saved frequency/TX power) and
+  then queues the 1,200 ms flood boot advert. The old "apply radio params after begin before
+  welcome" setup recipe is retired everywhere (contract table and deviation section, gate,
+  ledger); `show_welcome` remains a caller/M5 call immediately after `begin`, so the only
+  remaining upstream ordering difference is welcome output after the advert was queued rather
+  than before it (upstream main.cpp:596-603 params→welcome→advert). M5 must NOT apply radio
+  parameters again.
+- **Build-input empty strings**: repeater/room/sensor constructors now copy the build
+  `advert_name`/`admin_password` strings verbatim (empty string is a valid explicit value, as
+  upstream macro copy does); `Build.new()` carries the role fallback defaults.
+- **Fallback-only constants**: upstream timing/firmware strings (`SERVER_RESPONSE_DELAY`,
+  `TXT_ACK_DELAY`, sensor read intervals, firmware version/date, `MAX_NEIGHBOURS`, etc.) are not
+  active variant overrides in the pinned tree; they remain hard-coded to the pinned C++ fallback
+  values and are explicitly fallback-only, not build-selectable inputs.
+- **Metadata and residue**: stale counts fixed (companion mesh 2746 lines after this revision,
+  secure chat 25 tests); attribution separated between role files and `main.cpp` composition
+  (companion mDNS policy in main.cpp; repeater/room console/Ethernet routing and boot scheduling
+  in main.cpp; sensor GPS startup preference application in SensorMesh.cpp:965); contract RX
+  boost defaults and rxgain ordering prose already corrected; evidence hygiene wording updated;
+  Heltec V4 repeater profile test resets the build RX boost override to 1 and asserts the driver
+  value.

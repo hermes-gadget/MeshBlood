@@ -819,16 +819,8 @@ pub fn SensorMesh.new_with_radio_build<F: meshblood.core.FileStore + SensorFileO
     p.gps.values.advert_loc_policy = meshblood.core.ADVERT_LOC_PREFS
     p.gps.node_lat = build.advert_lat
     p.gps.node_lon = build.advert_lon
-    if build.advert_name.is_empty() {
-        meshblood.core.str_helper_strncpy(mut p.node_name, SENSOR_ADVERT_NAME)
-    } else {
-        meshblood.core.str_helper_strncpy(mut p.node_name, build.advert_name)
-    }
-    if build.admin_password.is_empty() {
-        meshblood.core.str_helper_strncpy(mut p.password, SENSOR_ADMIN_PASSWORD)
-    } else {
-        meshblood.core.str_helper_strncpy(mut p.password, build.admin_password)
-    }
+    meshblood.core.str_helper_strncpy(mut p.node_name, build.advert_name)
+    meshblood.core.str_helper_strncpy(mut p.password, build.admin_password)
 
     let stack: [i64; 8] = [0i64; 8]
     let mpi: [i64; 24] = [0i64; 24]

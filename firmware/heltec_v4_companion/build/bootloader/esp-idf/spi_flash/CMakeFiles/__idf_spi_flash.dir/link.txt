@@ -1,0 +1,2 @@
+llvm-ar qc libspi_flash.a CMakeFiles/__idf_spi_flash.dir/spi_flash_wrap.c.obj
+llvm-ranlib libspi_flash.a

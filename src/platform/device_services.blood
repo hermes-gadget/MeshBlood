@@ -1,0 +1,88 @@
+namespace meshblood.platform;
+
+pub struct DeviceRng { pub state: u64 }
+pub fn DeviceRng.new(seed: u64) -> DeviceRng {
+    DeviceRng { state: if seed == 0u64 { 0x9E3779B97F4A7C15u64 } else { seed } }
+}
+impl meshblood.core.Rng for DeviceRng {
+    fn random(mut g: Self, mut dest: [u8]) {
+        let i: u64 = 0u64
+        while i < dest.len() {
+            g.state = g.state ^ (g.state << 13u64)
+            g.state = g.state ^ (g.state >> 7u64)
+            g.state = g.state ^ (g.state << 17u64)
+            dest[i] = (g.state >> 24u64).to_u8()
+            i += 1u64
+        }
+    }
+}
+
+pub struct DeviceClock { pub now_ms: u64 }
+pub fn DeviceClock.new() -> DeviceClock { DeviceClock { now_ms: 0u64 } }
+impl meshblood.core.MillisecondClock for DeviceClock {
+    fn get_millis(mut c: Self) -> u64 { c.now_ms }
+}
+
+@derive(Copy)
+pub struct DeviceAir { pub ms_per_byte: u32 }
+pub fn DeviceAir.new() -> DeviceAir { DeviceAir { ms_per_byte: 8u32 } }
+impl meshblood.core.AirtimeEstimator for DeviceAir {
+    fn get_est_airtime_for(s: Self, len: i64) -> u32 {
+        if len <= 0i64 { 0u32 } else { len.to_u32() * s.ms_per_byte }
+    }
+}
+
+pub struct DeviceListener {}
+pub fn DeviceListener.new() -> DeviceListener { DeviceListener {} }
+impl meshblood.core.MeshEventListener for DeviceListener {
+    fn on_message_recv(mut l: Self, mut pkt: meshblood.core.Packet, from: meshblood.core.ContactInfo, txt_type: u8, sender_timestamp: u32, text: [u8]) {
+        let _ = pkt
+        let _ = from
+        let _ = txt_type
+        let _ = sender_timestamp
+        let _ = text
+    }
+    fn on_channel_message_recv(mut l: Self, mut pkt: meshblood.core.Packet, mut channel_details: meshblood.core.ChannelDetails, text: [u8]) {
+        let _ = pkt
+        let _ = channel_details
+        let _ = text
+    }
+    fn on_queue_size_changed(mut l: Self, msgcount: i64) { let _ = msgcount }
+    fn on_discovered_contact(mut l: Self, mut contact: meshblood.core.ContactInfo, is_new: bool, path_len: u8, path: [u8]) {
+        let _ = contact
+        let _ = is_new
+        let _ = path_len
+        let _ = path
+    }
+    fn on_control_data_recv(mut l: Self, pkt: meshblood.core.Packet) { let _ = pkt }
+    fn on_channel_data_recv(mut l: Self, mut pkt: meshblood.core.Packet, channel: meshblood.core.GroupChannel, data_type: u16, data: [u8]) {
+        let _ = pkt
+        let _ = channel
+        let _ = data_type
+        let _ = data
+    }
+    fn on_ack_recv(mut l: Self, ack_crc: u32) { let _ = ack_crc }
+    fn on_unhandled_request(mut l: Self, contact: meshblood.core.ContactInfo, sender_timestamp: u32, data: [u8], mut reply: [u8]) -> u8 {
+        let _ = contact
+        let _ = sender_timestamp
+        let _ = data
+        let _ = reply
+        0u8
+    }
+    fn on_unhandled_response(mut l: Self, from: meshblood.core.ContactInfo, tag: u32, data: [u8]) -> bool {
+        let _ = from
+        let _ = tag
+        let _ = data
+        false
+    }
+    fn on_trace_recv(mut l: Self, mut pkt: meshblood.core.Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8) {
+        let _ = pkt
+        let _ = tag
+        let _ = auth_code
+        let _ = flags
+        let _ = path_snrs
+        let _ = path_hashes
+        let _ = path_len
+    }
+    fn on_raw_data_recv(mut l: Self, mut pkt: meshblood.core.Packet) { let _ = pkt }
+}

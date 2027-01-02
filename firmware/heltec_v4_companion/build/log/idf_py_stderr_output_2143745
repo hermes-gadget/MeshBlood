@@ -1,0 +1,6 @@
+Command: make -j 14 all
+Error: app partition is too small for binary meshblood_companion.bin size 0x795c10:
+  - Part 'factory' 0/0 @ 0x10000 size 0x400000 (overflow 0x395c10)
+make[2]: *** [CMakeFiles/app_check_size.dir/build.make:70: CMakeFiles/app_check_size] Error 1
+make[1]: *** [CMakeFiles/Makefile2:4986: CMakeFiles/app_check_size.dir/all] Error 2
+make: *** [Makefile:136: all] Error 2

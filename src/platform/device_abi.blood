@@ -1,0 +1,23 @@
+namespace meshblood.platform;
+
+// Narrow platform ABI implemented by firmware/heltec_v4_companion/main/main.c.
+// Only vendor SDK calls and byte transport belong here; all MeshBlood policy
+// remains in Blood. Lengths are u32 because the Xtensa windowed ABI does not
+// pass 64-bit FFI scalars in the registers ESP-IDF C expects (M5 probe).
+extern service DeviceAbi {
+    fn board_init() -> i32 = "mb_board_init";
+    fn reset_reason() -> u32 = "mb_reset_reason";
+    fn millis() -> u32 = "mb_millis";
+    fn delay_ms(ms: u32) = "mb_delay_ms";
+    fn random(@ptr out: [u8], len: u32) = "mb_random";
+    fn serial_write(@ptr data: [u8], len: u32) -> i32 = "mb_serial_write";
+    fn serial_read(@ptr out: [u8], cap: u32) -> i32 = "mb_serial_read";
+    fn serial_connected() -> i32 = "mb_serial_connected";
+    fn fs_read(@ptr path: [u8], path_len: u32, @ptr out: [u8], cap: u32) -> i32 = "mb_fs_read";
+    fn fs_write(@ptr path: [u8], path_len: u32, @ptr data: [u8], data_len: u32) -> i32 = "mb_fs_write";
+    fn fs_exists(@ptr path: [u8], path_len: u32) -> i32 = "mb_fs_exists";
+    fn fs_remove(@ptr path: [u8], path_len: u32) -> i32 = "mb_fs_remove";
+    fn fs_clear() -> i32 = "mb_fs_clear";
+    fn battery_mv() -> u32 = "mb_battery_mv";
+    fn reboot() = "mb_reboot"
+}

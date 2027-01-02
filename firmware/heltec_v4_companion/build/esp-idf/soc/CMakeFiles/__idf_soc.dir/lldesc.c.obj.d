@@ -1,0 +1,26 @@
+esp-idf/soc/CMakeFiles/__idf_soc.dir/lldesc.c.obj: \
+  /home/ben/meshblood-work/idf-6.1.1/components/soc/lldesc.c \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/stddef.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_header_macro.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_ptrdiff_t.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_size_t.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_wchar_t.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_null.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_nullptr_t.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_unreachable.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_max_align_t.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_offsetof.h \
+  /home/ben/meshblood-work/idf-6.1.1/components/soc/include/soc/lldesc.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/stdbool.h \
+  /home/ben/meshblood-work/idf-6.1.1/components/esp_rom/include/esp_rom_lldesc.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/stdint.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/stdint.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/machine/_default_types.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/sys/features.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/_newlib_version.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/sys/_intsup.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/sys/_stdint.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/sys/queue.h \
+  /home/ben/meshblood-work/idf-6.1.1/components/esp_libc/platform_include/sys/cdefs.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/sys/cdefs.h \
+  /home/ben/projects/MeshBlood/firmware/heltec_v4_companion/build/config/sdkconfig.h

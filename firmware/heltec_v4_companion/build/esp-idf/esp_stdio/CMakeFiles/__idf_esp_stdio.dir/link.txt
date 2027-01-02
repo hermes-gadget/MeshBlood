@@ -1,0 +1,2 @@
+llvm-ar qc libesp_stdio.a CMakeFiles/__idf_esp_stdio.dir/stdio_port.c.obj CMakeFiles/__idf_esp_stdio.dir/stdio_simple.c.obj CMakeFiles/__idf_esp_stdio.dir/stdio_syscalls_simple.c.obj CMakeFiles/__idf_esp_stdio.dir/stdio_vfs.c.obj
+llvm-ranlib libesp_stdio.a

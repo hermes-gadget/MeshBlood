@@ -3,4 +3,5 @@
 Package {
     name: "meshblood"
     src: "."
+    ffi: Ffi { symbols: ["mb_*", "meshblood_firmware_run"] }
 }

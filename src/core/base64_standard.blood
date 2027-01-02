@@ -1,0 +1,55 @@
+namespace meshblood.core;
+
+// Standard-base64 decoder for the Channel PSK field. The upstream translation
+// calls std.enc.base64_decode_into, but the SIMD-oriented std implementation
+// lowers to a very large single function on ESP32-S3 (M5 link/l32r limit).
+// This scalar decoder keeps standard base64 semantics for channel setup.
+priv fn b64_value(c: u8) -> i32 {
+    if c >= 65u8 && c <= 90u8 { return c.to_i32() - 65i32 }
+    if c >= 97u8 && c <= 122u8 { return c.to_i32() - 97i32 + 26i32 }
+    if c >= 48u8 && c <= 57u8 { return c.to_i32() - 48i32 + 52i32 }
+    if c == 43u8 { return 62i32 }
+    if c == 47u8 { return 63i32 }
+    if c == 61u8 { return -2i32 }
+    -1i32
+}
+
+pub fn base64_standard_decode(s: [u8], mut out: [u8]) -> u64 {
+    if s.len() == 0u64 { return 0u64 }
+    if (s.len() % 4u64) != 0u64 { return 0u64 }
+    let i: u64 = 0u64
+    let o: u64 = 0u64
+    while i < s.len() {
+        let v0: i32 = b64_value(s[i])
+        let v1: i32 = b64_value(s[i + 1u64])
+        let v2: i32 = b64_value(s[i + 2u64])
+        let v3: i32 = b64_value(s[i + 3u64])
+        if v0 < 0i32 || v1 < 0i32 { return 0u64 }
+        if v2 == -2i32 {
+            if v3 != -2i32 || (v1 & 15i32) != 0i32 { return 0u64 }
+            if o + 1u64 > out.len() { return 0u64 }
+            out[o] = ((v0 << 2i32) | (v1 >> 4i32)).to_u8()
+            o += 1u64
+            if i + 4u64 != s.len() { return 0u64 }
+            return o
+        }
+        if v2 < 0i32 { return 0u64 }
+        if v3 == -2i32 {
+            if (v2 & 3i32) != 0i32 { return 0u64 }
+            if o + 2u64 > out.len() { return 0u64 }
+            out[o] = ((v0 << 2i32) | (v1 >> 4i32)).to_u8()
+            out[o + 1u64] = (((v1 & 15i32) << 4i32) | (v2 >> 2i32)).to_u8()
+            o += 2u64
+            if i + 4u64 != s.len() { return 0u64 }
+            return o
+        }
+        if v3 < 0i32 { return 0u64 }
+        if o + 3u64 > out.len() { return 0u64 }
+        out[o] = ((v0 << 2i32) | (v1 >> 4i32)).to_u8()
+        out[o + 1u64] = (((v1 & 15i32) << 4i32) | (v2 >> 2i32)).to_u8()
+        out[o + 2u64] = (((v2 & 3i32) << 6i32) | v3).to_u8()
+        o += 3u64
+        i += 4u64
+    }
+    o
+}

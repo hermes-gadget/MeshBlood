@@ -1,0 +1,40 @@
+namespace meshblood.platform;
+
+// First-boot Heltec V4 radio binding: RF transmit is disabled. The SX1262
+// register/SPI driver follows in the radio slice; until then every transmit
+// request is refused and no GPIO or SPI line is driven.
+pub struct DeviceRadio { pub seed: u32 }
+pub fn DeviceRadio.new() -> DeviceRadio { DeviceRadio { seed: 1u32 } }
+
+impl meshblood.core.Radio for DeviceRadio {
+    fn begin(mut r: Self) {}
+    fn recv_raw(mut r: Self, mut bytes: [u8], sz: i64) -> i64 { let _ = bytes
+        let _ = sz
+        0i64 }
+    fn get_est_airtime_for(r: Self, len_bytes: i64) -> u32 {
+        if len_bytes <= 0i64 { 0u32 } else { len_bytes.to_u32() * 8u32 }
+    }
+    fn packet_score(r: Self, snr: f32, packet_len: i64) -> f32 { let _ = snr
+        let _ = packet_len
+        0.0f32 }
+    fn start_send_raw(mut r: Self, bytes: [u8], len: i64) -> bool { let _ = bytes
+        let _ = len
+        false }
+    fn is_send_complete(mut r: Self) -> bool { true }
+    fn on_send_finished(mut r: Self) {}
+    fn r#loop(mut r: Self) {}
+    fn get_noise_floor(r: Self) -> i64 { -100i64 }
+    fn trigger_noise_floor_calibrate(mut r: Self, threshold: i64) { let _ = threshold }
+    fn set_cad_enabled(mut r: Self, enable: bool) { let _ = enable }
+    fn reset_agc(mut r: Self) {}
+    fn is_in_recv_mode(r: Self) -> bool { true }
+    fn is_receiving(mut r: Self) -> bool { false }
+    fn get_last_rssi(r: Self) -> f32 { -100.0f32 }
+    fn get_last_snr(r: Self) -> f32 { 0.0f32 }
+}
+
+impl meshblood.core.AirtimeEstimator for DeviceRadio {
+    fn get_est_airtime_for(s: Self, len: i64) -> u32 {
+        if len <= 0i64 { 0u32 } else { len.to_u32() * 8u32 }
+    }
+}

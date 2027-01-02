@@ -1,0 +1,2 @@
+llvm-ar qc libplatform.a CMakeFiles/platform.dir/memory_buffer_alloc.c.obj CMakeFiles/platform.dir/platform.c.obj CMakeFiles/platform.dir/platform_util.c.obj CMakeFiles/platform.dir/threading.c.obj
+llvm-ranlib libplatform.a

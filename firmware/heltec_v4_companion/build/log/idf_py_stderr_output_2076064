@@ -1,0 +1,25 @@
+Command: make -j 14 all
+NOTE: /home/ben/meshblood-work/idf-6.1.1/components/bootloader/Kconfig.projbuild:383: Deprecation notice: hex literal '0' without '0x' prefix detected. In the next major version, hex literals will be required to have a '0x' prefix.
+NOTE: /home/ben/meshblood-work/idf-6.1.1/components/bootloader/Kconfig.projbuild:423: Deprecation notice: hex literal '0' without '0x' prefix detected. In the next major version, hex literals will be required to have a '0x' prefix.
+NOTE: /home/ben/meshblood-work/idf-6.1.1/components/esp_hw_support/./lowpower/port/esp32p4/Kconfig.p4_rev3_mspi_workaround:6: Deprecation notice: hex literal '0' without '0x' prefix detected. In the next major version, hex literals will be required to have a '0x' prefix.
+NOTE: /home/ben/meshblood-work/idf-6.1.1/components/esp_system/./port/soc/esp32s3/Kconfig.memory:21: Deprecation notice: hex literal '0' without '0x' prefix detected. In the next major version, hex literals will be required to have a '0x' prefix.
+NOTE: Kconfig parser version: 1
+NOTE: Kconfig defaults policy: use sdkconfig
+NOTE: Status: Finished successfully
+CMake Warning at /home/ben/meshblood-work/idf-6.1.1/components/esp_common/project_include.cmake:12 (message):
+  Building ESP-IDF with clang is an experimental feature and is not yet
+  officially supported.
+Call Stack (most recent call first):
+  /home/ben/meshblood-work/idf-6.1.1/tools/cmake/build.cmake:519 (include)
+  /home/ben/meshblood-work/idf-6.1.1/tools/cmake/build.cmake:836 (__build_process_project_includes)
+  /home/ben/meshblood-work/idf-6.1.1/tools/cmake/project.cmake:868 (idf_build_process)
+  CMakeLists.txt:88 (project)
+
+
+/home/ben/projects/MeshBlood/firmware/heltec_v4_companion/main/main.c:13:10: fatal error: 'esp_reset_reason.h' file not found
+   13 | #include "esp_reset_reason.h"
+      |          ^~~~~~~~~~~~~~~~~~~~
+1 error generated.
+make[2]: *** [esp-idf/main/CMakeFiles/__idf_main.dir/build.make:79: esp-idf/main/CMakeFiles/__idf_main.dir/main.c.obj] Error 1
+make[1]: *** [CMakeFiles/Makefile2:9558: esp-idf/main/CMakeFiles/__idf_main.dir/all] Error 2
+make: *** [Makefile:136: all] Error 2

@@ -1,0 +1,123 @@
+namespace meshblood.platform;
+
+// USB Serial/JTAG companion transport with the upstream ArduinoSerialInterface
+// framing: device frames start '>' + u16 LE length; host frames start '<'.
+// Trait methods are pure: the firmware shell pumps bytes to and from the USB
+// driver around each role step.
+pub struct DeviceSerial {
+    pub enabled: bool,
+    pub online: bool,
+    pub state: u8,
+    pub frame_len: u32,
+    pub rx_len: u32,
+    pub rx_buf: [u8; 176],
+    pub rx: Vec<u8>,
+    pub rx_pos: u64,
+    pub tx: Vec<u8>
+}
+
+pub fn DeviceSerial.new() -> DeviceSerial {
+    DeviceSerial { enabled: false, online: false, state: 0u8, frame_len: 0u32, rx_len: 0u32, rx_buf: [0u8; 176], rx: [], rx_pos: 0u64, tx: [] }
+}
+
+impl meshblood.core.CompanionSerialEndpoint for DeviceSerial {
+    fn begin(mut p: Self, setup: meshblood.core.CompanionInterfaceSetup) {
+        let _ = setup
+        p.enabled = true
+    }
+}
+
+impl meshblood.core.BaseSerialInterface for DeviceSerial {
+    fn enable(mut s: Self) {
+        s.enabled = true
+        s.state = 0u8
+        s.frame_len = 0u32
+        s.rx_len = 0u32
+    }
+    fn disable(mut s: Self) { s.enabled = false }
+    fn is_enabled(s: Self) -> bool { s.enabled }
+    fn is_connected(s: Self) -> bool { s.enabled && s.online }
+    fn r#loop(mut s: Self) {}
+    fn is_write_busy(s: Self) -> bool { false }
+    fn write_frame(mut s: Self, src: [u8], len: u64) -> u64 {
+        if !s.enabled || len > meshblood.core.MAX_FRAME_SIZE || len > src.len() { return 0u64 }
+        s.tx.push(62u8)
+        s.tx.push((len & 255u64).to_u8())
+        s.tx.push((len >> 8u64).to_u8())
+        let i: u64 = 0u64
+        while i < len {
+            s.tx.push(src[i])
+            i += 1u64
+        }
+        len
+    }
+    fn check_recv_frame(mut s: Self, mut dest: [u8]) -> u64 {
+        if !s.enabled { return 0u64 }
+        while s.rx_pos < s.rx.len() {
+            let c: u8 = s.rx[s.rx_pos]
+            s.rx_pos += 1u64
+            if s.state == 0u8 {
+                if c == 60u8 { s.state = 1u8 }
+            } else if s.state == 1u8 {
+                s.frame_len = c.to_u32()
+                s.state = 2u8
+            } else if s.state == 2u8 {
+                s.frame_len = s.frame_len | (c.to_u32() << 8u32)
+                s.rx_len = 0u32
+                s.state = if s.frame_len > 0u32 { 3u8 } else { 0u8 }
+            } else {
+                if s.rx_len < 176u32 { s.rx_buf[s.rx_len.to_u64()] = c }
+                s.rx_len += 1u32
+                if s.rx_len >= s.frame_len {
+                    let take: u64 = std.num.min(s.frame_len.to_u64(), 176u64)
+                    let copy: u64 = std.num.min(take, dest.len())
+                    let i: u64 = 0u64
+                    while i < copy {
+                        dest[i] = s.rx_buf[i]
+                        i += 1u64
+                    }
+                    s.state = 0u8
+                    return copy
+                }
+            }
+        }
+        0u64
+    }
+}
+
+// Shell-side byte pump. Only firmware main (which holds DeviceAbi) calls these.
+pub fn device_serial_pump_in(mut s: DeviceSerial) needs { DeviceAbi } {
+    if s.rx_pos >= s.rx.len() {
+        s.rx = []
+        s.rx_pos = 0u64
+    }
+    let buf: [u8; 128] = [0u8; 128]
+    let n: i32 = DeviceAbi.serial_read(buf, 128u32)
+    if n > 0i32 {
+        let k: u32 = 0u32
+        while k < n.to_u32() {
+            s.rx.push(buf[k.to_u64()])
+            k += 1u32
+        }
+    }
+    s.online = DeviceAbi.serial_connected() == 1i32
+}
+
+pub fn device_serial_pump_out(mut s: DeviceSerial) needs { DeviceAbi } {
+    while s.tx.len() > 0u64 {
+        let n: i32 = DeviceAbi.serial_write(s.tx.view_of(), s.tx.len().to_u32())
+        if n <= 0i32 { return }
+        let take: u64 = n.to_u64()
+        if take >= s.tx.len() {
+            s.tx = []
+        } else {
+            let rest: Vec<u8> = []
+            let i: u64 = take
+            while i < s.tx.len() {
+                rest.push(s.tx[i])
+                i += 1u64
+            }
+            s.tx = rest
+        }
+    }
+}

@@ -1,0 +1,199 @@
+namespace meshblood.platform;
+
+// Pure in-memory file table for the Heltec V4 first-boot slice. Trait methods
+// cannot hold FFI services, so the firmware shell loads known files from NVS
+// before the role runs and flushes dirty entries after each step; the role
+// still sees normal MeshBlood/FileStore semantics.
+pub struct DeviceFile {
+    pub path: str,
+    pub data: Vec<u8>,
+    pub dirty: bool
+}
+
+priv fn ds_path_bytes(path: str) -> Vec<u8> {
+    let b: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < path.len() {
+        b.push(path.byte(i))
+        i += 1u64
+    }
+    b
+}
+
+pub struct DeviceFileStore {
+    pub primary_id: u64,
+    pub files: Vec<DeviceFile>,
+    pub deleted: Vec<str>,
+    pub clear_all: bool,
+    pub dirty: bool
+}
+
+pub fn DeviceFileStore.new() -> DeviceFileStore {
+    DeviceFileStore { primary_id: 1u64, files: [], deleted: [], clear_all: false, dirty: false }
+}
+
+priv fn ds_find_index(files: Vec<DeviceFile>, path: str) -> i64 {
+    let i: u64 = 0u64
+    while i < files.len() {
+        if files[i].path == path { return i.to_i64() }
+        i += 1u64
+    }
+    -1i64
+}
+
+impl meshblood.core.FileStore for DeviceFileStore {
+    fn mkdir(mut s: Self, path: str) -> bool { let _ = path
+        true }
+    fn exists(s: Self, path: str) -> bool { ds_find_index(s.files, path) >= 0i64 }
+    fn read_file(mut s: Self, path: str, mut dest: [u8]) -> u64 {
+        let i: i64 = ds_find_index(s.files, path)
+        if i < 0i64 { return 0u64 }
+        let src: Vec<u8> = s.files[i.to_u64()].data.clone()
+        let n: u64 = std.num.min(dest.len(), src.len())
+        let j: u64 = 0u64
+        while j < n {
+            dest[j] = src[j]
+            j += 1u64
+        }
+        n
+    }
+    fn write_file(mut s: Self, path: str, data: [u8]) -> bool {
+        let b: Vec<u8> = []
+        for x in data { b.push(x) }
+        let i: i64 = ds_find_index(s.files, path)
+        if i >= 0i64 {
+            s.files[i.to_u64()].data = b
+            s.files[i.to_u64()].dirty = true
+        } else {
+            s.files.push(DeviceFile { path: path.clone(), data: b, dirty: true })
+        }
+        s.deleted = ds_without(s.deleted.clone(), path)
+        s.dirty = true
+        true
+    }
+}
+
+priv fn ds_without(paths: Vec<str>, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0u64
+    while i < paths.len() {
+        if paths[i] != path { out.push(paths[i].clone()) }
+        i += 1u64
+    }
+    out
+}
+
+priv fn ds_list(files: Vec<DeviceFile>, path: str) -> Vec<meshblood.core.CompanionDirEntry> {
+    let prefix: str = if path.ends_with("/") { path.clone() } else { "$path/" }
+    let entries: Vec<meshblood.core.CompanionDirEntry> = []
+    let i: u64 = 0u64
+    while i < files.len() {
+        let fp: str = files[i].path.clone()
+        if fp.starts_with(prefix) && fp.len() > prefix.len() {
+            let tail: str = fp[prefix.len()..fp.len()].clone()
+            let end: u64 = tail.find("/") ?? tail.len()
+            let name: str = tail[0u64..end].clone()
+            let is_dir: bool = end < tail.len()
+            let found: bool = false
+            let k: u64 = 0u64
+            while k < entries.len() {
+                if entries[k].name == name { found = true }
+                k += 1u64
+            }
+            if !found {
+                let size: u32 = if is_dir { 0u32 } else { files[i].data.len().to_u32() }
+                entries.push(meshblood.core.CompanionDirEntry { name: name, is_dir: is_dir, size: size })
+            }
+        }
+        i += 1u64
+    }
+    entries
+}
+
+impl meshblood.core.CompanionFileOps for DeviceFileStore {
+    fn storage_source_id(s: Self, secondary: bool) -> u64 {
+        if secondary { s.primary_id + 1u64 } else { s.primary_id }
+    }
+    fn secondary_available(s: Self) -> bool { false }
+    fn secondary_exists(mut s: Self, path: str) -> bool { let _ = path
+        false }
+    fn read_secondary(mut s: Self, path: str, mut dest: [u8]) -> u64 { let _ = path
+        let _ = dest
+        0u64 }
+    fn write_secondary(mut s: Self, path: str, data: [u8]) -> bool { let _ = path
+        let _ = data
+        false }
+    fn publish_secondary(mut s: Self, staged: str, path: str) -> bool { let _ = staged
+        let _ = path
+        false }
+    fn list_dir(mut s: Self, path: str, secondary: bool) -> Vec<meshblood.core.CompanionDirEntry> {
+        if secondary { [] } else { ds_list(s.files, path) }
+    }
+    fn read_whole_file(mut s: Self, path: str, secondary: bool) -> Option<Vec<u8>> {
+        if secondary { return Option.None }
+        let i: i64 = ds_find_index(s.files, path)
+        if i < 0i64 { Option.None } else { Option.Some(s.files[i.to_u64()].data.clone()) }
+    }
+    fn remove_file(mut s: Self, path: str, secondary: bool) -> bool {
+        if secondary { return false }
+        let i: i64 = ds_find_index(s.files, path)
+        if i >= 0i64 {
+            let _ = s.files.try_remove(i.to_u64())
+            s.deleted.push(path.clone())
+            s.dirty = true
+        }
+        true
+    }
+    fn format_filesystem(mut s: Self) -> bool {
+        s.files = []
+        s.deleted = []
+        s.clear_all = true
+        s.dirty = true
+        true
+    }
+    fn storage_used_kb(s: Self) -> u32 { 0u32 }
+    fn storage_total_kb(s: Self) -> u32 { 0u32 }
+}
+
+// Shell-side NVS sync. Called only from firmware main, which holds DeviceAbi.
+pub fn device_fs_preload(mut s: DeviceFileStore) needs { DeviceAbi } {
+    let paths: [str; 5] = ["/identity/_main.id", "/prefs.json", "/contacts3", "/channels2", "/adv_blobs"]
+    let cap: u32 = 4096u32
+    for path in paths {
+        let p = ds_path_bytes(path)
+        let buf: [u8; 4096] = [0u8; 4096]
+        let n: i32 = DeviceAbi.fs_read(p.view_of(), path.len().to_u32(), buf, cap)
+        if n >= 0i32 && n.to_u32() <= cap {
+            let b: Vec<u8> = []
+            let k: u32 = 0u32
+            while k < n.to_u32() {
+                b.push(buf[k.to_u64()])
+                k += 1u32
+            }
+            s.files.push(DeviceFile { path: path.clone(), data: b, dirty: false })
+        }
+    }
+}
+
+pub fn device_fs_flush(mut s: DeviceFileStore) needs { DeviceAbi } {
+    if !s.dirty { return }
+    if s.clear_all {
+        let _ = DeviceAbi.fs_clear()
+        s.clear_all = false
+    }
+    for path in s.deleted {
+        let p = ds_path_bytes(path)
+        let _ = DeviceAbi.fs_remove(p.view_of(), path.len().to_u32())
+    }
+    s.deleted = []
+    let i: u64 = 0u64
+    while i < s.files.len() {
+        if s.files[i].dirty {
+            let p = ds_path_bytes(s.files[i].path)
+            let _ = DeviceAbi.fs_write(p.view_of(), s.files[i].path.len().to_u32(), s.files[i].data.view_of(), s.files[i].data.len().to_u32())
+            s.files[i].dirty = false
+        }
+        i += 1u64
+    }
+    s.dirty = false
+}

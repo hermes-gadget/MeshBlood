@@ -1,0 +1,57 @@
+namespace meshblood.firmware;
+
+// M5 Heltec V4 companion firmware entry point called from the ESP-IDF shim.
+// Role, identity, storage, framing and protocol logic are Blood. Trait methods
+// are pure, so this shell is the only place that holds DeviceAbi: it pumps USB
+// bytes, NVS files, clock and hardware RNG around each role step.
+@export("meshblood_firmware_run")
+pub fn firmware_run() -> u8 needs { meshblood.platform.DeviceAbi } {
+    let _ = meshblood.platform.DeviceAbi.board_init()
+    let banner: [u8; 52] = [77u8, 101u8, 115u8, 104u8, 66u8, 108u8, 111u8, 111u8, 100u8, 32u8, 72u8, 101u8, 108u8, 116u8, 101u8, 99u8, 32u8, 86u8, 52u8, 32u8, 99u8, 111u8, 109u8, 112u8, 97u8, 110u8, 105u8, 111u8, 110u8, 32u8, 98u8, 111u8, 111u8, 116u8, 32u8, 40u8, 114u8, 97u8, 100u8, 105u8, 111u8, 32u8, 100u8, 105u8, 115u8, 97u8, 98u8, 108u8, 101u8, 100u8, 41u8, 10u8]
+    let _ = meshblood.platform.DeviceAbi.serial_write(banner, 52u32)
+
+    let fs = meshblood.platform.DeviceFileStore.new()
+    meshblood.platform.device_fs_preload(mut fs)
+    let platform = meshblood.platform.HeltecV4Platform.new()
+    let d: u32 = 0u32
+    while d < 16u32 {
+        let seed: [u8; 32] = [0u8; 32]
+        meshblood.platform.DeviceAbi.random(seed, 32u32)
+        platform.seeds[d.to_u64()] = seed
+        d += 1u32
+    }
+    let serial = meshblood.platform.DeviceSerial.new()
+    let listener = meshblood.platform.DeviceListener.new()
+    let store = meshblood.core.CompanionDataStore.new("/identity", 0u64)
+    let app = meshblood.core.CompanionMesh.new(move store, move fs, move serial, move listener, move platform)
+    app.features.usb_interface = true
+    let id = meshblood.core.LocalIdentity.new()
+    let seed_n: u64 = meshblood.platform.DeviceAbi.millis().to_u64() ^ 0x9E3779B9u64
+    let role = meshblood.core.CompanionRole.new(move id, meshblood.platform.DeviceRng.new(seed_n), meshblood.platform.DeviceClock.new(),
+        meshblood.core.StaticPoolPacketManager.new(16u64), meshblood.platform.DeviceAir.new(), move app, 40u64)
+    let node = meshblood.core.CompanionNode.new(move role, meshblood.routing.SimpleMeshTables.new(), meshblood.platform.DeviceRadio.new())
+    meshblood.core.CompanionNode.begin(mut node, "MeshBlood")
+    let empty: [u8] = []
+    while true {
+        let now: u32 = meshblood.platform.DeviceAbi.millis()
+        node.host.role.chat.clock.now_ms = now.to_u64()
+        node.host.role.chat.app.platform.now_ms = now
+        node.host.role.chat.app.platform.now = now / 1000u32
+        meshblood.platform.device_serial_pump_in(mut node.host.role.chat.app.serial)
+        let _ = meshblood.core.CompanionNode.app_step(mut node, empty)
+        meshblood.platform.device_serial_pump_out(mut node.host.role.chat.app.serial)
+        meshblood.platform.device_fs_flush(mut node.host.role.chat.app.fs)
+        if node.host.role.chat.app.platform.rescue_out.len() > 0u64 {
+            let rb: Vec<u8> = node.host.role.chat.app.platform.rescue_out.clone()
+            let _ = meshblood.platform.DeviceAbi.serial_write(rb.view_of(), rb.len().to_u32())
+            node.host.role.chat.app.platform.rescue_out = []
+        }
+        if node.host.role.chat.app.platform.reboot_requested {
+            meshblood.platform.DeviceAbi.reboot()
+        }
+        meshblood.platform.DeviceAbi.delay_ms(5u32)
+    }
+    0u8
+}
+
+pub fn main() -> u8 { 0u8 }

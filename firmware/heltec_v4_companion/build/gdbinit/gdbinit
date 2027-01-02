@@ -1,0 +1,2 @@
+source /home/ben/projects/MeshBlood/firmware/heltec_v4_companion/build/gdbinit/symbols
+source /home/ben/projects/MeshBlood/firmware/heltec_v4_companion/build/gdbinit/connect

@@ -1,0 +1,34 @@
+esp-idf/perfmon/CMakeFiles/__idf_perfmon.dir/xtensa_perfmon_masks.c.obj: \
+  /home/ben/meshblood-work/idf-6.1.1/components/perfmon/xtensa_perfmon_masks.c \
+  /home/ben/meshblood-work/idf-6.1.1/components/perfmon/include/xtensa_perfmon_masks.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/inttypes.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/inttypes.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/newlib.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/_newlib_version.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/sys/config.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/machine/ieeefp.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/sys/features.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/sys/_intsup.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/_ansi.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/stdint.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/stdint.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/machine/_default_types.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/sys/_stdint.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/stddef.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_wchar_t.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/../lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include/sys/_locale.h \
+  /home/ben/meshblood-work/idf-6.1.1/components/xtensa/include/xtensa/xt_perf_consts.h \
+  /home/ben/meshblood-work/idf-6.1.1/components/xtensa/esp32s3/include/xtensa/config/core.h \
+  /home/ben/meshblood-work/idf-6.1.1/components/xtensa/include/xtensa/hal.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_header_macro.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_ptrdiff_t.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_size_t.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_null.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_nullptr_t.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_unreachable.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_max_align_t.h \
+  /home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/lib/clang/21/include/__stddef_offsetof.h \
+  /home/ben/meshblood-work/idf-6.1.1/components/xtensa/include/xtensa/xtensa-versions.h \
+  /home/ben/meshblood-work/idf-6.1.1/components/xtensa/esp32s3/include/xtensa/config/core-isa.h \
+  /home/ben/meshblood-work/idf-6.1.1/components/xtensa/esp32s3/include/xtensa/config/core-matmap.h \
+  /home/ben/meshblood-work/idf-6.1.1/components/xtensa/esp32s3/include/xtensa/config/tie.h

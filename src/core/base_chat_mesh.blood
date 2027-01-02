@@ -1458,7 +1458,7 @@ pub fn BaseChatMesh.add_channel<G: Rng, C: MillisecondClock, M: PacketManager, A
     let dest: ChannelDetails = ChannelDetails.new()
     dest.name = b.channels[idx.to_u64()].name // strncpy leaves bytes after the NUL alone
     let encoded_len: u64 = bcm_c_strlen(psk_base64)
-    let len: u64 = std.enc.base64_decode_into(psk_base64[0u64..encoded_len], std.enc.Base64.Standard, mut dest.channel.secret) ?? 0u64
+    let len: u64 = meshblood.core.base64_standard_decode(psk_base64[0u64..encoded_len], mut dest.channel.secret)
     if len != 16u64 && len != 32u64 { return -1i64 }
     sha256(mut dest.channel.hash, dest.channel.secret[0u64..len])
     str_helper_strncpy(mut dest.name, name[0u64..bcm_c_strlen(name)])

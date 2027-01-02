@@ -1,0 +1,196 @@
+namespace meshblood.platform;
+
+// Heltec WiFi LoRa 32 V4 (OLED, ESP32-S3) role-facing platform binding.
+// First-boot slice: board/role identity, NVS storage, USB serial and
+// radio-disabled policy are wired. Display, ADC, GPS, Wi-Fi and the SX1262
+// driver are added by the peripheral/radio slices; unsupported paths return
+// explicit safe values rather than claiming hardware results.
+pub struct HeltecV4Platform {
+    pub now: u32,
+    pub lat: f64,
+    pub lon: f64,
+    pub display_ok: bool,
+    pub adc_effective: f32,
+    pub dynamic_prefs: str,
+    pub applied: meshblood.core.RadioPrefs,
+    pub tx_dbm: i8,
+    pub seeds: [[u8; 32]; 16],
+    pub draws: u64,
+    pub battery: u16,
+    pub now_ms: u32,
+    pub reboot_requested: bool,
+    pub rescue_out: Vec<u8>
+}
+
+pub fn HeltecV4Platform.new() -> HeltecV4Platform {
+    HeltecV4Platform {
+        now: 0u32, lat: 0.0f64, lon: 0.0f64, display_ok: false, adc_effective: 5.42f32,
+        dynamic_prefs: "", applied: meshblood.core.RadioPrefs.new(), tx_dbm: 0i8,
+        seeds: [[0u8; 32]; 16], draws: 0u64, battery: 0u16, now_ms: 0u32, reboot_requested: false, rescue_out: []
+    }
+}
+
+impl meshblood.core.CompanionPlatform for HeltecV4Platform {
+    fn radio_build(p: Self) -> meshblood.core.CompanionRadioBuild {
+        // heltec_v4_companion_radio_usb: MAX_CONTACTS=350, OFFLINE_QUEUE_SIZE
+        // default 16, LORA_TX_POWER=10, MAX_LORA_TX_POWER=22, SX1262 gain flag.
+        meshblood.core.CompanionRadioBuild {
+            max_contacts: 350u64, offline_queue_size: 16u64,
+            freq_mhz: 915.0f32, bw_khz: 250.0f32, sf: 10u8, cr: 5u8,
+            tx_power_dbm: 10i8, max_tx_power_dbm: Option.Some(22i8),
+            use_sx1262: true, use_sx1268: false,
+            sx126x_rx_boosted_gain: Option.Some(1u8), radio_fem_txgain: Option.None
+        }
+    }
+    fn radio_new_identity(mut p: Self) -> meshblood.core.LocalIdentity {
+        let i: u64 = p.draws
+        p.draws += 1u64
+        if i < 16u64 {
+            let seed: [u8; 32] = p.seeds[i]
+            return meshblood.core.LocalIdentity.from_seed(seed)
+        }
+        meshblood.core.LocalIdentity.new()
+    }
+    fn manufacturer(p: Self) -> str { "Heltec V4 OLED" }
+    fn get_epoch(mut p: Self) -> u32 { p.now }
+    fn set_epoch(mut p: Self, epoch: u32) { p.now = epoch }
+    fn set_location(mut p: Self, lat: f64, lon: f64) { p.lat = lat
+        p.lon = lon }
+    fn radio_params_changed(mut p: Self, prefs: meshblood.core.RadioPrefs) {
+        p.applied = prefs
+        p.tx_dbm = prefs.tx_power_dbm
+        // RF remains disabled: no radio registers or PA pins are programmed.
+    }
+    fn attach_dynamic_prefs(mut p: Self, prefs: str) -> bool {
+        p.dynamic_prefs = prefs.clone()
+        true
+    }
+    fn battery_mv(mut p: Self) -> u16 { p.battery }
+    fn mcu_temp(p: Self) -> Option<f32> { Option.None }
+    fn sensor_lpp(mut p: Self, permissions: u8, mut out: [u8]) -> u64 { let _ = permissions
+        let _ = out
+        0u64 }
+    fn adc_multiplier(mut p: Self, multiplier: f32) -> bool {
+        if multiplier == 0.0f32 { p.adc_effective = 5.42f32 } else { p.adc_effective = multiplier }
+        true
+    }
+    fn get_adc_multiplier(p: Self) -> f32 { p.adc_effective }
+    fn sensors_loop(mut p: Self) {}
+    fn ui_loop(mut p: Self) {}
+    fn rtc_tick(mut p: Self) {}
+    fn board_loop(mut p: Self) {}
+    fn watchdog_loop(mut p: Self) {}
+    fn board_sleep(mut p: Self, seconds: u32) { let _ = seconds }
+    fn display_ready(p: Self) -> bool { p.display_ok }
+    fn wifi_now_ms(p: Self) -> u32 { p.now_ms }
+    fn wifi_start(mut p: Self, ssid: str, pwd: str) { let _ = ssid
+        let _ = pwd }
+    fn wifi_next_event(mut p: Self) -> u8 { meshblood.core.COMPANION_WIFI_NO_EVENT }
+    fn wifi_disconnect(mut p: Self) {}
+    fn wifi_reconnect(mut p: Self) {}
+    fn wifi_begin_no_block(mut p: Self, ssid: str, pwd: str) { let _ = ssid
+        let _ = pwd }
+    fn wifi_set_timeout(mut p: Self, ms: u32) { let _ = ms }
+    fn wifi_connected(mut p: Self) -> bool { false }
+    fn wifi_ip(p: Self) -> str { "" }
+    fn cli_variant(mut p: Self, command: str, sender_timestamp: u32, mut prefs: meshblood.core.NodePrefs) -> Option<str> {
+        let _ = command
+        let _ = sender_timestamp
+        let _ = prefs
+        Option.None
+    }
+    fn reboot_device(mut p: Self) { p.reboot_requested = true }
+    fn power_off_device(mut p: Self) {}
+    fn radio_packet_totals(p: Self) -> [u32; 3] { [0u32; 3] }
+    fn rescue_write(mut p: Self, bytes: [u8]) {
+        for b in bytes { p.rescue_out.push(b) }
+    }
+}
+
+impl meshblood.core.CliSensors for HeltecV4Platform {
+    fn location(s: Self) -> meshblood.core.GuardReference { meshblood.core.GuardReference.new(s.lat, s.lon) }
+    fn get_num_settings(s: Self) -> i32 { 0i32 }
+    fn get_setting_name(s: Self, idx: i32) -> Option<str> { let _ = idx
+        Option.None }
+    fn get_setting_value(s: Self, idx: i32) -> Option<str> { let _ = idx
+        Option.None }
+    fn set_setting_value(mut s: Self, key: str, value: str) -> bool { let _ = key
+        let _ = value
+        false }
+    fn has_gps(s: Self) -> bool { false }
+    fn gps_status(mut s: Self) -> meshblood.core.CliGpsStatus {
+        meshblood.core.CliGpsStatus { on: false, active: false, hardware_enabled: Option.None, period: 0u32,
+            has_valid_fix: false, current_fix_valid: false, lat_e6: 0i32, lon_e6: 0i32, satellites: 0i32,
+            last_fix_age: 0u32, acquisition_age: 0u32 }
+    }
+    fn gps_set_on(mut s: Self, enabled: bool) { let _ = enabled }
+    fn gps_set_period(mut s: Self, seconds: u32) { let _ = seconds }
+    fn gps_get_first_fix_timeout(s: Self) -> u32 { 0u32 }
+    fn gps_set_first_fix_timeout(mut s: Self, seconds: u32) { let _ = seconds }
+    fn gps_sync_time(mut s: Self) {}
+    fn gps_start_once(mut s: Self) -> bool { false }
+    fn gps_fix_stats(s: Self) -> meshblood.core.CliGpsFixStats {
+        meshblood.core.CliGpsFixStats { last_ttff_ms: 0u32, max_ttff_ms: 0u32, consecutive_fixes: 0u32, consecutive_misses: 0u32 }
+    }
+    fn gps_diagnostics(mut s: Self) -> str { "" }
+    fn has_guard(s: Self) -> bool { false }
+    fn gps_guard_set_reference(mut s: Self, reference: meshblood.core.GuardReference) { let _ = reference }
+    fn gps_guard_set_fence(mut s: Self, metres: u32) { let _ = metres }
+    fn gps_guard_set_enabled(mut s: Self, enabled: bool) { let _ = enabled }
+    fn gps_guard_clock_set_manually(mut s: Self) {}
+    fn gps_guard_status(mut s: Self) -> str { "" }
+    fn gps_guard_has_time_alert(s: Self) -> bool { false }
+    fn gps_clock_offset(mut s: Self) -> Option<i32> { Option.None }
+    fn gps_timestamp(mut s: Self) -> u32 { 0u32 }
+    fn gps_guard_accept_alerted_time(mut s: Self, offset: i32, timestamp: u32) -> bool { let _ = offset
+        let _ = timestamp
+        false }
+    fn gps_apply_time_now(mut s: Self) -> bool { false }
+    fn gps_guard_fence(s: Self) -> u32 { 0u32 }
+    fn gps_guard_reference(s: Self) -> meshblood.core.GuardReference { meshblood.core.GuardReference.new(0.0f64, 0.0f64) }
+}
+
+impl meshblood.core.CommonCliCallbacks for HeltecV4Platform {
+    fn save_prefs(mut c: Self, mut prefs: meshblood.core.CliNodePrefs) { let _ = prefs }
+    fn get_firmware_ver(mut c: Self) -> str { "v1.19.0-meshblood-m5" }
+    fn get_build_date(mut c: Self) -> str { "M5" }
+    fn get_role(mut c: Self) -> str { "companion" }
+    fn format_file_system(mut c: Self) -> bool { false }
+    fn send_self_advertisement(mut c: Self, delay_millis: i32, flood: bool) { let _ = delay_millis
+        let _ = flood }
+    fn update_advert_timer(mut c: Self, interval: u8) { let _ = interval }
+    fn update_flood_advert_timer(mut c: Self, interval: u8) { let _ = interval }
+    fn set_logging_on(mut c: Self, enable: bool) { let _ = enable }
+    fn erase_log_file(mut c: Self) {}
+    fn dump_log_file(mut c: Self) {}
+    fn set_tx_power(mut c: Self, power_dbm: i8) { c.tx_dbm = power_dbm }
+    fn format_neighbors_reply(mut c: Self) -> str { "" }
+    fn remove_neighbor(mut c: Self, pubkey: [u8]) { let _ = pubkey }
+    fn format_stats_reply(mut c: Self) -> str { "" }
+    fn format_radio_stats_reply(mut c: Self) -> str { "" }
+    fn format_packet_stats_reply(mut c: Self) -> str { "" }
+    fn get_self_id(mut c: Self) -> meshblood.core.LocalIdentity { meshblood.core.LocalIdentity.new() }
+    fn save_identity(mut c: Self, new_id: meshblood.core.LocalIdentity) { let _ = new_id }
+    fn clear_stats(mut c: Self) {}
+    fn apply_temp_radio_params(mut c: Self, freq: f32, bw: f32, sf: u8, cr: u8, timeout_mins: i32) {
+        let _ = freq
+        let _ = bw
+        let _ = sf
+        let _ = cr
+        let _ = timeout_mins
+    }
+    fn start_regions_load(mut c: Self) {}
+    fn save_regions(mut c: Self, regions: meshblood.core.RegionMap) -> bool { let _ = regions
+        false }
+    fn on_default_region_changed(mut c: Self, entry: Option<meshblood.core.RegionEntry>) { let _ = entry }
+    fn set_bridge_state(mut c: Self, enable: bool) { let _ = enable }
+    fn restart_bridge(mut c: Self, bridge: meshblood.core.CliBridgePrefs) { let _ = bridge }
+    fn set_rx_boosted_gain(mut c: Self, enable: bool) -> bool { let _ = enable
+        false }
+    fn config_side_detectors(mut c: Self, side_det_sfs: [u8], num: u8, bw: f32) -> bool {
+        let _ = side_det_sfs
+        let _ = num
+        let _ = bw
+        false
+    }
+}

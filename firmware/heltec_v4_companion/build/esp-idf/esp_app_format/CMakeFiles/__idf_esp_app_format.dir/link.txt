@@ -1,0 +1,2 @@
+llvm-ar qc libesp_app_format.a CMakeFiles/__idf_esp_app_format.dir/esp_app_desc.c.obj
+llvm-ranlib libesp_app_format.a

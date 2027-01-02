@@ -1222,7 +1222,7 @@ Status: ported, unverified. References are to MeshCore pin `0ec908371c9e3e6c9244
 
 New public state: `rtc_now: u32`, `last_unique_ts: u32`, `channels: Vec<ChannelDetails>`, `num_channels: i64`, `connections: [ConnectionInfo; 16]`, and `send_timeouts: ChatSendTimeouts`. The RTC cache and unique timestamp start at zero. `sync_rtc` samples the platform clock; drivers should refresh the cache before using the role. If cached time is **less than or equal to** the last unique timestamp, increment with wrapping; otherwise use cached time (`src/MeshCore.h:98–125`). `populate_contact_from_advert` now reads the cache; `bootstrap_rtc_time` still returns the time for the caller to set. Adverts take the explicit `RtcClock` required by `Mesh.create_advert` and use current time, not the unique counter or cache (`src/Mesh.cpp:404–434`).
 
-`ConnectionInfo` is `Copy`: public `server_id: Identity`, `next_ping: u64`, `last_activity: u32`, `keep_alive_millis: u32`, `expected_ack: u32`; slots are initially zero. `next_ping` follows Dispatcher’s `u64` storage for target-width 32-bit millis. New constants: `MAX_GROUP_CHANNELS: u64 = 40` and `MAX_GROUP_DATA_LENGTH: u64 = 165` (`src/MeshCore.h:14–23`), and `TXT_ACK_DELAY: u32 = 200` (`BaseChatMesh.cpp:9–11`). `ChatSendTimeouts` stores public `base_millis: u32`, `flood_factor: u32`, `direct_per_hop_factor: u32`, and `direct_per_hop_extra_millis: u32`.
+`ConnectionInfo` is `Copy`: public `server_id: Identity`, `next_ping: u64`, `last_activity: u32`, `keep_alive_millis: u32`, `expected_ack: u32`; slots are initially zero. `next_ping` follows Dispatcher’s `u64` storage for target-width 32-bit millis. New constants: `MAX_GROUP_CHANNELS: u64 = 40` (Blood build fallback matching the Heltec V4 companion environments; `MAX_GROUP_CHANNELS` is a build macro, not a `MeshCore.h` constant) and `MAX_GROUP_DATA_LENGTH: u64 = 165` (`src/MeshCore.h:14–23`), and `TXT_ACK_DELAY: u32 = 200` (`BaseChatMesh.cpp:9–11`). `ChatSendTimeouts` stores public `base_millis: u32`, `flood_factor: u32`, `direct_per_hop_factor: u32`, and `direct_per_hop_extra_millis: u32`.
 
 In the signatures below `B = BaseChatMesh<G,C,M,A>`, `Mesh<T>` has `T: MeshTables`, `K: RtcClock`, and `S: AdvertBlobStore`. Each method is declared `pub fn BaseChatMesh.<name><…>` unless otherwise noted. `recipient_idx` / `contact_idx` refers to a populated role slot (absolute index, including anon slots); missing/empty/out-of-range slots give the failure result. Upstream `const ContactInfo&` can also refer to detached values; those must be inserted first in this API. Contact secrets are lazily cached in the original slots.
 
@@ -3352,7 +3352,7 @@ The controller must run the host tests before folding this contract into the mai
 - Upstream companion uses `ContactInfo.flags` for remote CLI/telemetry, not `ClientACL`. It uses a send override and default scope tuple, not a `RegionMap`. No unpinned `ClientACL`/`RegionMap` management CLI was invented. Tests cover the actual contact permission and the regional scope frames.
 - Key export/import are translated for both default-enabled and selectable-disabled build configurations (review 1). Startup selects the first-boot identity through a mockable identity source with the upstream reserved-prefix retry policy (review 10). No device key or production ID appears in the tests. `Public`'s pinned, published interoperability PSK is not a private credential.
 - ~~Optional Wi-Fi/display/buzzer commands, filesystem rescue `ls`/`cat`/`rm`, raw console echo, post-reset delay, boot-built default scope and board-specific radio/GPS startup defaults are either to be supplied by the M5 binding or not implemented. Shared radio/GPS helper behavior and own CLI command formatting need differential review, including TZ/ADC formatting.~~ **Superseded by the M4 review 1 and review 2 contract updates:** buzzer, Wi-Fi and UI preference commands, the full rescue CLI (echo, 80-byte polling buffer, `ls`/`cat`/`rm`/`rebuild`/`erase`), the boot-built default flood scope startup policy, ADC/TZ formatting and `attachDynamicPrefs` are implemented as host-testable role behaviour (see the sections at the end of this document). Physical Wi-Fi/display/buzzer peripheral operations, UART binding and Arduino integration remain M5 platform bindings.
-- Node uses one logical filesystem; physical multi-volume routing, mount and locking order, and LittleFS traversal/stat reporting are M5. Call `migrate_secondary` before initializing an empty secondary `/adv_blobs` if the old blob records need copying.
+- Historical draft note (superseded by the review-15 contract update): the host model now exposes primary and secondary volumes through `CompanionFileOps`, startup automatically runs `migrate_secondary` when a secondary volume is available, and identity/preferences stay primary while contacts/channels/packed blobs use the selected data volume. Physical mount/locking order and LittleFS traversal/stat reporting remain M5.
 - Inherited core constraints still apply (known delivery/buffer behavior, pending replies flushed after Dispatcher, base imported-advert behavior). Contact-share command checks the blob and packet allocation before replying; the reply still does not attest RF transmission. Legacy priority/connection behavior and trace-path limits need controller differential checks.
 
 ## Evidence to collect
@@ -6033,8 +6033,8 @@ role loops are now production host-tested code:
 
 - **Secondary-volume startup migration and data-volume selection**: `CompanionFileOps` now
   exposes explicit secondary-volume availability and secondary `exists`/`read`/`write`/
-  `list`/`remove`/whole-file operations (default implementations return no secondary; existing
-  constructors unchanged). `CompanionDataStore.begin` initializes its directories and packed
+  `list`/`remove`/whole-file operations (required trait methods implemented by every storage
+  binding and test fixture; existing constructors unchanged). `CompanionDataStore.begin` initializes its directories and packed
   blob preallocation, then automatically runs `migrate_secondary` whenever a secondary volume is
   available (upstream `DataStore.cpp:49-59` `migrateToSecondaryFS` startup order), and
   `companion_mesh.blood` initializes the store before mesh initialization (upstream
@@ -6057,7 +6057,7 @@ role loops are now production host-tested code:
   evidenced. This differs from upstream's 64-byte buffer copying and is documented as such;
   no streaming/chunked memory behaviour is claimed. Injected short-read tests cover the
   incomplete-read rejection branch, with exact-ceiling and ceiling+1 tests.
-- **Secure-chat malformed-image policy deviation**: the `/contacts3` loader caps input at
+- **Secure-chat malformed-image policy deviation**: the `/contacts` loader caps input at
   permanent capacity × 140 bytes and decodes that prefix, whereas upstream
   (`main.cpp:100-121`) stops on allocator refusal. A transient record inside the prefix can
   therefore leave a permanent slot unfilled even when another complete record follows. Normal
@@ -6069,3 +6069,47 @@ role loops are now production host-tested code:
   counts corrected (45/36). Gate lint provenance now says eleven lint targets covering all six
   Blood files changed by the PR. Suite totals: 671 tests, 322 role tests (companion 119,
   repeater 68, room 45, KISS 24, sensor 36 + sensor app 5, secure chat 25) plus 5 helper tests.
+
+## Controller contract update — M4 review 16 fixes (supersedes earlier statements where they conflict)
+
+- **Rescue secondary availability**: every secondary rescue operation (`ls`, `cat`, `rm` and any
+  write) is gated on `CompanionFileOps.secondary_available()`; with no secondary volume the
+  rescue shell reports the absent path without calling a secondary method or mutating anything,
+  matching upstream `MyMesh.cpp:2471-2485`. Test fixtures enforce mount state in every
+  secondary method and count accesses; two-volume rescue tests explicitly mount the secondary
+  volume, and absent-secondary tests prove zero secondary access/mutation.
+- **Migration failure recovery**: outward migration stages a destination image before
+  publication through the required atomic, no-clobber `CompanionFileOps.publish_secondary`;
+  a failed copy/publication never removes the primary source and leaves that table's normal
+  reads and saves on the primary volume (so ordinary saves cannot create a competing secondary
+  table). A published (or genuinely pre-existing) secondary table is authoritative and stale
+  primary copies are removed as upstream does. Recovery markers are best-effort when the primary
+  storage itself cannot be written. Reverse migration (`/_main.id`, `/new_prefs`): a successful
+  primary copy is written before removing the secondary source; while an unresolved stale
+  secondary copy remains, identity imports are rejected rather than being replayed over on
+  restart, and saved JSON preferences take precedence over legacy `/new_prefs`. Tests cover
+  failed outward migration → ordinary contact/channel save → restart retry with latest data,
+  failed source-removal retry, failed reverse-source removal → identity import → restart
+  preserving the imported identity, preferences precedence, and existing no-clobber/
+  single-volume cases.
+- **Packed adv_blob migration extent**: migrating `/adv_blobs` writes only the complete legacy
+  records copied by upstream (`DataStore.cpp:395-413`: at most 20 records × 180 bytes =
+  3,600 bytes) with no zero padding to configured capacity. A missing packed file is still
+  preallocated to full configured capacity before migration (successful preallocation wins over
+  a stale primary cache); an existing short file keeps its actual extent. `put_blob_by_key`
+  scans the actual extent and overwrites a matching 7-byte key record or the oldest-timestamp
+  record (upstream `DataStore.cpp:518-550`), never growing a short file; get/read bounds follow
+  the actual extent. Tests cover 20-record migration → 3,600 bytes, next distinct insert
+  evicting the oldest of twenty with size unchanged, shorter existing images, and the
+  preallocation-first case.
+- **Test coverage**: oversized `/contacts3` direct-load test now places the oversized image on
+  the mounted secondary volume; fixture storage used/total values differ per volume and tests
+  assert selected-volume reporting. Suite totals: 679 tests, 330 role tests (companion 127,
+  repeater 68, room 45, KISS 24, sensor 36 + sensor app 5, secure chat 25) plus 5 helper tests.
+- **Metadata/tests cleanup**: sensor startup/app-step symbols only on the sensor main.cpp row
+  with its startup/loop tests linked; `KissModem.app_step` only on the KISS main.cpp row;
+  repeater/room main.cpp destinations no longer list role GPS/CLI policy; room note count 45;
+  contract `CompanionFileOps` methods are required (no default implementations); historical
+  single-filesystem draft note superseded; `MAX_GROUP_CHANNELS` attribution corrected
+  (build fallback, not `MeshCore.h`); historical review-1 16,384-byte loader labelled
+  historical; secure-chat malformed-image deviation names `/contacts`.

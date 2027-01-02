@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.0.56 — 2027-01-02 (M4 review 16 fixes: rescue gating, migration recovery publication, packed blob extent)
+
+- **Rescue**: secondary ls/cat/rm gated on secondary_available; enforcing fixture; mounted
+  rescue tests and absent-secondary no-access/mutation tests.
+- **Migration recovery**: atomic no-clobber publish_secondary staging; failed outward copies
+  keep primary authoritative across saves/restarts; published secondary wins; reverse identity
+  import blocked while stale secondary copy unresolved; saved JSON prefs outrank legacy
+  /new_prefs; recovery tests.
+- **Packed blobs**: migration keeps actual copied extent (max 20×180 = 3,600 bytes, no zero
+  padding); missing-file preallocation unchanged; put replaces matching key or oldest existing
+  record without growing short files; tests.
+- **Docs/tests**: oversized secondary direct-load and per-volume storage reporting; ledger
+  sensor/KISS symbol ownership and linked tests; room 45 count; contract residue fixed
+  (required CompanionFileOps methods, historical draft note, MAX_GROUP_CHANNELS attribution,
+  /contacts). 679/679 (330 role + 5 helper; companion 127, repeater 68, room 45, KISS 24,
+  sensor 36, sensor app 5, secure chat 25).
+
 ## 0.0.55 — 2027-01-02 (M4 review 15 fixes: two-volume startup migration/selection, whole-image adaptation, metadata cleanup)
 
 - **Storage volumes**: CompanionFileOps explicit secondary availability/read/write; startup

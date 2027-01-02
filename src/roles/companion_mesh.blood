@@ -2663,14 +2663,15 @@ priv fn companion_rescue_file_command<F: CompanionFileOps, P: CompanionPlatform>
     if listing {
         companion_rescue_text(mut p, "Listing files in $path\n")
         if !secondary { companion_rescue_listing(mut fs, mut p, path, false) }
-        if secondary || path.len() == 0u64 || path == "/" {
+        if fs.secondary_available() && (secondary || path.len() == 0u64 || path == "/") {
             companion_rescue_listing(mut fs, mut p, path, true)
         }
     } else if reading {
+        if secondary && !fs.secondary_available() { return true }
         if fs.read_whole_file(path, secondary) is .Some(data) {
             companion_rescue_text(mut p, "${meshblood.core.to_hex(data.view_of())}\n")
         }
-    } else if fs.remove_file(path, secondary) {
+    } else if (!secondary || fs.secondary_available()) && fs.remove_file(path, secondary) {
         companion_rescue_text(mut p, "File removed\r\n")
     } else {
         companion_rescue_text(mut p, "Failed to remove file\r\n")

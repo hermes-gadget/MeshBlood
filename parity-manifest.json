@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-02T02:48:41Z",
+  "generated_at": "2027-01-02T02:57:54Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-02T02:48:41Z"
+    "latest_observed_checked_at": "2027-01-02T02:57:54Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree; destination/notes say whether any code is translated and what is still missing",
@@ -9819,10 +9819,10 @@
         "companion: zero GPS interval preserves legacy setting but applies GPS"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
       "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 99 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections and the build-default flood scope startup policy; main.cpp hardware bring-up stays M5. Review 10: companion persistence suite now 99 tests incl. identity selection persistence and legacy preference byte 92 cases.",
       "upstream_blob": "06c56a7a4448947e9ba9ee7fa5d9bc4bbbf0c5ae"
     },
@@ -9962,10 +9962,10 @@
         "companion: zero GPS interval preserves legacy setting but applies GPS"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
       "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 99 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections and the build-default flood scope startup policy; main.cpp hardware bring-up stays M5. Review 10: companion persistence suite now 99 tests incl. identity selection persistence and legacy preference byte 92 cases.",
       "upstream_blob": "b2100fed5e9c637379920d8f3c5a7aaee69dca8d"
     },
@@ -9978,8 +9978,8 @@
       "kind": "source",
       "lines": 2618,
       "status": "inventoried",
-      "requirement": "Companion role MyMesh.cpp: ChatMeshApp + MeshHooks/HostServices behaviour, 100-contact capacity, rescue CLI, feature-selected buzzer/Wi-Fi/UI/GPS/prefs/identity commands, advert/flood scope policy and startup connection policy.",
-      "behaviour": "Host-tested MyMesh role logic over mock seams: forwarding, contact/channel handling, rescue command drain, feature-gated CLI groups, identity export/import, dynamic prefs attach, GPS/mDNS/radio build policy; physical BLE/Wi-Fi/display/GPS drivers remain M5/M6.",
+      "requirement": "Companion role MyMesh.cpp: ChatMeshApp + MeshHooks/HostServices behaviour, 100-contact capacity, rescue CLI, feature-selected buzzer/Wi-Fi/UI/GPS/prefs/identity commands, build-selected radio defaults, reserved-prefix first-boot identity selection (initial + up to 10 retries), advert/flood scope policy and startup connection policy.",
+      "behaviour": "Host-tested MyMesh role logic over mock seams: forwarding, contact/channel handling, rescue command drain, feature-gated CLI groups, identity export/import, dynamic prefs attach, GPS/mDNS policy, build-selected radio defaults before saved prefs, first-boot identity selection/persistence; physical BLE/Wi-Fi/display/GPS drivers remain M5/M6.",
       "destination": "src/roles/companion_data_store.blood; src/roles/companion_mesh.blood",
       "symbols": [
         "meshblood.core.CompanionMesh",
@@ -10120,11 +10120,11 @@
         "companion: zero GPS interval preserves legacy setting but applies GPS"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
-      "notes": "Core companion MyMesh role host-tested (99 tests): ChatMeshApp + MeshHooks/HostServices, 100-contact capacity (device query advertises 50), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5). Review 10: reserved-prefix identity selection (initial + up to 10 retries, 11th saved if exhausted) via mockable CompanionPlatform.radio_new_identity + companion_select_identity; stored identity reused; build-selected radio defaults via CompanionRadioBuild/radio_build/companion_build_prefs (fem_rxgain 1, RADIO_FEM_TXGAIN, SX1262/SX1268 boosted-gain default 1 / override) applied before saved prefs; tests cover defaults, overrides, precedence, legacy byte 92.",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
+      "notes": "Core companion MyMesh role host-tested (99 tests): ChatMeshApp + MeshHooks/HostServices, 100-contact capacity (device query advertises 50), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5). Review 10: reserved-prefix identity selection (initial + up to 10 retries, 11th saved if exhausted) via mockable CompanionPlatform.radio_new_identity + companion_select_identity; stored identity reused; build-selected radio defaults via CompanionRadioBuild/radio_build/companion_build_prefs (fem_rxgain 1, RADIO_FEM_TXGAIN, SX1262/SX1268 boosted-gain default 1 / override) applied before saved prefs; tests cover defaults, overrides, precedence, legacy byte 92. Review 11: requirement/behaviour explicitly attribute the constructor radio defaults (RADIO_FEM_TXGAIN, USE_SX1262/USE_SX1268 boosted gain, fem_rxgain 1 before loadPrefs) and first-boot identity selection (MyMesh.cpp:903-943) to this MyMesh.cpp row.",
       "upstream_blob": "2ca0c97c5fb7d1fa0c0956380a481b845735b845"
     },
     {
@@ -10273,10 +10273,10 @@
         "companion: zero GPS interval preserves legacy setting but applies GPS"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
       "notes": "Core companion MyMesh role host-tested (99 tests): ChatMeshApp + MeshHooks/HostServices, 100-contact capacity (device query advertises 50), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5). Review 10: reserved-prefix identity selection (initial + up to 10 retries, 11th saved if exhausted) via mockable CompanionPlatform.radio_new_identity + companion_select_identity; stored identity reused; build-selected radio defaults via CompanionRadioBuild/radio_build/companion_build_prefs (fem_rxgain 1, RADIO_FEM_TXGAIN, SX1262/SX1268 boosted-gain default 1 / override) applied before saved prefs; tests cover defaults, overrides, precedence, legacy byte 92.",
       "upstream_blob": "28694b8c1ea124d9b318b4fa1b8707c881d502b5"
     },
@@ -10290,8 +10290,8 @@
       "lines": 402,
       "status": "inventoried",
       "requirement": "Companion main.cpp application policy: setup ordering (serial/board/radio/RNG/FS, begin, interface registration/start, sensors, GPS apply, display), BLE/Wi-Fi/mDNS plans, multi-endpoint registration, outer app_step loop and rescue.",
-      "behaviour": "Host-tested application policy: companion_ble_setup, wifi_start_plan/loop, derived mDNS plan, four-combination mDNS eligibility, bootstrap-selected radio defaults preferring saved prefs, reserved-prefix identity selection (initial + up to 10 retries), companion_apply_gps_prefs at start_interface with positive legacy interval rule, companion_begin_multi/start_interface wiring, CompanionNode.app_step/core/refresh ordering; physical transports/display/GPS/Wi-Fi/BLE calls remain M5.",
-      "destination": "src/roles/companion_mesh.blood (startup/connection policy: companion_ble_setup, companion_wifi_start_plan, companion_wifi_loop, companion_mdns_name/plan, CompanionMesh.features fields, CompanionPlatform wifi seams, companion_apply_gps_prefs, companion_has_esp_mdns(esp_mdns && wifi_interface), companion_interval_seconds; source tree src/core/multi_serial_interface.blood (135), companion_mesh.blood (2681))",
+      "behaviour": "Host-tested main.cpp application policy: companion_ble_setup, wifi_start_plan/loop, derived mDNS plan, four-combination mDNS eligibility, companion_apply_gps_prefs at start_interface with positive legacy interval rule, companion_begin_multi/start_interface wiring, CompanionNode.app_step/core/refresh ordering; physical transports/display/GPS/Wi-Fi/BLE calls remain M5. Build-selected radio defaults and first-boot identity selection are MyMesh.cpp constructor/begin policy documented under ROLE-COMPANION-0003/0004, not main.cpp.",
+      "destination": "src/roles/companion_mesh.blood (startup/connection policy: companion_ble_setup, companion_wifi_start_plan, companion_wifi_loop, companion_mdns_name/plan, CompanionMesh.features fields, CompanionPlatform wifi seams, companion_apply_gps_prefs, companion_has_esp_mdns(esp_mdns && wifi_interface), companion_interval_seconds; source tree src/core/multi_serial_interface.blood (135), companion_mesh.blood (2721))",
       "symbols": [
         "meshblood.core.CompanionNode",
         "meshblood.core.CompanionNode.new",
@@ -10442,11 +10442,11 @@
         "companion: zero GPS interval preserves legacy setting but applies GPS"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
-      "notes": "Host-testable application policy of examples/companion_radio/main.cpp translated and tested (99 tests): build-default Wi-Fi SSID/PWD fallback + effective get wifi.ssid; BLE PIN selection (stored pin, static code, random 100000..999999 only when display_class && display_ready() && code 123456) and BLE name prefix/override; Wi-Fi start plan (saved else build pair, enabled && ssid) with variant policies - ESP32 event-driven (wifi_next_event disconnected/got-ip, 10s default, initial timestamp 0, wifi_disconnect+wifi_reconnect, post-call clock sample) vs RP2040 polled (30s default, post-join initial anchor, 5s WIFI_RETRY_TIMEOUT override via wifi_retry_timeout_ms, wifi_begin_no_block, link-change condition, blank-SSID enabled-pref quirk); mDNS name sanitisation/cap + TXT metadata plan (feature-gated by derived companion_has_esp_mdns = wifi_interface && esp_mdns); MultiSerialInterface registration policy (Bluetooth iff ble_pin_defined, WiFi iff started, optional USB/Ethernet/HardwareSerial via CompanionSerialEndpoint::begin + CompanionLinkEndpoints, upstream order/capacity, startInterface enables manager); loopCore order via core_step (mesh incl. serial receive/rescue after Dispatcher loop, then interface manager loop, then sensors_loop), app_step outer order (UI loop when display_class, rtc tick, board loop, watchdog loop when has_external_watchdog, NRF52 board sleep when idle, Wi-Fi retry last), guarded e-ink refresh_step/refresh_step_with (hook installed iff display_class && display_ready() && eink_refresh_loop, reentrancy guard, core-only). Remaining main.cpp content is hardware bring-up, physical transport/display/sensor driver classes (SerialWifiInterface, SerialBLEInterface, ArduinoSerialInterface, Ethernet interface classes, UI tasks, display drivers) and board mounts = M5/M6. Review 6: rescue_dual_interface derived from wifi_interface && wifi_rp2040 && !usb_interface (MyMesh.cpp:2601-2605) with eight-case truth table; causal ordering tests (deferred pending_rx released by serial r#loop consumed on next mesh pass; queued-outbound NRF52 sleep suppression/resumption). Review 7: boot advert timing and docs/ledger residue cleaned; companion unchanged functionally (derived rescue mode as above). Review 8: GPS startup apply (env_include_gps default off) once at start_interface: legacy gps_interval written only when present and >0 then common_gps_apply; single-link GPS builds defer display hook to start_interface. mDNS eligibility derived companion_has_esp_mdns = wifi_interface && esp_mdns (esp_mdns source flag; no independent has_esp_mdns). Review 9: shared common_setting_present value-presence semantics (first matching name must have Some value; absent value = missing key) for legacy gps_interval write; CMD_SET_CUSTOM_VAR setter always called and OK/ERR reply preserved, GPS prefs update+save gated by env_include_gps, gps_interval uses C-atoi-compatible parsing (whitespace, sign, trailing garbage, saturation, two-complement cast, clamp 0..86400) with /prefs.json persistence tests. Review 10: CompanionNode begin uses companion_select_identity (initial + <=10 reserved retries, 11th saved on exhaustion, one save, both self_id copies) and CompanionRadioBuild defaults before load_prefs; tests cover selection/exhaustion/persistence and build defaults/overrides/saved precedence.",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
+      "notes": "Host-testable application policy of examples/companion_radio/main.cpp translated and tested (99 tests): build-default Wi-Fi SSID/PWD fallback + effective get wifi.ssid; BLE PIN selection (stored pin, static code, random 100000..999999 only when display_class && display_ready() && code 123456) and BLE name prefix/override; Wi-Fi start plan (saved else build pair, enabled && ssid) with variant policies - ESP32 event-driven (wifi_next_event disconnected/got-ip, 10s default, initial timestamp 0, wifi_disconnect+wifi_reconnect, post-call clock sample) vs RP2040 polled (30s default, post-join initial anchor, 5s WIFI_RETRY_TIMEOUT override via wifi_retry_timeout_ms, wifi_begin_no_block, link-change condition, blank-SSID enabled-pref quirk); mDNS name sanitisation/cap + TXT metadata plan (feature-gated by derived companion_has_esp_mdns = wifi_interface && esp_mdns); MultiSerialInterface registration policy (Bluetooth iff ble_pin_defined, WiFi iff started, optional USB/Ethernet/HardwareSerial via CompanionSerialEndpoint::begin + CompanionLinkEndpoints, upstream order/capacity, startInterface enables manager); loopCore order via core_step (mesh incl. serial receive/rescue after Dispatcher loop, then interface manager loop, then sensors_loop), app_step outer order (UI loop when display_class, rtc tick, board loop, watchdog loop when has_external_watchdog, NRF52 board sleep when idle, Wi-Fi retry last), guarded e-ink refresh_step/refresh_step_with (hook installed iff display_class && display_ready() && eink_refresh_loop, reentrancy guard, core-only). Remaining main.cpp content is hardware bring-up, physical transport/display/sensor driver classes (SerialWifiInterface, SerialBLEInterface, ArduinoSerialInterface, Ethernet interface classes, UI tasks, display drivers) and board mounts = M5/M6. Review 6: rescue_dual_interface derived from wifi_interface && wifi_rp2040 && !usb_interface (MyMesh.cpp:2601-2605) with eight-case truth table; causal ordering tests (deferred pending_rx released by serial r#loop consumed on next mesh pass; queued-outbound NRF52 sleep suppression/resumption). Review 7: boot advert timing and docs/ledger residue cleaned; companion unchanged functionally (derived rescue mode as above). Review 8: GPS startup apply (env_include_gps default off) once at start_interface: legacy gps_interval written only when present and >0 then common_gps_apply; single-link GPS builds defer display hook to start_interface. mDNS eligibility derived companion_has_esp_mdns = wifi_interface && esp_mdns (esp_mdns source flag; no independent has_esp_mdns). Review 9: shared common_setting_present value-presence semantics (first matching name must have Some value; absent value = missing key) for legacy gps_interval write; CMD_SET_CUSTOM_VAR setter always called and OK/ERR reply preserved, GPS prefs update+save gated by env_include_gps, gps_interval uses C-atoi-compatible parsing (whitespace, sign, trailing garbage, saturation, two-complement cast, clamp 0..86400) with /prefs.json persistence tests.",
       "upstream_blob": "57a33c175692128496ab3e903266d2f73fe62796"
     },
     {
@@ -10507,10 +10507,10 @@
         "kiss_modem: sign and verify hardware commands"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
       "notes": "Host-verified KissModem translation at this revision: KISS framing, all standard commands + 33 SetHardware subcommands, 752-byte TX queue state machine, RX parser, identity persistence. Deviations: bounded identity retry (initial draw + up to 10 retries = 11 candidates; 11th reserved saved if exhausted; upstream loops unbounded), KissSerial byte-stream seam, callbacks folded into KissRadio; main.cpp is M5. Also covers the app_step seam methods (KissBoard.board_loop, KissRadio.trigger_noise_floor_calibrate/radio_loop) used by the production KISS application loop.",
       "upstream_blob": "4d9cdbdb3b6a4ae5fdd1bdbe83df3e721088392b"
     },
@@ -10571,10 +10571,10 @@
         "kiss_modem: sign and verify hardware commands"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
       "notes": "Header translated alongside ROLE-KISS-0001; same deviations. Also covers the app_step seam methods (KissBoard.board_loop, KissRadio.trigger_noise_floor_calibrate/radio_loop) used by the production KISS application loop.",
       "upstream_blob": "bee416345ff08969aa005537a7f08044c9a76ae1"
     },
@@ -10587,8 +10587,8 @@
       "kind": "source",
       "lines": 169,
       "status": "inventoried",
-      "requirement": "KISS main.cpp application loop: serial byte ingestion/framing into KissModem, radio poll/loop ordering, identity draw retry and boot advert policy.",
-      "behaviour": "Host-tested KissModem.app_step loop ordering and serial/frame handling; identity retry deviation (initial + up to 10 retries vs upstream unbounded) documented; physical serial/radio drivers remain M5.",
+      "requirement": "KISS main.cpp application loop: serial byte ingestion/framing into KissModem, radio poll/loop ordering, and firmware identity load-or-create with reserved-prefix retry and persistence. (KISS main.cpp has no boot advert.)",
+      "behaviour": "Host-tested KissModem.app_step loop ordering and serial/frame handling; firmware identity load-or-create with the documented bounded retry (initial draw + up to 10 retries = 11 candidates; 11th saved if exhausted; upstream unbounded); physical serial/radio drivers remain M5. No boot-advert policy exists in this main.cpp.",
       "destination": "src/roles/kiss_modem.blood (KissModem.app_step application loop)",
       "symbols": [
         "meshblood.core.KissModem.app_step",
@@ -10638,11 +10638,11 @@
         "kiss_modem: sign and verify hardware commands"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
-      "notes": "Application loop of examples/kiss_modem/main.cpp:155-169 translated as KissModem.app_step (modem loop -> guarded poll_radio_rx when neither transmitting nor host-output backed up -> board loop -> 2000 ms noise-floor calibration trigger with clock resample -> radio loop), 6 tests of the 22 KISS tests covering ordinary receive, TX/backpressure suppression, resumption, calibration timing/rollover and call order. Remaining main.cpp content is hardware bring-up (Serial/UART/USB setup, callbacks wiring, board/radio driver loop bodies behind the seams) = M5. Review 10: KISS retry bound stated precisely (initial + up to 10 retries; 11 candidates) with sequence-RNG tests for reserved\u2192valid stop and all-reserved exhaustion saving the 11th candidate.",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
+      "notes": "Application loop of examples/kiss_modem/main.cpp:155-169 translated as KissModem.app_step (modem loop -> guarded poll_radio_rx when neither transmitting nor host-output backed up -> board loop -> 2000 ms noise-floor calibration trigger with clock resample -> radio loop), 6 tests of the 24 KISS tests covering ordinary receive, TX/backpressure suppression, resumption, calibration timing/rollover and call order. Remaining main.cpp content is hardware bring-up (Serial/UART/USB setup, callbacks wiring, board/radio driver loop bodies behind the seams) = M5. Review 10: KISS retry bound stated precisely (initial + up to 10 retries; 11 candidates) with sequence-RNG tests for reserved\u2192valid stop and all-reserved exhaustion saving the 11th candidate. Review 11: exhaustion test reloads the persisted identity and verifies it equals the 11th candidate with zero further draws; valid fourth draw uses sequence index 3.",
       "upstream_blob": "dd1ee14fbde34b78119059c19f1b8c93148347d5"
     },
     {
@@ -10654,7 +10654,7 @@
       "kind": "source",
       "lines": 1519,
       "status": "inventoried",
-      "requirement": "Repeater role MyMesh.cpp: packet forwarding, stats, telemetry, ACL/regions, neighbours, bridge lifecycle, console/Ethernet CLI, advert timers, identity/prefs persistence and GPS startup policy.",
+      "requirement": "Repeater role MyMesh.cpp: packet forwarding, stats, telemetry, ACL/regions, neighbours, bridge lifecycle, console/Ethernet CLI, advert timers, identity/prefs persistence, GPS startup policy and build-selected RX-boosted-gain defaults.",
       "behaviour": "Host-tested repeater role logic over mock seams: forwarding/stats/telemetry, ACL/login/regions, neighbour records, bridge and side-detector config, RepeaterConsole serial/Ethernet routing, advert boot scheduling at RepeaterHost.begin, GPS startup policy; physical transports/GPS drivers remain M5/M6.",
       "destination": "src/roles/repeater_mesh.blood",
       "symbols": [
@@ -10667,7 +10667,9 @@
         "meshblood.core.RepeaterBridge",
         "meshblood.core.RepeaterBoard",
         "meshblood.core.RepeaterSensors",
-        "meshblood.core.RepeaterRadioDriver"
+        "meshblood.core.RepeaterRadioDriver",
+        "meshblood.core.RoomRadioBuild",
+        "meshblood.core.RoomMesh.new_with_radio_build"
       ],
       "roles": [
         "simple_repeater"
@@ -10769,15 +10771,16 @@
         "repeater: retransmit delays scale by airtime and the prefs factors",
         "repeater: self advert carries the repeater type, name and prefs coordinates",
         "repeater: setperm adds an ACL entry and get acl prints it",
+        "repeater: startup RX gain follows the radio build unless saved prefs override it",
         "repeater: startup queues one zero-hop advert before a delayed first pass",
         "repeater: stats-core, stats-radio and stats-packets replies"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
-      "notes": "Core repeater role host-tested (64 tests): forwarding, stats, telemetry, ACL/regions, bridge seam, side-detector config through radio seam, attach_dynamic_prefs seam, and application console/Ethernet routing (RepeaterConsole: 160-byte buffers, serial framing, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred platform bindings: physical RS232/ESPNow transports + ingress/settings binding (M6, incl. effective-settings assertion), LR2021 side-detector driver (M6), physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5. Review 10: CLI radio.rxgain always invokes the radio driver seam with parsed enabled value (incl. short suffix) and returns its synchronous result; tests through role dispatch.",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
+      "notes": "Core repeater role host-tested (65 tests): forwarding, stats, telemetry, ACL/regions, bridge seam, side-detector config through radio seam, attach_dynamic_prefs seam, and application console/Ethernet routing (RepeaterConsole: 160-byte buffers, serial framing, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred platform bindings: physical RS232/ESPNow transports + ingress/settings binding (M6, incl. effective-settings assertion), LR2021 side-detector driver (M6), physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5. Review 10: CLI radio.rxgain always invokes the radio driver seam with parsed enabled value (incl. short suffix) and returns its synchronous result; tests through role dispatch. Review 11: RepeaterRadioBuild/new_with_radio_build seed rx_boosted_gain (0 unless SX1262/SX1268 then SX126X_RX_BOOSTED_GAIN or 1) before saved prefs; fem_rxgain 1; saved prefs override; startup driver application is the effective value.",
       "upstream_blob": "be7d68e3554c156cbb7db4898b0a83196d6a16db"
     },
     {
@@ -10883,15 +10886,16 @@
         "repeater: retransmit delays scale by airtime and the prefs factors",
         "repeater: self advert carries the repeater type, name and prefs coordinates",
         "repeater: setperm adds an ACL entry and get acl prints it",
+        "repeater: startup RX gain follows the radio build unless saved prefs override it",
         "repeater: startup queues one zero-hop advert before a delayed first pass",
         "repeater: stats-core, stats-radio and stats-packets replies"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
-      "notes": "Core repeater role host-tested (64 tests): forwarding, stats, telemetry, ACL/regions, bridge seam, side-detector config through radio seam, attach_dynamic_prefs seam, and application console/Ethernet routing (RepeaterConsole: 160-byte buffers, serial framing, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred platform bindings: physical RS232/ESPNow transports + ingress/settings binding (M6, incl. effective-settings assertion), LR2021 side-detector driver (M6), physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5.",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
+      "notes": "Core repeater role host-tested (65 tests): forwarding, stats, telemetry, ACL/regions, bridge seam, side-detector config through radio seam, attach_dynamic_prefs seam, and application console/Ethernet routing (RepeaterConsole: 160-byte buffers, serial framing, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred platform bindings: physical RS232/ESPNow transports + ingress/settings binding (M6, incl. effective-settings assertion), LR2021 side-detector driver (M6), physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5.",
       "upstream_blob": "77955c4581b327337151d556702239b552154bd4"
     },
     {
@@ -10903,8 +10907,8 @@
       "kind": "source",
       "lines": 22,
       "status": "host verified",
-      "requirement": "RateLimiter.h: per-key rate limiter supporting allow/deny decisions within a millisecond window.",
-      "behaviour": "Host-tested RateLimiter with wrap-safe window accounting; used by repeater role request handling.",
+      "requirement": "RateLimiter.h: single-window request limiter with a maximum count over secs RTC seconds.",
+      "behaviour": "Host-tested translation of upstream's single-counter RateLimiter: allow(now) compares now < start_timestamp + secs (uint32 addition wraps like upstream; this is not a wrap-safe elapsed-time comparison), increments count and denies above maximum inside the window, and restarts the window at now with count 1 when expired. One counter per limiter instance, not per key.",
       "destination": "src/roles/repeater_mesh.blood",
       "symbols": [
         "meshblood.core.RateLimiter",
@@ -10983,14 +10987,15 @@
         "repeater: retransmit delays scale by airtime and the prefs factors",
         "repeater: self advert carries the repeater type, name and prefs coordinates",
         "repeater: setperm adds an ACL entry and get acl prints it",
+        "repeater: startup RX gain follows the radio build unless saved prefs override it",
         "repeater: startup queues one zero-hop advert before a delayed first pass",
         "repeater: stats-core, stats-radio and stats-packets replies"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
       "notes": "RateLimiter.h host-verified inside repeater_mesh.blood (4 unit assertions + anon/discover limiters).",
       "upstream_blob": "a6633c0a26864d3f7ad052ef852d03b2a020c5fc"
     },
@@ -11096,15 +11101,16 @@
         "repeater: retransmit delays scale by airtime and the prefs factors",
         "repeater: self advert carries the repeater type, name and prefs coordinates",
         "repeater: setperm adds an ACL entry and get acl prints it",
+        "repeater: startup RX gain follows the radio build unless saved prefs override it",
         "repeater: startup queues one zero-hop advert before a delayed first pass",
         "repeater: stats-core, stats-radio and stats-packets replies"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
-      "notes": "Host-testable policy of examples/simple_repeater/main.cpp translated and tested: serial console framing/routing (RepeaterConsole/RoleConsoleEthernet, called before app_step at the M5 loop site), Ethernet maintain/line-read policy, default-enabled 16000 ms zero-hop boot advert created and queued immediately at RepeaterHost.begin startup (advert timestamp and dispatcher deadline anchored at startup; delayed first pass keeps 17000 for startup 1000; wrap 0xFFFFF000 -> 0x00002E80), and RepeaterHost.app_step ordering - board_loop, Ethernet poll when ethernet_interface, user-button state machine (1500 ms hold action, release reset, wrap, t=0 sentinel restart, repeated call on later held passes as upstream never-returns assumption, feature-gated), mesh step (bridge poll/sync/dispatch/after/flush), sensors_loop, ui_loop when display_class, rtc_tick, watchdog_loop when has_external_watchdog, low-power sleep decision (powersaving_enabled && !has_pending_work(): NRF52 board_sleep(0); else strict millisHasNowPassed(powersaving_firstsleep_secs*1000) board_sleep(30)). Remaining main.cpp content is hardware bring-up and physical bindings (board/radio/display/UI/RTC/watchdog/power/sleep/serial transports) = M5/M6. Review 8: env_include_gps (default off) startup writes legacy gps_interval setting whenever exposed including zero, then common_gps_apply(prefs.gps, sensors, guard_configured); production StaticPoolPacketManager boot-advert wrap test (RTC 1000 vs millis 0xFFFFF000, deadline 0x00002E80, no pre-wrap dispatch, dispatch at 0x00002E81). Review 9: value-aware common_setting_present gates the legacy gps_interval write (absent value behaves missing; empty present writes); GPS apply still runs when skipped; cli.gps_aliases derived from env_include_gps on every CommonCli.handle_command call with enabled/disabled gps setloc + gps advert role-path tests. Review 10: dispatch derives cli.nrf52 = role.nrf52_platform (powersaving on/off + get bootloader.ver share sleep selector; conflicting stored flag, both states, ESP32 non-bridge and bridge tests); set radio.rxgain uses exact two-byte on decision, always calls radio driver synchronously with enabled value, stores pref and returns driver OK/Error: unsupported; tests suffixes/rejection/call count/persisted readback.",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
+      "notes": "Host-testable policy of examples/simple_repeater/main.cpp translated and tested: serial console framing/routing (RepeaterConsole/RoleConsoleEthernet, called before app_step at the M5 loop site), Ethernet maintain/line-read policy, default-enabled 16000 ms zero-hop boot advert created and queued immediately at RepeaterHost.begin startup (advert timestamp and dispatcher deadline anchored at startup; delayed first pass keeps 17000 for startup 1000; wrap 0xFFFFF000 -> 0x00002E80), and RepeaterHost.app_step ordering - board_loop, Ethernet poll when ethernet_interface, user-button state machine (1500 ms hold action, release reset, wrap, t=0 sentinel restart, repeated call on later held passes as upstream never-returns assumption, feature-gated), mesh step (bridge poll/sync/dispatch/after/flush), sensors_loop, ui_loop when display_class, rtc_tick, watchdog_loop when has_external_watchdog, low-power sleep decision (powersaving_enabled && !has_pending_work(): NRF52 board_sleep(0); else strict millisHasNowPassed(powersaving_firstsleep_secs*1000) board_sleep(30)). Remaining main.cpp content is hardware bring-up and physical bindings (board/radio/display/UI/RTC/watchdog/power/sleep/serial transports) = M5/M6. Review 8: env_include_gps (default off) startup writes legacy gps_interval setting whenever exposed including zero, then common_gps_apply(prefs.gps, sensors, guard_configured); production StaticPoolPacketManager boot-advert wrap test (RTC 1000 vs millis 0xFFFFF000, deadline 0x00002E80, no pre-wrap dispatch, dispatch at 0x00002E81). Review 9: value-aware common_setting_present gates the legacy gps_interval write (absent value behaves missing; empty present writes); GPS apply still runs when skipped; cli.gps_aliases derived from env_include_gps on every CommonCli.handle_command call with enabled/disabled gps setloc + gps advert role-path tests. Review 10: dispatch derives cli.nrf52 = role.nrf52_platform (powersaving on/off + get bootloader.ver share sleep selector; conflicting stored flag, both states, ESP32 non-bridge and bridge tests); set radio.rxgain uses exact two-byte on decision, always calls radio driver synchronously with enabled value, stores pref and returns driver OK/Error: unsupported; tests suffixes/rejection/call count/persisted readback. Review 11: startup driver value and CLI get radio.rxgain readback tested for neither radio, SX1262, SX1268, explicit 0 (station_g2) and 1, both saved-override directions.",
       "upstream_blob": "cb1a7d693d004e90d40a7e32ae1e2e511028f1ff"
     },
     {
@@ -11116,7 +11122,7 @@
       "kind": "source",
       "lines": 1092,
       "status": "inventoried",
-      "requirement": "Room server role MyMesh.cpp: stats, admin/guest logins, post queue/push/keep-alive, ACL/regions, console/Ethernet CLI routing, identity/prefs persistence and GPS startup policy.",
+      "requirement": "Room server role MyMesh.cpp: stats, admin/guest logins, post queue/push/keep-alive, ACL/regions, console/Ethernet CLI routing, identity/prefs persistence, GPS startup policy and build-selected RX-boosted-gain defaults.",
       "behaviour": "Host-tested room role logic over mock transports: ServerStats encode, login/ACL, post queue with unique timestamps/wrap, push/ACK scheduling, RoomConsole serial framing and Ethernet eth.status routing, boot advert at RoomMesh.start, GPS startup policy; physical bindings remain M5/M6.",
       "destination": "src/roles/room_mesh.blood",
       "symbols": [
@@ -11127,7 +11133,9 @@
         "meshblood.core.RoomConsole",
         "meshblood.core.RoomBoard",
         "meshblood.core.RoomSensors",
-        "meshblood.core.RoomRadioDriver"
+        "meshblood.core.RoomRadioDriver",
+        "meshblood.core.RoomRadioBuild",
+        "meshblood.core.RoomMesh.new_with_radio_build"
       ],
       "roles": [
         "simple_room_server"
@@ -11188,15 +11196,16 @@
         "room: region load rebuilds the map and region save writes regions2",
         "room: self advert carries the room type, name and prefs coordinates",
         "room: setperm adds an ACL entry, get acl prints it and the lazy save runs",
+        "room: startup RX gain follows the radio build unless saved prefs override it",
         "room: startup queues one zero-hop advert before a delayed first pass",
         "room: telemetry reply and admin-only access list"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
-      "notes": "Core room server role host-tested (40 tests): stats, logins, post queue/push, ACL/regions, attach_dynamic_prefs seam, and application console/Ethernet routing (RoomConsole: 152-byte buffers, serial framing echoing LF, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred: physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log, platform openAppend branches; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5. Review 10: RX gain CLI driver propagation covered through role dispatch (on/off/only/short/garbage/reject/persisted readback).",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
+      "notes": "Core room server role host-tested (41 tests): stats, logins, post queue/push, ACL/regions, attach_dynamic_prefs seam, and application console/Ethernet routing (RoomConsole: 152-byte buffers, serial framing echoing LF, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred: physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log, platform openAppend branches; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5. Review 10: RX gain CLI driver propagation covered through role dispatch (on/off/only/short/garbage/reject/persisted readback). Review 11: RoomRadioBuild/new_with_radio_build seed rx_boosted_gain (0 unless SX1262/SX1268 then SX126X_RX_BOOSTED_GAIN or 1) before saved prefs; fem_rxgain 1; saved prefs override; startup driver application is the effective value.",
       "upstream_blob": "fbfbf52ee1068c9bf8c9e80fa827d4a0846437ad"
     },
     {
@@ -11284,15 +11293,16 @@
         "room: region load rebuilds the map and region save writes regions2",
         "room: self advert carries the room type, name and prefs coordinates",
         "room: setperm adds an ACL entry, get acl prints it and the lazy save runs",
+        "room: startup RX gain follows the radio build unless saved prefs override it",
         "room: startup queues one zero-hop advert before a delayed first pass",
         "room: telemetry reply and admin-only access list"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
-      "notes": "Core room server role host-tested (40 tests): stats, logins, post queue/push, ACL/regions, attach_dynamic_prefs seam, and application console/Ethernet routing (RoomConsole: 152-byte buffers, serial framing echoing LF, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred: physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log, platform openAppend branches; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5. Review 10: RX gain CLI driver propagation covered through role dispatch (on/off/only/short/garbage/reject/persisted readback).",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
+      "notes": "Core room server role host-tested (41 tests): stats, logins, post queue/push, ACL/regions, attach_dynamic_prefs seam, and application console/Ethernet routing (RoomConsole: 152-byte buffers, serial framing echoing LF, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred: physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log, platform openAppend branches; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5. Review 10: RX gain CLI driver propagation covered through role dispatch (on/off/only/short/garbage/reject/persisted readback).",
       "upstream_blob": "9fe408533b0dfd13fbb34ab40a513221f7894d12"
     },
     {
@@ -11306,7 +11316,7 @@
       "status": "inventoried",
       "requirement": "Room main.cpp application policy: RoomConsole serial line assembly/Ethernet CLI, RoomMesh.start startup advert, RoomMesh.app_step ordering (Ethernet maintain/read \u2192 mesh \u2192 sensors \u2192 UI \u2192 RTC \u2192 board \u2192 watchdog).",
       "behaviour": "Host-tested policy: serial line echo/reply formatting and Ethernet routing; RoomMesh.start creates/queues 16,000 ms zero-hop boot advert at startup; RoomMesh.app_step feature-gated loop order with board after RTC; serial console caller-side; physical hardware bindings M5/M6.",
-      "destination": "src/roles/room_mesh.blood (RoomConsole, RoleConsoleEthernet, RoomMesh.app_step application loop, RoomAppPlatform seams, RoomMesh.start immediate startup boot advert: MeshNode.begin + RoomMesh.begin + create_self_advert + Mesh.send_zero_hop 16000, RoomMesh.begin env_include_gps startup GPS preference application using common_setting_present; cli.gps_aliases derived from env_include_gps on every dispatch)",
+      "destination": "src/roles/room_mesh.blood (RoomConsole, RoomMesh.app_step application loop, RoomAppPlatform seams, RoomMesh.start immediate startup boot advert: MeshNode.begin + RoomMesh.begin + create_self_advert + Mesh.send_zero_hop 16000, RoomMesh.begin env_include_gps startup GPS preference application using common_setting_present; cli.gps_aliases derived from env_include_gps on every dispatch); shared src/roles/repeater_mesh.blood (RoleConsoleEthernet declaration)",
       "symbols": [
         "meshblood.core.RoomMesh.start",
         "meshblood.core.RoomMesh.app_step",
@@ -11369,15 +11379,16 @@
         "room: region load rebuilds the map and region save writes regions2",
         "room: self advert carries the room type, name and prefs coordinates",
         "room: setperm adds an ACL entry, get acl prints it and the lazy save runs",
+        "room: startup RX gain follows the radio build unless saved prefs override it",
         "room: startup queues one zero-hop advert before a delayed first pass",
         "room: telemetry reply and admin-only access list"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
-      "notes": "Host-testable application policy of examples/simple_room_server/main.cpp translated in room_mesh.blood: serial line assembly/echo/reply formatting (command[152] = MAX_POST_TEXT_LEN+1, ethernet_command[152], upstream echo/CR/full-buffer rules) and Ethernet CLI routing (eth.status local precedence, mesh fallback at timestamp 0, banner/client replacement, read-line framing, reply routing, EthernetCLI.h host logic) \u2014 8 mock-transport console tests within the 40 room tests. Remaining main.cpp content is hardware bring-up (Serial.begin, radio_init, filesystem mount, display, watchdog) = M5/M6. Default-enabled ENABLE_ADVERT_ON_BOOT=1: RoomMesh.start creates and queues one 16000 ms zero-hop advert at startup when advert_on_boot (default true): immediate outbound queue with startup timestamp/deadline (delayed first pass keeps 17000 for startup 1000; wrap 0xFFFFF000 -> 0x00002E80), zero-hop routing, no repetition, disabled flag tested. Remaining main.cpp content hardware bring-up = M5/M6. RoomMesh.app_step reproduces main.cpp:101-164 ordering: Ethernet maintain/line-read when ethernet_interface, mesh step, sensors, UI when display_class, RTC tick, board loop, watchdog when has_external_watchdog; RoomAppPlatform seams; serial RoomConsole caller-side before app_step. Review 8: env_include_gps (default off) startup writes legacy gps_interval setting whenever exposed including zero, then common_gps_apply(prefs.gps, sensors, guard_configured). Review 9: value-aware common_setting_present gates the legacy gps_interval write (absent value behaves missing; empty present writes); GPS apply still runs when skipped; cli.gps_aliases derived from env_include_gps on every CommonCli.handle_command call with enabled/disabled gps setloc + gps advert role-path tests. Review 10: set radio.rxgain exact two-byte on decision, driver called for all suffixes incl. short (enabled false), pref stored and driver OK/Error: unsupported propagated; tests through role dispatch.",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
+      "notes": "Host-testable application policy of examples/simple_room_server/main.cpp translated in room_mesh.blood: serial line assembly/echo/reply formatting (command[152] = MAX_POST_TEXT_LEN+1, ethernet_command[152], upstream echo/CR/full-buffer rules) and Ethernet CLI routing (eth.status local precedence, mesh fallback at timestamp 0, banner/client replacement, read-line framing, reply routing, EthernetCLI.h host logic) \u2014 8 mock-transport console tests within the 41 room tests. Remaining main.cpp content is hardware bring-up (Serial.begin, radio_init, filesystem mount, display, watchdog) = M5/M6. Default-enabled ENABLE_ADVERT_ON_BOOT=1: RoomMesh.start creates and queues one 16000 ms zero-hop advert at startup when advert_on_boot (default true): immediate outbound queue with startup timestamp/deadline (delayed first pass keeps 17000 for startup 1000; wrap 0xFFFFF000 -> 0x00002E80), zero-hop routing, no repetition, disabled flag tested. Remaining main.cpp content hardware bring-up = M5/M6. RoomMesh.app_step reproduces main.cpp:101-164 ordering: Ethernet maintain/line-read when ethernet_interface, mesh step, sensors, UI when display_class, RTC tick, board loop, watchdog when has_external_watchdog; RoomAppPlatform seams; serial RoomConsole caller-side before app_step. Review 8: env_include_gps (default off) startup writes legacy gps_interval setting whenever exposed including zero, then common_gps_apply(prefs.gps, sensors, guard_configured). Review 9: value-aware common_setting_present gates the legacy gps_interval write (absent value behaves missing; empty present writes); GPS apply still runs when skipped; cli.gps_aliases derived from env_include_gps on every CommonCli.handle_command call with enabled/disabled gps setloc + gps advert role-path tests. Review 10: set radio.rxgain exact two-byte on decision, driver called for all suffixes incl. short (enabled false), pref stored and driver OK/Error: unsupported propagated; tests through role dispatch. Review 11: startup driver value and CLI get radio.rxgain readback tested for neither radio, SX1262, SX1268, explicit 0 (station_g2) and 1, both saved-override directions.",
       "upstream_blob": "dad05bba2c60bd62d75357362cf417aad33316a7"
     },
     {
@@ -11446,10 +11457,10 @@
         "secure_chat: welcome prints exactly one newline after the public key"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
       "notes": "Role logic of simple_secure_chat/main.cpp host-tested in secure_chat.blood (21 tests): ChatMeshApp, BaseChatMesh hooks with 100-contact capacity, SecureChatNode driver, commands, /contacts codec (16,384-byte loader), timeouts. Deferred: Arduino board/Serial/RTC/File bindings, watchdog (M5). Default-enabled ENABLE_ADVERT_ON_BOOT=1: SecureChatNode.begin schedules one 1200 ms flood advert (sendSelfAdvert = createSelfAdvert + sendFlood) after identity sync when advert_on_boot (default true); disabled/no-repeat/delay/routing tested. Remaining main.cpp hardware bring-up = M5/M6. SecureChatNode.app_step reproduces main.cpp:607-613: mesh step (incl. console), RTC tick, watchdog when has_external_watchdog; SecureChatAppPlatform seam. Review 7: show_welcome emits the public-key hex followed by exactly one newline (upstream printHex + println), asserted as exact host LF bytes; Arduino Serial.println CRLF normalization is a documented deviation. Review 9: secure-chat startup ordering deviation documented (boot advert queued at begin before M5 radio-param application and show_welcome; payload uses identity/name/lat/lon prefs; M5 applies radio params + welcome immediately after begin).",
       "upstream_blob": "2e6ba7126d34d3366d0a33131b80971e1818260d"
     },
@@ -11539,10 +11550,10 @@
         "sensor: startup queues one zero-hop advert before a delayed first pass"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
       "notes": "Core SensorMesh role host-tested (33 tests) with SensorApp generic (sensor_app_tests 5): telemetry, AVG_MIN_MAX via app, SUBSCRIBE/UNSUBSCRIBE, alerts; loop order subscriber pushes -> onSensorDataRead -> alert queue. Deferred: physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), admin PLAIN handleIncomingMsg returns false, platform File branches, debug prints; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5. Review 10: CLI set radio.rxgain now calls the radio driver seam (previously reported unsupported) via SensorCli rx_gain_request recorded for role dispatch; tests on/off/only/short/garbage/reject.",
       "upstream_blob": "706ca030b9a00ecd24da6e6e4a7d0c3c6fa6b575"
     },
@@ -11616,10 +11627,10 @@
         "sensor: startup queues one zero-hop advert before a delayed first pass"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
       "notes": "Core SensorMesh role host-tested (33 tests) with SensorApp generic (sensor_app_tests 5): telemetry, AVG_MIN_MAX via app, SUBSCRIBE/UNSUBSCRIBE, alerts; loop order subscriber pushes -> onSensorDataRead -> alert queue. Deferred: physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), admin PLAIN handleIncomingMsg returns false, platform File branches, debug prints; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5.",
       "upstream_blob": "667ea61487808711dc694a09b631b2030b900667"
     },
@@ -11687,10 +11698,10 @@
         "sensor: startup queues one zero-hop advert before a delayed first pass"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
       "notes": "Host-verified TimeSeriesData translation (ring buffer record_data + calc_min_max_avg with min/max/avg output).",
       "upstream_blob": "f6157f9afc746ff14561ce21fed42e7b994e7a32"
     },
@@ -11756,10 +11767,10 @@
         "sensor: startup queues one zero-hop advert before a delayed first pass"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
       "notes": "Header translated alongside ROLE-SENSOR-0003.",
       "upstream_blob": "6efa7834ad0225ab590b618d83c25d8b7ea9de93"
     },
@@ -11774,7 +11785,7 @@
       "status": "inventoried",
       "requirement": "Sensor main.cpp application policy: battery series and app commands, SensorConsole serial framing, SensorMesh.start startup advert, SensorMesh.app_step loop ordering and GPS startup policy.",
       "behaviour": "Host-tested policy: SensorAppState 24h@5min battery series, 3.6 V low / 3.4 V critical triggers, magic command, querySeriesData; SensorConsole 160-byte framing; SensorMesh.start boot advert creation at startup; SensorMesh.app_step board \u2192 mesh \u2192 sensors \u2192 UI \u2192 RTC \u2192 watchdog; GPS startup policy; physical board bring-up M5/M6.",
-      "destination": "src/roles/sensor_app.blood; src/roles/sensor_mesh.blood (SensorMesh.app_step application loop, SensorAppPlatform seams, SensorMesh.start immediate startup boot advert: MeshNode.begin + SensorMesh.begin + create_self_advert + Mesh.send_zero_hop 16000, SensorMesh.begin env_include_gps startup GPS preference application using common_setting_present; cli.gps_aliases derived from env_include_gps on every dispatch)",
+      "destination": "src/roles/sensor_app.blood (SensorAppState, SensorConsole declarations); src/roles/sensor_mesh.blood (SensorMesh.app_step application loop, SensorAppPlatform seams, SensorMesh.start immediate startup boot advert: MeshNode.begin + SensorMesh.begin + create_self_advert + Mesh.send_zero_hop 16000, SensorMesh.begin env_include_gps startup GPS preference application using common_setting_present; cli.gps_aliases derived from env_include_gps on every dispatch)",
       "symbols": [
         "meshblood.core.SensorAppState",
         "meshblood.core.SensorAppState.new",
@@ -11842,10 +11853,10 @@
         "sensor app: serial magic replies through the role command hook"
       ],
       "evidence": [
-        "docs/evidence/m4-review10-fixes.log"
+        "docs/evidence/m4-review11-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "decbe78595103d7dd96ce543399a60373abb5e42",
+      "last_verified_commit": "643089bf30577f38f11b6aafc75b6a5b25428cb4",
       "notes": "Application policy of examples/simple_sensor/main.cpp translated to sensor_app.blood (SensorAppState: 24h@5min battery series, 3.4V critical HIGH / 3.6V low LOW triggers, querySeriesData, magic custom command; SensorConsole 160-byte serial framing) and host-tested in sensor_app_tests.blood (5 tests). Remaining main.cpp content is board bring-up only (setup identity/fs/sensors/serial/display, M5). Default-enabled ENABLE_ADVERT_ON_BOOT=1: SensorMesh.start creates and queues one 16000 ms zero-hop advert at startup when advert_on_boot (default true): immediate outbound queue with startup timestamp/deadline (delayed first pass keeps 17000 for startup 1000; wrap 0xFFFFF000 -> 0x00002E80), zero-hop routing, no repetition, disabled flag tested. Remaining main.cpp content hardware bring-up = M5/M6. SensorMesh.app_step reproduces main.cpp:118-161 ordering: board loop, mesh step, sensors, UI when display_class, RTC tick, watchdog when has_external_watchdog; SensorAppPlatform seams; serial SensorConsole caller-side before app_step. Review 8: env_include_gps (default off) startup writes legacy gps_interval setting whenever exposed including zero, then common_gps_apply(prefs.gps, sensors, guard_configured). Review 9: value-aware common_setting_present gates the legacy gps_interval write (absent value behaves missing; empty present writes); GPS apply still runs when skipped; cli.gps_aliases derived from env_include_gps on every CommonCli.handle_command call with enabled/disabled gps setloc + gps advert role-path tests. Review 10: SensorRadioDriver.set_rx_boosted_gain_mode seam; SensorMesh.handle_command drives the radio with CommonCli parsed enabled value (incl. false/short suffix) before saving prefs and returns real OK/Error: unsupported; tests suffix/rejection/call count/persisted readback.",
       "upstream_blob": "5a99dcbf5f055ef38520bd77e4bb4d97d55f2b6e"
     },

@@ -732,6 +732,29 @@ pub fn RepeaterMesh.new_with_bridge<F: meshblood.core.FileStore + RepeaterFileOp
     move rtc: K, move board: B, move sensors: S, move radio_driver: D, move fs: F,
     move bridge: X, bridge_kind: u8,
     neighbour_capacity: u64, identity_dir: str, default_flood_scope_name: str) -> RepeaterMesh<F, B, S, K, G, C, M, A, D, X> {
+    RepeaterMesh.new_with_radio_build(move self_id, move rng, move clock, move mgr, move airtime, move rtc,
+        move board, move sensors, move radio_driver, move fs, move bridge, bridge_kind, neighbour_capacity,
+        identity_dir, default_flood_scope_name, RepeaterRadioBuild.new())
+}
+
+// MyMesh constructor flags. An undefined boost override differs from explicit zero.
+@derive(Copy)
+pub struct RepeaterRadioBuild {
+    pub use_sx1262: bool,
+    pub use_sx1268: bool,
+    pub sx126x_rx_boosted_gain: Option<u8>
+}
+
+pub fn RepeaterRadioBuild.new() -> RepeaterRadioBuild {
+    RepeaterRadioBuild { use_sx1262: false, use_sx1268: false, sx126x_rx_boosted_gain: Option.None }
+}
+
+// Seed defaults here so begin loads saved preferences over the build selection.
+pub fn RepeaterMesh.new_with_radio_build<F: meshblood.core.FileStore + RepeaterFileOps, B: RepeaterBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RepeaterSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RepeaterRadioDriver + meshblood.core.RadioDriverStats, X: RepeaterBridge>(
+    move self_id: meshblood.core.LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A,
+    move rtc: K, move board: B, move sensors: S, move radio_driver: D, move fs: F,
+    move bridge: X, bridge_kind: u8,
+    neighbour_capacity: u64, identity_dir: str, default_flood_scope_name: str, build: RepeaterRadioBuild) -> RepeaterMesh<F, B, S, K, G, C, M, A, D, X> {
     // Defaults: MyMesh::MyMesh (MyMesh.cpp 1066-1160).
     let p: meshblood.core.CliNodePrefs = meshblood.core.CliNodePrefs.new(false)
     let radio: meshblood.core.RadioPrefs = p.custom.fallback.values
@@ -746,7 +769,9 @@ pub fn RepeaterMesh.new_with_bridge<F: meshblood.core.FileStore + RepeaterFileOp
     radio.tx_power_dbm = REPEATER_LORA_TX_POWER
     radio.interference_threshold = 0u8
     radio.cad_enabled = 0u8
-    radio.rx_boosted_gain = 1u8
+    if build.use_sx1262 || build.use_sx1268 {
+        radio.rx_boosted_gain = build.sx126x_rx_boosted_gain ?? 1u8
+    }
     radio.radio_fem_rxgain = 1u8
     radio.radio_fem_txgain = 0u8
     p.custom.fallback.values = radio
@@ -893,7 +918,8 @@ pub fn RepeaterMesh.new_identity<F: meshblood.core.FileStore + RepeaterFileOps, 
 }
 
 // main.cpp: IdentityStore::load("_main") else generate, retry while the hash byte is a
-// reserved 0x00/0xFF (at most 10 draws), and save the new key.
+// reserved 0x00/0xFF (initial draw + at most 10 retries = 11 candidates; the 11th reserved
+// candidate is saved if exhausted), and save the new key.
 pub fn RepeaterMesh.load_or_create_identity<F: meshblood.core.FileStore + RepeaterFileOps, B: RepeaterBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RepeaterSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RepeaterRadioDriver + meshblood.core.RadioDriverStats, X: RepeaterBridge>(
     mut r: RepeaterMesh<F, B, S, K, G, C, M, A, D, X>) -> bool {
     if RepeaterMesh.load_identity(mut r) {

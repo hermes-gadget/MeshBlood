@@ -3514,11 +3514,14 @@ with zeroed dispatcher stats (stats-* commands are serial-only upstream, gated o
    packet log, which uses the cache like upstream's `_radio->getLastSNR/RSSI`. Upstream's
    `_radio->getEstAirtimeFor` in the retransmit delays is `AirtimeEstimator`.
 6. **`erase`, `set radio.rxgain`, `region save` results.** These replies depend on a
-   synchronous result from storage/driver. The role performs the format / driver call /
+   synchronous result from storage/driver. `erase` and `region save` run the format /
    `RegionMap.save` before `CommonCli.handle_command` and `RepeaterCli` echoes the result
-   (`format_file_system` itself returns false and is never reached). For `region save` the
-   map is unchanged by the command; the only difference is that the regions file is written
-   before `prefs.json` (upstream writes `discovery_mod_timestamp` + prefs first).
+   (`format_file_system` itself returns false and is never reached). `set radio.rxgain` is
+   parsed by `CommonCli` (which records the request), then the role calls the radio driver
+   synchronously and the driver's bool determines `OK`/`Error: unsupported`; preferences are
+   persisted after the driver call (review 10). For `region save` the map is unchanged by the
+   command; the only difference is that the regions file is written before `prefs.json`
+   (upstream writes `discovery_mod_timestamp` + prefs first).
 7. **FileStore is whole-file.** `erase_log_file` uses `RepeaterFileOps.remove_file`; the packet
    log is read/extended/written back (8 KiB cap, upstream appends); `dump_log_file` and
    `get acl` append to `role.serial_log` (a `str`) for the platform serial instead of printing.
@@ -3764,11 +3767,14 @@ the same core with zeroed dispatcher stats (stats-* commands are serial-only ups
    the packet log, which uses the cache like upstream's `_radio->getLastSNR/RSSI`.
    Upstream's `_radio->getEstAirtimeFor` in retransmit delays is `AirtimeEstimator`.
 7. **`erase`, `set radio.rxgain`, `region save` results.** These replies depend on a
-   synchronous result from storage/driver. The role performs the format / driver call /
+   synchronous result from storage/driver. `erase` and `region save` run the format /
    `RegionMap.save` before `CommonCli.handle_command` and `RoomCli` echoes the result
-   (`format_file_system` itself returns false and is never reached). For `region save`
-   the map is unchanged by the command; the only ordering difference is that the regions
-   file is written before `prefs.json`.
+   (`format_file_system` itself returns false and is never reached). `set radio.rxgain` is
+   parsed by `CommonCli` (which records the request), then the role calls the radio driver
+   synchronously and the driver's bool determines `OK`/`Error: unsupported`; preferences are
+   persisted after the driver call (review 10). For `region save` the map is unchanged by the
+   command; the only ordering difference is that the regions file is written before
+   `prefs.json`.
 8. **FileStore is whole-file.** `erase_log_file` uses `RoomFileOps.remove_file`; the packet
    log is read/extended/written back (8 KiB cap, upstream appends); `dump_log_file` and
    `get acl` append to `role.serial_log` (a `str`) for the platform serial instead of
@@ -5687,8 +5693,9 @@ role loops are now production host-tested code:
 
 - **GPS startup preference application (`ENV_INCLUDE_GPS == 1`)**: all four roles now implement
   the host-testable startup policy; physical sensor registry/GPS driver calls remain M5.
-  - Feature flag `env_include_gps: bool` (default **false**; upstream `platformio.ini` defines
-    `-D ENV_INCLUDE_GPS=1` only in `[sensor_base]`, undefined elsewhere = 0).
+  - Feature flag `env_include_gps: bool` (default **false**; root upstream `platformio.ini`
+    defines `-D ENV_INCLUDE_GPS=1` only in `[sensor_base]`, undefined elsewhere = 0; board
+    variants may additionally define it, e.g. `variants/heltec_v4` sets 1).
   - **Companion** (`examples/companion_radio/main.cpp:317-325`, `MyMesh.h:180-188`):
     `companion_apply_gps_prefs` runs once per node from `CompanionNode.start_interface` after
     serial enable (the point M5 binds after interface registration and `sensors.begin()`, before
@@ -5830,3 +5837,35 @@ role loops are now production host-tested code:
 - **Residue**: role `env_include_gps` comments now say `ENV_INCLUDE_GPS=1` comes from root
   `platformio.ini [sensor_base]` and board variants may also define it; the superseded companion
   open-item sentence about disabled-only key import/export and fallback identity is rewritten.
+## Controller contract update — M4 review 11 fixes (supersedes earlier statements where they conflict)
+
+- **Repeater/room build-selected RX boost** (`examples/simple_repeater/MyMesh.cpp:1065-1071`,
+  `examples/simple_room_server/MyMesh.cpp:688-694`): new `RepeaterRadioBuild` and
+  `RoomRadioBuild` (`use_sx1262`, `use_sx1268`, `sx126x_rx_boosted_gain: Option<u8>`; default
+  all false/None) with `new_with_radio_build` constructors; existing constructors default to
+  neither radio selected. Fresh defaults are seeded before saved preferences load:
+  `rx_boosted_gain = 0` unless `use_sx1262 || use_sx1268`, in which case it is
+  `SX126X_RX_BOOSTED_GAIN` when provided else 1; `radio_fem_rxgain` stays 1. Saved preferences
+  then override the build default, and the final value is applied to the driver once at startup
+  and reported by `get radio.rxgain`. Tests cover neither radio, SX1262/SX1268 default 1,
+  explicit 0 (station_g2) and explicit 1, both saved-override directions, driver call value and
+  CLI readback for both roles.
+- **Role ledger metadata corrections** (all 21 `ROLE-*` rows rechecked, statuses unchanged):
+  `ROLE-REPEATER-0003` now describes upstream's single-counter limiter measured in RTC seconds
+  with wrapping `start_timestamp + secs` addition (not per-key, not milliseconds, not a
+  wrap-safe elapsed comparison); `ROLE-ROOM-0003` destination names the shared
+  `src/roles/repeater_mesh.blood` declaration of `RoleConsoleEthernet`; `ROLE-SENSOR-0005`
+  destination names `src/roles/sensor_app.blood` for `SensorAppState`/`SensorConsole`;
+  `ROLE-KISS-0003` no longer claims a boot advert (KISS `main.cpp` has none); the companion
+  constructor radio defaults and first-boot identity selection are attributed to
+  `ROLE-COMPANION-0003` (`MyMesh.cpp:903-943`) and removed from `ROLE-COMPANION-0005`
+  (`main.cpp`). Stale ledger counts fixed (`companion_mesh.blood` 2721 lines, KISS 24 tests).
+- **KISS sequence tests strengthened**: the exhaustion test reloads the persisted identity and
+  verifies it equals the eleventh candidate with zero further draws; the reserved→valid test
+  stores the valid seed at index 3 (the fourth draw slot) and compares that same seed.
+- **Contract wording**: the repeater and room deviation sections now state that
+  `set radio.rxgain` is parsed by `CommonCli`, then the role calls the radio driver
+  synchronously and persists preferences after the driver call (not before
+  `CommonCli.handle_command`); the review-8 GPS feature-flag note qualifies root
+  `platformio.ini [sensor_base]` plus board variants; repeater/room/sensor identity helper
+  comments describe the initial draw plus at most 10 retries (11 candidates, 11th saved).

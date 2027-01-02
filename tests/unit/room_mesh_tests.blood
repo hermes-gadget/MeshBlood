@@ -574,7 +574,7 @@ test "room: constructor defaults and ver/role/board CLI" {
     assert(rf.tx_power_dbm == 20i8)
     assert(rf.airtime_factor == 1.0f32 && rf.tx_delay_factor == 0.5f32)
     assert(rf.direct_tx_delay_factor == 0.2f32)
-    assert(rf.rx_boosted_gain == 1u8 && rf.radio_fem_rxgain == 1u8 && rf.radio_fem_txgain == 0u8)
+    assert(rf.rx_boosted_gain == 0u8 && rf.radio_fem_rxgain == 1u8 && rf.radio_fem_txgain == 0u8)
     assert(rig.role.posts.len() == 32u64)
     assert(rig.role.next_post_idx == 0u64 && rig.role.num_posted == 0u16)
     let r1: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "ver")
@@ -1057,6 +1057,55 @@ priv fn rm_gps_rig(interval: u32, guard: bool) -> RmRig {
     rig.role.prefs.gps.values.gps_period = 1u32
     rig.role.prefs.gps.values.gps_enabled = 0u8
     rig
+}
+
+priv fn rm_check_startup_gain(build: meshblood.core.RoomRadioBuild, saved: Option<u8>, expected: u8) {
+    let fs = RmTestFs.new()
+    if saved is .Some(value) {
+        let previous = rm_rig()
+        previous.role.prefs.custom.fallback.values.rx_boosted_gain = value
+        assert(meshblood.core.CommonCli.save_prefs(mut previous.role.prefs, mut fs))
+    }
+    let role = meshblood.core.RoomMesh.new_with_radio_build(move rm_self_id(), move MockRng.new(1u32),
+        move MockClock.new(1000u64), move MockManager.new(), move RmTestAirtime.new(),
+        move RmTestRtc.new(1700000000u32), move RmTestBoard.new(), move RmTestSensors.new(),
+        move RmTestRadio.new(), move fs, meshblood.core.ROOM_MAX_UNSYNCED_POSTS, "/identity",
+        "", "", build)
+    let mesh = meshblood.core.Mesh.new(meshblood.routing.SimpleMeshTables.new())
+    mesh.self_id = rm_self_id()
+    let d = meshblood.core.Dispatcher.new(0u64)
+    assert(role.radio_driver.gain_calls == 0u32)
+    meshblood.core.RoomMesh.begin(mut role)
+    assert(role.prefs.custom.fallback.values.rx_boosted_gain == expected)
+    assert(role.prefs.custom.fallback.values.radio_fem_rxgain == 1u8)
+    assert(role.radio_driver.gain_calls == 1u32)
+    assert(role.radio_driver.rx_gain == (expected != 0u8))
+    let readback: str = if expected == 0u8 { "> off" } else { "> on" }
+    assert(meshblood.core.RoomMesh.handle_command(mut role, mut mesh, mut d, 0u32, "get radio.rxgain") == readback)
+    assert(role.radio_driver.gain_calls == 1u32)
+}
+
+test "room: startup RX gain follows the radio build unless saved prefs override it" {
+    let other = meshblood.core.RoomRadioBuild.new()
+    rm_check_startup_gain(other, Option.None, 0u8)
+    rm_check_startup_gain(other, Option.Some(1u8), 1u8)
+    other.sx126x_rx_boosted_gain = Option.Some(1u8)
+    rm_check_startup_gain(other, Option.None, 0u8)
+
+    let sx1262 = meshblood.core.RoomRadioBuild.new()
+    sx1262.use_sx1262 = true
+    rm_check_startup_gain(sx1262, Option.None, 1u8)
+    rm_check_startup_gain(sx1262, Option.Some(0u8), 0u8)
+    sx1262.sx126x_rx_boosted_gain = Option.Some(0u8) // station_g2
+    rm_check_startup_gain(sx1262, Option.None, 0u8)
+    sx1262.sx126x_rx_boosted_gain = Option.Some(1u8)
+    rm_check_startup_gain(sx1262, Option.None, 1u8)
+
+    let sx1268 = meshblood.core.RoomRadioBuild.new()
+    sx1268.use_sx1268 = true
+    rm_check_startup_gain(sx1268, Option.None, 1u8)
+    sx1268.sx126x_rx_boosted_gain = Option.Some(0u8)
+    rm_check_startup_gain(sx1268, Option.None, 0u8)
 }
 
 test "room: RX gain uses the two-byte prefix and persists even on driver rejection" {

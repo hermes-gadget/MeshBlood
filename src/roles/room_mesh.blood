@@ -555,6 +555,29 @@ pub fn RoomMesh.new_with_options<F: meshblood.core.FileStore + RoomFileOps, B: R
     move rtc: K, move board: B, move sensors: S, move radio_driver: D, move fs: F,
     max_unsynced_posts: u64, identity_dir: str, guest_password: str,
     default_flood_scope_name: str) -> RoomMesh<F, B, S, K, G, C, M, A, D> {
+    RoomMesh.new_with_radio_build(move self_id, move rng, move clock, move mgr, move airtime, move rtc,
+        move board, move sensors, move radio_driver, move fs, max_unsynced_posts, identity_dir,
+        guest_password, default_flood_scope_name, RoomRadioBuild.new())
+}
+
+// MyMesh constructor flags. An undefined boost override differs from explicit zero.
+@derive(Copy)
+pub struct RoomRadioBuild {
+    pub use_sx1262: bool,
+    pub use_sx1268: bool,
+    pub sx126x_rx_boosted_gain: Option<u8>
+}
+
+pub fn RoomRadioBuild.new() -> RoomRadioBuild {
+    RoomRadioBuild { use_sx1262: false, use_sx1268: false, sx126x_rx_boosted_gain: Option.None }
+}
+
+// Seed defaults here so begin loads saved preferences over the build selection.
+pub fn RoomMesh.new_with_radio_build<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
+    move self_id: meshblood.core.LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A,
+    move rtc: K, move board: B, move sensors: S, move radio_driver: D, move fs: F,
+    max_unsynced_posts: u64, identity_dir: str, guest_password: str,
+    default_flood_scope_name: str, build: RoomRadioBuild) -> RoomMesh<F, B, S, K, G, C, M, A, D> {
     // Defaults: MyMesh::MyMesh (MyMesh.cpp 641-705).
     let p: meshblood.core.CliNodePrefs = meshblood.core.CliNodePrefs.new(false)
     let radio: meshblood.core.RadioPrefs = p.custom.fallback.values
@@ -569,7 +592,9 @@ pub fn RoomMesh.new_with_options<F: meshblood.core.FileStore + RoomFileOps, B: R
     radio.tx_power_dbm = ROOM_LORA_TX_POWER
     radio.interference_threshold = 0u8
     radio.cad_enabled = 0u8
-    radio.rx_boosted_gain = 1u8
+    if build.use_sx1262 || build.use_sx1268 {
+        radio.rx_boosted_gain = build.sx126x_rx_boosted_gain ?? 1u8
+    }
     radio.radio_fem_rxgain = 1u8
     radio.radio_fem_txgain = 0u8
     p.custom.fallback.values = radio
@@ -704,7 +729,8 @@ pub fn RoomMesh.new_identity<F: meshblood.core.FileStore + RoomFileOps, B: RoomB
 }
 
 // main.cpp: IdentityStore::load("_main") else generate, retry while the hash byte is a
-// reserved 0x00/0xFF (at most 10 draws), and save the new key.
+// reserved 0x00/0xFF (initial draw + at most 10 retries = 11 candidates; the 11th reserved
+// candidate is saved if exhausted), and save the new key.
 pub fn RoomMesh.load_or_create_identity<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
     mut r: RoomMesh<F, B, S, K, G, C, M, A, D>) -> bool {
     if RoomMesh.load_identity(mut r) {

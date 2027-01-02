@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.51 — 2027-01-02 (M4 review 11 fixes: repeater/room build-selected RX boost, role ledger metadata corrections, KISS test strengthening)
+
+- **Repeater/room RX boost defaults**: `RepeaterRadioBuild`/`RoomRadioBuild` +
+  `new_with_radio_build` seed `rx_boosted_gain = 0` unless `USE_SX1262`/`USE_SX1268`, then
+  `SX126X_RX_BOOSTED_GAIN` if set else 1, before saved prefs (fem_rxgain stays 1); saved prefs
+  override; final value applied once to the driver at startup and reported by `get radio.rxgain`.
+  Tests cover neither radio, SX1262/SX1268, explicit 0/1, station_g2, both saved overrides,
+  driver value and CLI readback for both roles.
+- **Ledger metadata**: RateLimiter row corrected (single counter, RTC seconds, wrapping
+  addition); room destination names shared `repeater_mesh.blood` for `RoleConsoleEthernet`;
+  sensor destination names `sensor_app.blood` for `SensorAppState`/`SensorConsole`; KISS
+  `main.cpp` no boot advert; companion `main.cpp` no longer claims MyMesh constructor radio
+  defaults/identity selection (moved to MyMesh.cpp row); stale counts fixed.
+- **Tests/docs**: KISS exhaustion test reloads the persisted 11th candidate; valid-seed test
+  uses index 3; contract RX-gain ordering passages rewritten; GPS flag note and retry comments
+  fixed.
+- Tests: 637/637 (288 role + 5 helper); check ok; lint 0.
+
 ## 0.0.50 — 2027-01-02 (M4 review 10 fixes: NRF52 selector, RX gain driver dispatch, companion identity policy + build radio defaults, role ledger metadata)
 
 - **NRF52 selector**: repeater command dispatch derives `cli.nrf52 = role.nrf52_platform`, tying

@@ -330,6 +330,7 @@ priv struct RmTestFs {
     pub has_acl: bool,
     pub identity: Vec<u8>,
     pub has_identity: bool,
+    pub identity_writes: u32,
     pub log: Vec<u8>,
     pub has_log: bool,
     pub formatted: u32,
@@ -339,7 +340,7 @@ priv struct RmTestFs {
 pub fn RmTestFs.new() -> RmTestFs {
     RmTestFs {
         json: [], has_json: false, com_prefs: [], has_com: false, regions: [], has_regions: false,
-        acl: [], has_acl: false, identity: [], has_identity: false, log: [], has_log: false,
+        acl: [], has_acl: false, identity: [], has_identity: false, identity_writes: 0u32, log: [], has_log: false,
         formatted: 0u32, removes: 0u32,
     }
 }
@@ -409,6 +410,7 @@ impl meshblood.core.FileStore for RmTestFs {
             return true
         }
         if path == "/identity/_main.id" {
+            s.identity_writes += 1u32
             rm_fs_set(mut s.identity, data)
             s.has_identity = true
             return true
@@ -1327,6 +1329,99 @@ test "room: disabled boot advert leaves both queues empty" {
     meshblood.core.RoomMesh.app_step(mut n, mut console, mut serial)
     assert(n.host.role.pending_sends.len() == 0u64 && n.host.role.mgr.out_packets.len() == 0u64)
     assert(n.radio.radio.send_started.len() == 0u64)
+}
+
+// Synthetic seeds: ascending bytes from 7 and 39 give public prefixes 00 and 0F.
+// The FF seed is distinct so saving any earlier draw fails the exhaustion check.
+priv fn rm_ff_seed() -> [u8; 32] {
+    let seed: [u8; 32] = [2u8; 32]
+    seed[0u64] = 114u8
+    seed
+}
+
+@derive(Copy)
+priv struct RmIdentityRng {
+    pub zero_draws: u64,
+    pub draws: u64,
+}
+
+impl meshblood.core.Rng for RmIdentityRng {
+    fn random(mut g: Self, mut dest: [u8]) {
+        assert(dest.len() == 32u64)
+        let seed: [u8; 32] = if g.draws < g.zero_draws {
+            rm_seed_of(7u8)
+        } else if g.draws == g.zero_draws {
+            rm_ff_seed()
+        } else {
+            rm_seed_of(39u8)
+        }
+        g.draws += 1u64
+        let i: u64 = 0u64
+        while i < dest.len() {
+            dest[i] = seed[i]
+            i += 1u64
+        }
+    }
+}
+
+priv fn rm_check_identity(actual: meshblood.core.LocalIdentity, expected: meshblood.core.LocalIdentity) {
+    let i: u64 = 0u64
+    while i < 32u64 {
+        assert(actual.pub_key[i] == expected.pub_key[i])
+        i += 1u64
+    }
+    i = 0u64
+    while i < 64u64 {
+        assert(actual.prv_key[i] == expected.prv_key[i])
+        i += 1u64
+    }
+}
+
+priv fn rm_check_first_boot(zero_draws: u64, draws: u64, expected: meshblood.core.LocalIdentity) {
+    let rng = RmIdentityRng { zero_draws: zero_draws, draws: 0u64 }
+    let role = meshblood.core.RoomMesh.new_with_options(move rm_self_id(), move rng,
+        move MockClock.new(1000u64), move MockManager.new(), move RmTestAirtime.new(),
+        move RmTestRtc.new(1700000000u32), move RmTestBoard.new(), move RmTestSensors.new(),
+        move RmTestRadio.new(), move RmTestFs.new(), meshblood.core.ROOM_MAX_UNSYNCED_POSTS, "/identity",
+        "", "")
+    assert(meshblood.core.RoomMesh.load_or_create_identity(mut role))
+    assert(role.rng.draws == draws)
+    assert(role.fs.has_identity && role.fs.identity_writes == 1u32)
+    rm_check_identity(role.self_id, expected)
+
+    // Carry only the saved file into a fresh store. Even a stored FF must win.
+    let fs = RmTestFs.new()
+    rm_fs_set(mut fs.identity, role.fs.identity.view_of())
+    fs.has_identity = true
+    let restart = rm_rig_with_fs(move fs)
+    let before: u32 = restart.role.rng.next
+    assert(meshblood.core.RoomMesh.load_or_create_identity(mut restart.role))
+    assert(restart.role.rng.next == before)
+    assert(restart.role.fs.identity_writes == 0u32)
+    rm_check_identity(restart.role.self_id, expected)
+}
+
+test "room: startup identity accepts a valid initial draw without retry" {
+    let rig = rm_rig()
+    rig.role.rng = MockRng.new(39u32)
+    let expected = meshblood.core.LocalIdentity.from_seed(rm_seed_of(39u8))
+    assert(meshblood.core.RoomMesh.load_or_create_identity(mut rig.role))
+    assert(rig.role.rng.next == 39u32 + 32u32)
+    assert(rig.role.fs.identity_writes == 1u32)
+    rm_check_identity(rig.role.self_id, expected)
+}
+
+test "room: startup identity retries 00 and FF, stops at first valid draw and reloads without drawing or saving" {
+    let zero = meshblood.core.LocalIdentity.from_seed(rm_seed_of(7u8))
+    let valid = meshblood.core.LocalIdentity.from_seed(rm_seed_of(39u8))
+    assert(zero.pub_key[0u64] == 0u8 && valid.pub_key[0u64] == 0x0Fu8)
+    rm_check_first_boot(1u64, 3u64, valid)
+}
+
+test "room: startup identity saves the eleventh reserved candidate and reuses it on restart" {
+    let last = meshblood.core.LocalIdentity.from_seed(rm_ff_seed())
+    assert(last.pub_key[0u64] == 0xFFu8)
+    rm_check_first_boot(10u64, 11u64, last)
 }
 
 test "room: prefs and identity persist across begin" {

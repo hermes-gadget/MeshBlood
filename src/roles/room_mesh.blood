@@ -750,7 +750,8 @@ pub fn RoomMesh.new_identity<F: meshblood.core.FileStore + RoomFileOps, B: RoomB
     meshblood.core.LocalIdentity.from_seed(seed)
 }
 
-// main.cpp: IdentityStore::load("_main") else generate, retry while the hash byte is a
+// The application main.cpp setup block owns this call before mesh setup (M5 wiring).
+// IdentityStore::load("_main") else generate, retry while the hash byte is a
 // reserved 0x00/0xFF (initial draw + at most 10 retries = 11 candidates; the 11th reserved
 // candidate is saved if exhausted), and save the new key.
 pub fn RoomMesh.load_or_create_identity<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
@@ -835,7 +836,8 @@ pub fn RoomMesh.begin<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + 
     }
 }
 
-// Production setup after identity initialization. Bare begin only initializes the role.
+// The caller must initialize identity first. start does not call load_or_create_identity.
+// Bare begin only initializes the role.
 pub fn RoomMesh.start<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables + RoomTables, R: meshblood.core.Radio>(
     mut n: meshblood.core.MeshNode<RoomMesh<F, B, S, K, G, C, M, A, D>, T, R>) {
     meshblood.core.MeshNode.begin(mut n)

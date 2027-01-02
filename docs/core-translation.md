@@ -6288,9 +6288,10 @@ role loops are now production host-tested code:
   asserting neither changes prematurely.
 - **Known boundary — direct contact deletion**: direct `remove_contact` after a failed load is
   not represented as a staged tombstone; the recovery delta covers additions and changes.
-  The guarded removal path is the binary `CMD_REMOVE_CONTACT` command path (guard
-  `companion_mesh.blood:2540–2544`, removal `:2627–2632`), not rescue `rm` (`:3063–3067`); the
-  boundary is documented at the staging point.
+  The guarded removal path is the binary `CMD_REMOVE_CONTACT` command path (guard and removal
+  in `CompanionMesh` command handling; `companion_mesh.blood` lines 2565–2569 and 2652–2657
+  at `1c7b8a1`), not rescue `rm` (`:3088–3092` at that revision); the boundary is documented
+  at the staging point.
 - **API/adaptation**: `DataStoreHost` declared thirteen methods at review 22 (two finish hooks
   plus revised restore signatures; pending-source queries included; later fourteen). Queue coverage adds three
   distinct failed sources, edits between successive advancements, and a failed commit followed
@@ -6343,3 +6344,27 @@ role loops are now production host-tested code:
 - Suite totals: 715 tests, 366 role tests (companion 163, repeater 68, room 45, KISS 24,
   sensor 36 + sensor app 5, secure chat 25) plus 5 helper tests. Companion lines 697 + 3173 =
   3870.
+
+## Controller contract update — M4 review 25 fixes (supersedes earlier statements where they conflict)
+
+- **Transient alias elimination forces normalized publication**: clearing a matching transient
+  alias during recovery now requests publication of the normalized permanent image even when
+  the filtered before/after permanent images are byte-identical. Failed publication restores
+  the complete prior roster and retains the recovery barrier. Tests cover identical permanent
+  matches, multiple aliases, failed publication, retry and same-capacity restart through
+  direct and composed/handoff recovery, plus binary removal and delayed persistence.
+- **Full speculative roster reset**: every speculative recovery snapshots and resets the
+  complete roster regardless of permanent count, including transient-only populated hosts;
+  rejection restores that snapshot and only the documented permanent delta carries forward.
+  Tests cover transient-only populated hosts and no-delta handoffs, checking lookup indices,
+  binary removal and persistence.
+- **Room/sensor startup identity helper evidence**: direct production-helper tests cover
+  `RoomMesh.load_or_create_identity` and `SensorMesh.load_or_create_identity` — stored
+  identity loaded without RNG draws or writes, valid initial draw stopping retries, both
+  reserved prefixes (0x00/0xFF), exhaustion saving the distinct eleventh candidate and
+  reloading it from a fresh store. Comments at the helpers and `start` seam state that
+  caller-side application startup owns identity selection before `start` until M5 wiring; no
+  production behavior changed. These tests are linked to the respective `main.cpp` rows.
+- Suite totals: 723 tests, 372 role tests (companion 165, repeater 68, room 48, KISS 24,
+  sensor 39 + sensor app 5, secure chat 25) plus 5 helper tests. Module lines: companion
+  698 + 3178 = 3876; room 3014; sensor 3324 + sensor app 109 = 3433.

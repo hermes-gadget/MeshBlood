@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.65 — 2027-01-02 (M4 review 25 fixes: alias elimination publication, full speculative roster reset, startup identity helper tests)
+
+- **Alias elimination**: clearing matching transient alias forces normalized permanent image
+  publication even for byte-identical filtered images; failed publication restores prior
+  roster/barrier; direct/composed/handoff tests incl multiple aliases and same-capacity
+  restart.
+- **Speculative reset**: full roster snapshot/reset regardless of permanent count, incl
+  transient-only hosts; only permanent delta carries; lookup/removal/persistence tests.
+- **Identity helpers**: direct RoomMesh/SensorMesh load_or_create_identity tests (stored,
+  valid draw, 00/FF retries, 11th exhaustion, reload); caller-side startup comments; room 48
+  / sensor 39 tests linked to main.cpp rows.
+- **Docs/ledger**: symbol-qualified deletion citations; current provenance corrected.
+  723/723 (372 role + 5 helper; companion 165, repeater 68, room 48, KISS 24, sensor 39,
+  sensor app 5, secure chat 25).
+
 ## 0.0.64 — 2027-01-02 (M4 review 24 fixes: transient/permanent same-key recovery promotion)
 
 - **Recovery promotion**: clears matching transient aliases on speculative roster, pins

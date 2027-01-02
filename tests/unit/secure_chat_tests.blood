@@ -534,6 +534,15 @@ test "secure_chat: begin prompts for ENTER, retries the reserved key prefix, and
     assert(rig2.role.chat.num_channels == 1i64)
 }
 
+test "secure_chat: welcome prints exactly one newline after the public key" {
+    let rig: ScRig = sc_rig()
+    meshblood.core.str_helper_strncpy(mut rig.role.chat.app.prefs.node_name, "Zed")
+    rig.role.chat.self_id.pub_key = sc_seed_of(0u8)
+    meshblood.core.SecureChatRole.show_welcome(mut rig.role)
+    let want: str = "===== MeshCore Chat Terminal =====\n\nWELCOME  Zed\n000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F\n   (enter 'help' for basic commands)\n\n"
+    assert(sc_text_is(rig.role.chat.app.console.out.view_of(), want))
+}
+
 test "secure_chat: set commands parse like atof/atoi, reject unknown config and persist /node_prefs" {
     let rig: ScRig = sc_rig()
     meshblood.core.SecureChatRole.begin(mut rig.role)

@@ -1113,8 +1113,8 @@ test "repeater: on_advert_recv records only zero-hop repeater adverts that are n
 test "repeater: loop sends a zero-hop advert when the local timer expires" {
     let rig = rp_rig()
     meshblood.core.RepeaterMesh.begin(mut rig.role)
-    // The role-only loop does not flush the separate boot intent.
-    assert(rig.role.pending_sends.len() == 1u64)
+    // Only composed startup sends a boot advert.
+    assert(rig.role.pending_sends.len() == 0u64 && rig.role.mgr.out_packets.len() == 0u64)
     // advert_interval 1 -> 2 minutes; next_local_advert = 1000 + 120000
     assert(rig.role.next_local_advert == 121000u32)
     rig.role.clock.now = 121001u64
@@ -1834,6 +1834,40 @@ test "repeater app: release restarts the 1500 ms hold and power off ends the pas
     assert(a.platform.eth.trace == "board;button;off;")
 }
 
+test "repeater app: press at millis zero restarts the hold on the next nonzero sample" {
+    let a = rp_app_rig()
+    a.host.role.clock.now = 0u64
+    a.host.role.advert_on_boot = false
+    a.host.role.user_button = true
+    a.platform.pressed = true
+    meshblood.core.RepeaterHost.begin(mut a.host, mut a.d, mut a.platform)
+    rp_pass(mut a, 0u64)
+    assert(a.host.role.user_btn_down_at == 0u32 && a.platform.power_calls == 0u32)
+    // Zero still means not pressed. The next sample becomes the hold origin.
+    rp_pass(mut a, 1u64)
+    assert(a.host.role.user_btn_down_at == 1u32)
+    rp_pass(mut a, 1499u64)
+    assert(a.platform.power_calls == 0u32)
+    rp_pass(mut a, 1500u64)
+    assert(a.platform.power_calls == 0u32 && a.host.role.user_btn_down_at == 1u32)
+    rp_pass(mut a, 1501u64)
+    assert(a.platform.power_calls == 1u32)
+}
+
+test "repeater app: first poll after 1501 ms held powers off and a returning mock repeats" {
+    let a = rp_idle_app()
+    a.host.role.user_button = true
+    a.platform.pressed = true
+    rp_pass(mut a, 1000u64)
+    rp_pass(mut a, 2499u64)
+    assert(a.platform.power_calls == 0u32)
+    rp_pass(mut a, 2501u64)
+    assert(a.platform.power_calls == 1u32 && a.platform.eth.trace == "board;button;off;")
+    // Hardware never returns. Neither upstream nor the role latches the action.
+    rp_pass(mut a, 2502u64)
+    assert(a.platform.power_calls == 2u32 && a.platform.eth.trace == "board;button;off;")
+}
+
 test "repeater app: button elapsed time wraps at 32 bits" {
     let a = rp_idle_app()
     a.host.role.user_button = true
@@ -1881,30 +1915,58 @@ test "repeater app: NRF52 sleeps immediately but queued work blocks both platfor
     assert(a.platform.radio.send_started.len() == 0u64)
 }
 
-test "repeater boot: default startup queues exactly one delayed zero-hop advert" {
+test "repeater: startup queues one zero-hop advert before a delayed first pass" {
     let a = rp_app_rig()
     assert(a.host.role.advert_on_boot)
+    a.host.role.clock.now = 1000u64
+    a.host.role.rtc.now = 1000u32
     meshblood.core.RepeaterHost.begin(mut a.host, mut a.d, mut a.platform)
-    assert(a.host.role.pending_sends.len() == 1u64 && a.host.role.mgr.out_packets.len() == 0u64)
-    assert(a.host.role.pending_sends[0u64].kind == meshblood.core.RepeaterSendKind.Advert)
-    assert(a.host.role.pending_sends[0u64].delay_millis == 16000u32 && !a.host.role.pending_sends[0u64].flood)
-    for i in 0u64..32u64 {
-        rp_pass(mut a, 1000u64 + i)
-        assert(a.host.role.pending_sends.len() == 0u64 && a.host.role.mgr.out_packets.len() == 1u64)
-    }
-    assert(a.host.role.mgr.out_sched[0u64] == 17000u64)
+    assert(a.platform.radio.begin_calls == 1u32)
+    assert(a.host.role.pending_sends.len() == 0u64)
+    assert(a.host.role.mgr.out_packets.len() == 1u64 && a.host.role.mgr.out_sched[0u64] == 17000u64)
     assert(a.host.role.mgr.out_packets[0u64].payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT)
     assert(a.host.role.mgr.out_packets[0u64].route_type() == meshblood.core.ROUTE_TYPE_DIRECT)
     assert(a.host.role.mgr.out_packets[0u64].path_len == 0u16)
+    // Little-endian RTC timestamp immediately after the 32-byte public key.
+    assert(a.host.role.mgr.out_packets[0u64].payload[32u64] == 232u8)
+    assert(a.host.role.mgr.out_packets[0u64].payload[33u64] == 3u8)
+    assert(a.host.role.mgr.out_packets[0u64].payload[34u64] == 0u8)
+    assert(a.host.role.mgr.out_packets[0u64].payload[35u64] == 0u8)
+    a.host.role.rtc.now = 5000u32
+    for i in 0u64..32u64 {
+        rp_pass(mut a, 5000u64 + i)
+        assert(a.host.role.pending_sends.len() == 0u64 && a.host.role.mgr.out_packets.len() == 1u64)
+        assert(a.host.role.mgr.out_sched[0u64] == 17000u64)
+    }
+    rp_pass(mut a, 16999u64)
     assert(a.host.role.mgr.out_next == 0u64 && a.platform.radio.send_started.len() == 0u64)
+    rp_pass(mut a, 17001u64)
+    assert(a.host.role.mgr.out_next == 1u64 && a.platform.radio.send_started.len() > 0u64)
+    assert(a.host.role.mgr.out_packets.len() == 1u64 && a.host.role.pending_sends.len() == 0u64)
 }
 
-test "repeater boot: disabling startup advert leaves periodic timers independent" {
+test "repeater: boot advert deadline wraps before the first pass" {
+    let a = rp_app_rig()
+    a.host.role.clock.now = 0xFFFFF000u64
+    meshblood.core.RepeaterHost.begin(mut a.host, mut a.d, mut a.platform)
+    assert(a.host.role.pending_sends.len() == 0u64 && a.host.role.mgr.out_packets.len() == 1u64)
+    assert(a.host.role.mgr.out_sched[0u64] == 0x00002E80u64)
+    rp_pass(mut a, 5000u64)
+    assert(a.host.role.mgr.out_packets.len() == 1u64 && a.host.role.mgr.out_next == 0u64)
+    assert(a.host.role.mgr.out_sched[0u64] == 0x00002E80u64)
+}
+
+test "repeater: disabling startup advert leaves periodic timers independent" {
     let a = rp_app_rig()
     a.host.role.advert_on_boot = false
     meshblood.core.RepeaterHost.begin(mut a.host, mut a.d, mut a.platform)
-    assert(a.host.role.pending_sends.len() == 0u64 && a.host.role.next_local_advert == 121000u32)
-    for i in 0u64..32u64 { rp_pass(mut a, 1000u64 + i) }
+    assert(a.host.role.next_local_advert == 121000u32)
+    assert(a.host.role.pending_sends.len() == 0u64 && a.host.role.mgr.out_packets.len() == 0u64)
+    for i in 0u64..32u64 {
+        rp_pass(mut a, 5000u64 + i)
+    }
+    rp_pass(mut a, 16999u64)
+    rp_pass(mut a, 17001u64)
     assert(a.host.role.pending_sends.len() == 0u64 && a.host.role.mgr.out_packets.len() == 0u64)
     assert(a.platform.radio.send_started.len() == 0u64)
 }

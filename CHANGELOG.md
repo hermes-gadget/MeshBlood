@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.60 — 2027-01-02 (M4 review 20 fixes: multi-source recovery queues, migration guard, source-bound marker)
+
+- **Recovery queues**: per-table pending entries keyed by (source id, secondary);
+  independent failures retained; restore A doesn't clear B; saves blocked until queue clears;
+  tests both tables two-source.
+- **Migration guard**: startup restores pending primary + staged edits before deferring
+  migration to a later begin; existing secondary precedence; repeated begin tests.
+- **Marker bound to source**: pending byte + 8-byte LE secondary source id; replacement
+  media/malformed/legacy fail closed; A→B replacement refused→A remount retires→import/restart;
+  erase unchanged.
+- **Non-blocking**: explicit fixture IDs + opposite-volume test; canonical path adapter note;
+  ledger typo; gate evidence wording. 699/699 (350 role + 5 helper; companion 147, repeater 68,
+  room 45, KISS 24, sensor 36, sensor app 5, secure chat 25).
+
 ## 0.0.59 — 2027-01-02 (M4 review 19 fixes: source-bound recovery barrier, rescue marker protection, provenance)
 
 - **Source-bound recovery**: `CompanionFileOps.storage_source_id`; failed table reads latch

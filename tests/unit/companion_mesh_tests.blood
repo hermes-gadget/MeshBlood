@@ -26,8 +26,10 @@ priv struct CompanionTestFs {
     contact_read_size: u64
 }
 
-priv fn CompanionTestFs.new() -> CompanionTestFs {
-    CompanionTestFs { primary_id: 1u64, secondary_id: 2u64, files: [], extra: [], format_ok: true, identity_writes: 0u64, fail_identity_write: false,
+// Allocate a distinct adjacent ID pair at each fixture site. Move the
+// filesystem itself for restarts so both identities survive the move.
+priv fn CompanionTestFs.new(pair: u64) -> CompanionTestFs {
+    CompanionTestFs { primary_id: pair, secondary_id: pair + 1u64, files: [], extra: [], format_ok: true, identity_writes: 0u64, fail_identity_write: false,
         fail_contact_write: false, mounted: false, short_contact_read: false, short_channel_read: false,
         fail_marker_write: false, fail_marker_remove: false, fail_stage_remove: false,
         secondary_calls: 0u64, fail_channel_write: false, fail_primary_remove: false,
@@ -494,25 +496,22 @@ impl meshblood.core.CommonCliCallbacks for CompanionTestPlatform {
     fn config_side_detectors(mut c: Self, side_det_sfs: [u8], num: u8, bw: f32) -> bool { false }
 }
 
-priv fn comp_fixture() -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, CompanionTestSerial, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
+priv fn comp_fixture(pair: u64) -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, CompanionTestSerial, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
     let s = comp_serial()
-    comp_with_serial(move s, meshblood.core.CompanionRadioBuild.new())
+    comp_with_serial(pair, move s, meshblood.core.CompanionRadioBuild.new())
 }
 
-priv fn comp_multi_fixture() -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, meshblood.core.MultiSerialInterface<CompanionTestSerial>, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
+priv fn comp_multi_fixture(pair: u64) -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, meshblood.core.MultiSerialInterface<CompanionTestSerial>, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
     let s: meshblood.core.MultiSerialInterface<CompanionTestSerial> = meshblood.core.MultiSerialInterface.new()
-    comp_with_serial(move s, meshblood.core.CompanionRadioBuild.new())
+    comp_with_serial(pair, move s, meshblood.core.CompanionRadioBuild.new())
 }
 
-priv fn comp_with_serial<Q: meshblood.core.BaseSerialInterface>(move serial: Q, build: meshblood.core.CompanionRadioBuild) -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, Q, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
-    comp_with_channels(move serial, build, 4u64)
+priv fn comp_with_serial<Q: meshblood.core.BaseSerialInterface>(pair: u64, move serial: Q, build: meshblood.core.CompanionRadioBuild) -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, Q, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
+    comp_with_channels(pair, move serial, build, 4u64)
 }
 
-priv fn comp_with_channels<Q: meshblood.core.BaseSerialInterface>(move serial: Q, build: meshblood.core.CompanionRadioBuild, channels: u64) -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, Q, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
-    let fs = CompanionTestFs.new()
-    // Role-owned volumes are distinct from the standalone fixture pair.
-    fs.primary_id = 3u64
-    fs.secondary_id = 4u64
+priv fn comp_with_channels<Q: meshblood.core.BaseSerialInterface>(pair: u64, move serial: Q, build: meshblood.core.CompanionRadioBuild, channels: u64) -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, Q, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
+    let fs = CompanionTestFs.new(pair)
     let listener = CompanionTestListener { messages: 0u64, queue_size: 0i64, controls: 0u64, confirms: 0u64 }
     let platform = CompanionTestPlatform {
         candidates: [], draws: 0u64, build: build, gains: [255u8; 3], applied: meshblood.core.RadioPrefs.new(),
@@ -566,7 +565,7 @@ priv fn comp_load_radio(mut radio: MockRadio, pkt: meshblood.core.Packet) {
 }
 
 test "companion: contacts3 uses exact offsets and skips transient entries" {
-    let n = comp_fixture()
+    let n = comp_fixture(100u64)
     let c = comp_contact()
     assert n.host.role.chat.add_contact(c)
     assert n.host.role.save_contacts()
@@ -585,7 +584,7 @@ test "companion: contacts3 uses exact offsets and skips transient entries" {
 priv fn comp_channel_profile(limit: u64) {
     let build = meshblood.core.CompanionRadioBuild.new()
     let serial = comp_serial()
-    let n = comp_with_channels(move serial, build, limit)
+    let n = comp_with_channels(404u64, move serial, build, limit)
     n.begin("Source")
     assert(n.host.role.chat.channels.len() == limit)
     n.handle_cmd_frame([meshblood.core.CMD_DEVICE_QUERY, 14u8])
@@ -610,7 +609,7 @@ priv fn comp_channel_profile(limit: u64) {
     let image = n.host.role.chat.app.fs.read_whole_file("/channels2", false) ?? []
     assert(image.len() == limit * 68u64)
     let next_serial = comp_serial()
-    let restarted = comp_with_channels(move next_serial, build, limit)
+    let restarted = comp_with_channels(406u64, move next_serial, build, limit)
     assert(restarted.host.role.chat.app.fs.write_file("/channels2", image.view_of()))
     restarted.begin("Destination")
     for i in 0u64..limit {
@@ -633,7 +632,7 @@ test "companion: Heltec V2 reports and persists eight channel slots" {
 }
 
 test "companion: channels2 restores a 16-byte PSK and recomputes its hash" {
-    let n = comp_fixture()
+    let n = comp_fixture(102u64)
     let cmd: [u8; 50] = [0u8; 50]
     cmd[0u64] = meshblood.core.CMD_SET_CHANNEL
     cmd[1u64] = 1u8
@@ -654,7 +653,7 @@ test "companion: channels2 restores a 16-byte PSK and recomputes its hash" {
 }
 
 test "companion: v14 device query runs through the serial poll" {
-    let n = comp_fixture()
+    let n = comp_fixture(104u64)
     n.host.role.chat.app.serial.rx = [meshblood.core.CMD_DEVICE_QUERY, 14u8]
     let _ = n.r#loop([])
     let frame: [u8] = n.host.role.chat.app.serial.tx[0u64].view_of()
@@ -666,7 +665,7 @@ test "companion: v14 device query runs through the serial poll" {
 }
 
 test "companion: begin loads 100 contacts3 records and device query preserves the roster" {
-    let n = comp_fixture()
+    let n = comp_fixture(106u64)
     let image = std.bytes.Bytes.new()
     for i in 1u64..102u64 {
         let c = comp_contact()
@@ -688,7 +687,7 @@ test "companion: begin loads 100 contacts3 records and device query preserves th
 }
 
 test "companion: ADC CLI reports the effective board value and exact set replies" {
-    let n = comp_fixture()
+    let n = comp_fixture(108u64)
     n.begin("Synthetic")
     assert n.host.role.chat.app.prefs.companion.adc_multiplier == 0.0f32
     assert n.host.role.chat.app.handle_cli("get adc.multiplier", 0u32) == "> 2.500"
@@ -708,7 +707,7 @@ test "companion: ADC CLI reports the effective board value and exact set replies
 }
 
 test "companion: timezone CLI uses two decimals only for odd quarter hours" {
-    let n = comp_fixture()
+    let n = comp_fixture(110u64)
     let values: [str; 8] = ["5", "5.5", "5.75", "5.25", "-3.5", "-3.75", "1.125", "-0.03125"]
     let replies: [str; 8] = ["> 5.0", "> 5.5", "> 5.75", "> 5.25", "> -3.5", "> -3.75", "> 1.1", "> -0.0"]
     for i in 0u64..values.len() {
@@ -726,7 +725,7 @@ priv fn comp_check_modem(r: meshblood.core.RadioPrefs, freq: f32, bw: f32, sf: u
 
 priv fn comp_first_radio(build: meshblood.core.CompanionRadioBuild, freq: f32, bw: f32, sf: u8, cr: u8, tx: i8, ceiling: i8) {
     let serial = comp_serial()
-    let n = comp_with_serial(move serial, build)
+    let n = comp_with_serial(408u64, move serial, build)
     n.begin("Synthetic")
     assert(n.host.role.chat.app.max_tx_power_dbm == ceiling)
     comp_check_modem(n.host.role.chat.app.prefs.get_radio(), freq, bw, sf, cr, tx)
@@ -759,7 +758,7 @@ test "companion: first boot applies fallback, PlatformIO, station_g2 and heltec_
 
 priv fn comp_saved_radio(build: meshblood.core.CompanionRadioBuild, saved: i8, expected: i8) {
     let serial = comp_serial()
-    let n = comp_with_serial(move serial, build)
+    let n = comp_with_serial(410u64, move serial, build)
     let prefs = meshblood.core.companion_default_prefs()
     let r = prefs.get_radio()
     r.freq = 433.5f32
@@ -791,7 +790,7 @@ test "companion: saved modem wins before power is constrained to the effective b
 
 priv fn comp_check_radio_build(build: meshblood.core.CompanionRadioBuild, boosted: u8, txgain: u8) {
     let serial = comp_serial()
-    let n = comp_with_serial(move serial, build)
+    let n = comp_with_serial(412u64, move serial, build)
     let r = n.host.role.chat.app.prefs.get_radio()
     assert r.rx_boosted_gain == boosted
     assert r.radio_fem_rxgain == 1u8 && r.radio_fem_txgain == txgain
@@ -827,7 +826,7 @@ test "companion: saved radio gains override build values before both platform sn
     build.use_sx1262 = true
     build.radio_fem_txgain = Option.Some(7u8)
     let serial = comp_serial()
-    let n = comp_with_serial(move serial, build)
+    let n = comp_with_serial(414u64, move serial, build)
     let prefs = meshblood.core.companion_default_prefs()
     let r = prefs.get_radio()
     r.rx_boosted_gain = 0u8
@@ -851,7 +850,7 @@ test "companion: legacy prefs override boost only when byte 92 is present" {
     let raw: [u8; 93] = [0u8; 93]
     for size in 92u64..94u64 {
         let serial = comp_serial()
-        let n = comp_with_serial(move serial, build)
+        let n = comp_with_serial(416u64, move serial, build)
         assert n.host.role.chat.app.fs.write_file("/new_prefs", raw[0u64..size])
         n.begin("Synthetic")
         let boosted: u8 = if size == 92u64 { 1u8 } else { 0u8 }
@@ -860,7 +859,7 @@ test "companion: legacy prefs override boost only when byte 92 is present" {
 }
 
 test "companion: begin attaches restored custom prefs including FEM fallback after radio setup" {
-    let n = comp_fixture()
+    let n = comp_fixture(112u64)
     let prefs = meshblood.core.companion_default_prefs()
     assert prefs.custom.set_by_key("fem_rxgain", "2")
     assert prefs.custom.set_by_key("fem_txgain", "3")
@@ -879,7 +878,7 @@ test "companion: begin attaches restored custom prefs including FEM fallback aft
 }
 
 test "companion: binary tuning changes survive a prefs reload" {
-    let n = comp_fixture()
+    let n = comp_fixture(114u64)
     n.handle_cmd_frame([meshblood.core.CMD_SET_TUNING_PARAMS, 16u8, 39u8, 0u8, 0u8, 208u8, 7u8, 0u8, 0u8])
     let restore = meshblood.core.NodePrefs.new()
     assert meshblood.core.CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut restore)
@@ -889,7 +888,7 @@ test "companion: binary tuning changes survive a prefs reload" {
 }
 
 test "companion: CLI reflects correlation prefix and persists a new name" {
-    let n = comp_fixture()
+    let n = comp_fixture(116u64)
     let b = std.bytes.Bytes.new()
     b.push_byte(meshblood.core.CMD_RUN_CLI_COMMAND)
     b.push_str("ab|set name Delta")
@@ -902,7 +901,7 @@ test "companion: CLI reflects correlation prefix and persists a new name" {
 }
 
 test "companion: invalid hash mode preserves stored mode" {
-    let n = comp_fixture()
+    let n = comp_fixture(118u64)
     n.handle_cmd_frame([meshblood.core.CMD_SET_PATH_HASH_MODE, 0u8, 2u8])
     n.handle_cmd_frame([meshblood.core.CMD_SET_PATH_HASH_MODE, 0u8, 3u8])
     assert n.host.role.chat.app.prefs.get_radio().path_hash_mode == 2u8
@@ -910,7 +909,7 @@ test "companion: invalid hash mode preserves stored mode" {
 }
 
 test "companion: advert includes location only when configured" {
-    let n = comp_fixture()
+    let n = comp_fixture(120u64)
     let buf: [u8; 32] = [0u8; 32]
     let size: u8 = meshblood.core.companion_advert_data(n.host.role.chat.app.prefs, 1.25f64, -2.5f64, mut buf)
     let parsed = meshblood.core.AdvertDataParser.new(buf, size)
@@ -925,7 +924,7 @@ test "companion: advert includes location only when configured" {
 }
 
 test "companion: direct radio message queues a v3 frame and sends multipart ACK first" {
-    let n = comp_fixture()
+    let n = comp_fixture(122u64)
     n.host.role.chat.app.app_target_ver = 3u8
     n.host.role.chat.app.prefs.custom.fallback.values.multi_acks = 1u8
     let c = comp_contact()
@@ -955,7 +954,7 @@ test "companion: direct radio message queues a v3 frame and sends multipart ACK 
 }
 
 test "companion: MeshNode can use the real role hook for raw control" {
-    let n = comp_fixture()
+    let n = comp_fixture(124u64)
     let host = move n.host
     let h = meshblood.core.MeshNodeHost.new(move host.role, move host.mesh)
     let node = meshblood.core.MeshNode.new(move h, move n.d, move n.radio)
@@ -978,7 +977,7 @@ priv fn comp_queue_kind(i: u64, mixed: bool) -> u8 {
 
 priv fn comp_queue_boundary(build: meshblood.core.CompanionRadioBuild, limit: u64, mixed: bool, incoming: u8) {
     let serial = comp_serial()
-    let n = comp_with_serial(move serial, build)
+    let n = comp_with_serial(418u64, move serial, build)
     n.begin("Synthetic")
     for i in 0u64..limit {
         let kind = comp_queue_kind(i, mixed)
@@ -1030,7 +1029,7 @@ priv fn comp_roster_entry(i: u64) -> meshblood.core.ContactInfo {
 
 priv fn comp_roster_boundary(build: meshblood.core.CompanionRadioBuild, limit: u64, reported: u8, size: u64) {
     let serial = comp_serial()
-    let n = comp_with_serial(move serial, build)
+    let n = comp_with_serial(420u64, move serial, build)
     n.begin("Synthetic")
     for i in 0u64..limit { assert(n.host.role.chat.add_contact(comp_roster_entry(i))) }
     assert(!n.host.role.chat.add_contact(comp_roster_entry(limit)))
@@ -1040,7 +1039,7 @@ priv fn comp_roster_boundary(build: meshblood.core.CompanionRadioBuild, limit: u
 
     // Pre-mesh migration works without a role attached.
     let standalone = meshblood.core.CompanionDataStore.new_with_build("", 0u64, build)
-    let source = CompanionTestFs.new()
+    let source = CompanionTestFs.new(126u64)
     assert(meshblood.core.CompanionDataStore.save_contacts(mut source, n.host.role, comp_keep_permanent))
     source.mounted = true
     assert(standalone.migrate_secondary(mut source))
@@ -1054,7 +1053,7 @@ priv fn comp_roster_boundary(build: meshblood.core.CompanionRadioBuild, limit: u
     n.host.role.chat.app.fs.mounted = true
     assert(n.host.role.chat.app.fs.write_secondary("/new_prefs", legacy))
     let next_serial = comp_serial()
-    let restarted = comp_with_serial(move next_serial, build)
+    let restarted = comp_with_serial(422u64, move next_serial, build)
     restarted.host.role.chat.app.fs = n.host.role.chat.app.fs
     restarted.begin("Other")
     assert(!restarted.host.role.chat.app.fs.exists("/contacts3"))
@@ -1089,7 +1088,7 @@ priv fn comp_saved_roster(count: u64, favourites: u64) -> Vec<u8> {
     let build = meshblood.core.CompanionRadioBuild.new()
     build.max_contacts = count
     let serial = comp_serial()
-    let n = comp_with_serial(move serial, build)
+    let n = comp_with_serial(424u64, move serial, build)
     n.begin("Source")
     for i in 0u64..count {
         let c = comp_roster_entry(i)
@@ -1129,7 +1128,7 @@ priv fn comp_check_roster(slots: [meshblood.core.ContactInfo], count: u64, accep
 }
 
 priv fn comp_boot_small(image: [u8], config: u8, accepted: u64, favourites: u64) {
-    let n = comp_fixture()
+    let n = comp_fixture(128u64)
     let prefs = meshblood.core.companion_default_prefs()
     prefs.companion.autoadd_config = config
     assert(meshblood.core.CompanionDataStore.save_prefs(mut n.host.role.chat.app.fs, mut prefs))
@@ -1143,7 +1142,7 @@ priv fn comp_boot_small(image: [u8], config: u8, accepted: u64, favourites: u64)
 test "companion: small build migrates full large roster and channels before applying overwrite policy" {
     let image = comp_saved_roster(350u64, 0u64)
     assert(image.len() == 53200u64)
-    let n = comp_fixture()
+    let n = comp_fixture(130u64)
     assert(n.host.role.chat.app.store.contact_limit == 100u64)
     let prefs = meshblood.core.companion_default_prefs()
     prefs.companion.autoadd_config = 1u8
@@ -1164,7 +1163,7 @@ test "companion: small build migrates full large roster and channels before appl
     comp_check_roster(n.host.role.chat.contacts.view_of(), 100u64, 350u64, 0u64)
     prefs.companion.autoadd_config = 0u8
     assert(meshblood.core.CompanionDataStore.save_prefs(mut n.host.role.chat.app.fs, mut prefs))
-    let next = comp_fixture()
+    let next = comp_fixture(132u64)
     next.host.role.chat.app.fs = n.host.role.chat.app.fs
     next.begin("Destination")
     assert(next.host.role.chat.get_num_contacts() == 100i64)
@@ -1173,7 +1172,7 @@ test "companion: small build migrates full large roster and channels before appl
 
 test "companion: failed secondary write retains complete primary roster for retry" {
     let image = comp_saved_roster(350u64, 0u64)
-    let n = comp_fixture()
+    let n = comp_fixture(134u64)
     assert(n.host.role.chat.app.fs.write_file("/contacts3", image.view_of()))
     n.host.role.chat.app.fs.mounted = true
     n.host.role.chat.app.fs.fail_contact_write = true
@@ -1184,7 +1183,7 @@ test "companion: failed secondary write retains complete primary roster for retr
     assert(!n.host.role.chat.app.fs.secondary_exists("/contacts3"))
     assert(!n.host.role.chat.app.store.migrate_secondary(mut n.host.role.chat.app.fs))
     n.host.role.chat.app.fs.fail_contact_write = false
-    let next = comp_fixture()
+    let next = comp_fixture(136u64)
     next.host.role.chat.app.fs = n.host.role.chat.app.fs
     next.begin("Retry")
     let copied = next.host.role.chat.app.fs.read_whole_file("/contacts3", true) ?? []
@@ -1211,7 +1210,7 @@ priv fn comp_set_group_frame() -> [u8; 50] {
 }
 
 priv fn comp_recover_contacts(oversized: bool) {
-    let n = comp_fixture()
+    let n = comp_fixture(138u64)
     let original = comp_saved_roster(2u64, 0u64)
     let source = original.clone()
     if oversized {
@@ -1244,7 +1243,7 @@ priv fn comp_recover_contacts(oversized: bool) {
     let saved = n.host.role.chat.app.fs.read_whole_file("/contacts3", false) ?? []
     assert(saved.len() == 3u64 * meshblood.core.COMPANION_CONTACT_BYTES)
     assert(comp_eq(saved.view_of()[0u64..original.len()], original.view_of()))
-    let next = comp_fixture()
+    let next = comp_fixture(140u64)
     next.host.role.chat.app.fs = n.host.role.chat.app.fs
     next.begin("Retry")
     assert(!next.host.role.chat.app.fs.exists("/contacts3") && next.host.role.chat.get_num_contacts() == 3i64)
@@ -1264,7 +1263,7 @@ test "companion: oversized contact restore blocks replacement until the source i
 }
 
 test "companion: a complete channel prefix is not a successful read of a longer table" {
-    let n = comp_fixture()
+    let n = comp_fixture(142u64)
     let source: [u8; 136] = [0u8; 136]
     source[4u64] = 65u8
     source[72u64] = 66u8
@@ -1283,7 +1282,7 @@ test "companion: a complete channel prefix is not a successful read of a longer 
     n.handle_cmd_frame(comp_set_group_frame())
     assert(comp_eq(n.host.role.chat.app.serial.tx[1u64].view_of(), [meshblood.core.RESP_CODE_OK]))
     assert(!n.host.role.channels_recovery_pending)
-    let next = comp_fixture()
+    let next = comp_fixture(144u64)
     next.host.role.chat.app.fs = n.host.role.chat.app.fs
     next.begin("Retry")
     assert(!next.host.role.chat.app.fs.exists("/channels2"))
@@ -1294,7 +1293,7 @@ test "companion: a complete channel prefix is not a successful read of a longer 
 
 test "companion: missing and zero-length tables allow normal first saves" {
     for i in 0u64..2u64 {
-        let n = comp_fixture()
+        let n = comp_fixture(146u64)
         if i == 1u64 {
             assert(n.host.role.chat.app.fs.write_file("/contacts3", []))
             assert(n.host.role.chat.app.fs.write_file("/channels2", []))
@@ -1306,7 +1305,7 @@ test "companion: missing and zero-length tables allow normal first saves" {
         n.handle_cmd_frame(comp_add_frame(0u64))
         n.handle_cmd_frame(comp_set_group_frame())
         assert(n.host.role.save_contacts())
-        let next = comp_fixture()
+        let next = comp_fixture(148u64)
         next.host.role.chat.app.fs = n.host.role.chat.app.fs
         next.begin("Restart")
         assert(next.host.role.chat.get_num_contacts() == 1i64 && next.host.role.chat.channels[2u64].name[0u64] == 90u8)
@@ -1314,7 +1313,7 @@ test "companion: missing and zero-length tables allow normal first saves" {
 }
 
 test "companion: public store refuses replacement until each complete table is recovered" {
-    let fs = CompanionTestFs.new()
+    let fs = CompanionTestFs.new(150u64)
     let original = comp_saved_roster(2u64, 0u64)
     let groups: [u8; 136] = [0u8; 136]
     groups[4u64] = 65u8
@@ -1324,7 +1323,7 @@ test "companion: public store refuses replacement until each complete table is r
     assert(fs.write_file("/channels2", groups))
     fs.short_contact_read = true
     fs.short_channel_read = true
-    let n = comp_fixture()
+    let n = comp_fixture(152u64)
     assert(meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role).is_none())
     assert(meshblood.core.CompanionDataStore.load_channels(mut fs, mut n.host.role).is_none())
     assert(n.host.role.contacts_recovery_pending && n.host.role.channels_recovery_pending)
@@ -1335,9 +1334,7 @@ test "companion: public store refuses replacement until each complete table is r
     // A missing table on the role's own volume cannot recover this external read.
     assert(!n.host.role.save_contacts() && !n.host.role.save_channels())
     assert(!n.host.role.chat.app.fs.exists("/contacts3") && !n.host.role.chat.app.fs.exists("/channels2"))
-    let other = CompanionTestFs.new()
-    other.primary_id = 5u64
-    other.secondary_id = 6u64
+    let other = CompanionTestFs.new(154u64)
     assert(meshblood.core.CompanionDataStore.load_contacts(mut other, mut n.host.role).is_none())
     assert(meshblood.core.CompanionDataStore.load_channels(mut other, mut n.host.role).is_none())
     assert(!meshblood.core.CompanionDataStore.save_contacts(mut other, n.host.role, comp_keep_permanent))
@@ -1360,7 +1357,7 @@ test "companion: public store refuses replacement until each complete table is r
     ch.name[0u64] = 68u8
     assert(n.host.role.chat.set_channel(3i64, ch))
     assert(meshblood.core.CompanionDataStore.save_channels(mut fs, n.host.role))
-    let next = comp_fixture()
+    let next = comp_fixture(156u64)
     assert((meshblood.core.CompanionDataStore.load_contacts(mut fs, mut next.host.role) ?? 0u64) == 4u64)
     comp_check_roster(next.host.role.chat.contacts.view_of(), 4u64, 4u64, 0u64)
     assert((meshblood.core.CompanionDataStore.load_channels(mut fs, mut next.host.role) ?? 0u64) >= 4u64)
@@ -1369,14 +1366,138 @@ test "companion: public store refuses replacement until each complete table is r
     assert(n.host.role.save_contacts() && n.host.role.save_channels())
 }
 
+priv fn comp_two_failed_sources(same_number: bool) {
+    let a = CompanionTestFs.new(600u64)
+    let b = CompanionTestFs.new(602u64)
+    let n = comp_fixture(604u64)
+    let first = comp_saved_roster(2u64, 0u64)
+    let second = comp_saved_roster(3u64, 1u64)
+    let groups: [u8; 136] = [0u8; 136]
+    groups[4u64] = 65u8
+    assert(a.write_file("/contacts3", first.view_of()) && a.write_file("/channels2", groups))
+    groups[4u64] = 66u8
+    if same_number {
+        b.mounted = true
+        b.secondary_id = a.primary_id
+        assert(b.write_secondary("/contacts3", second.view_of()) && b.write_secondary("/channels2", groups))
+    } else {
+        assert(b.write_file("/contacts3", second.view_of()) && b.write_file("/channels2", groups))
+    }
+    a.short_contact_read = true
+    a.short_channel_read = true
+    b.short_contact_read = true
+    b.short_channel_read = true
+    assert(meshblood.core.CompanionDataStore.load_contacts(mut a, mut n.host.role).is_none())
+    assert(meshblood.core.CompanionDataStore.load_channels(mut a, mut n.host.role).is_none())
+    for i in 0u64..2u64 {
+        assert(meshblood.core.CompanionDataStore.load_contacts(mut b, mut n.host.role).is_none())
+        assert(meshblood.core.CompanionDataStore.load_channels(mut b, mut n.host.role).is_none())
+    }
+    a.short_contact_read = false
+    a.short_channel_read = false
+    assert((meshblood.core.CompanionDataStore.load_contacts(mut a, mut n.host.role) ?? 0u64) == 2u64)
+    assert((meshblood.core.CompanionDataStore.load_channels(mut a, mut n.host.role) ?? 0u64) == 2u64)
+    assert(n.host.role.chat.channels[0u64].name[0u64] == 65u8)
+    assert(n.host.role.contacts_recovery_pending && n.host.role.channels_recovery_pending)
+    assert(!meshblood.core.CompanionDataStore.save_contacts(mut b, n.host.role, comp_keep_permanent))
+    assert(!meshblood.core.CompanionDataStore.save_channels(mut b, n.host.role))
+    n.host.role.chat.app.fs = b
+    assert(!n.host.role.save_contacts() && !n.host.role.save_channels())
+    let empty = CompanionTestFs.new(606u64)
+    let repaired = std.mem.replace(mut n.host.role.chat.app.fs, move empty)
+    let kept = repaired.read_whole_file("/contacts3", same_number) ?? []
+    let kept_groups = repaired.read_whole_file("/channels2", same_number) ?? []
+    assert(comp_eq(kept.view_of(), second.view_of()) && comp_eq(kept_groups.view_of(), groups))
+    repaired.short_contact_read = false
+    repaired.short_channel_read = false
+    assert((meshblood.core.CompanionDataStore.load_contacts(mut repaired, mut n.host.role) ?? 0u64) == 3u64)
+    assert((meshblood.core.CompanionDataStore.load_channels(mut repaired, mut n.host.role) ?? 0u64) == 2u64)
+    assert(meshblood.core.CompanionDataStore.save_contacts(mut repaired, n.host.role, comp_keep_permanent))
+    assert(meshblood.core.CompanionDataStore.save_channels(mut repaired, n.host.role))
+    let next = comp_fixture(608u64)
+    next.host.role.chat.app.fs = repaired
+    next.begin("B")
+    assert(next.host.role.chat.get_num_contacts() == 3i64)
+    comp_check_roster(next.host.role.chat.contacts.view_of(), 3u64, 3u64, 1u64)
+    assert(next.host.role.chat.channels[0u64].name[0u64] == 66u8)
+    let original = comp_fixture(610u64)
+    original.host.role.chat.app.fs = a
+    original.begin("A")
+    assert(original.host.role.chat.get_num_contacts() == 2i64)
+    comp_check_roster(original.host.role.chat.contacts.view_of(), 2u64, 2u64, 0u64)
+    assert(original.host.role.chat.channels[0u64].name[0u64] == 65u8)
+}
+
+test "companion: recovering one failed store does not authorize replacing another" {
+    comp_two_failed_sources(false)
+}
+
+test "companion: equal source numbers on opposite volumes have independent barriers" {
+    comp_two_failed_sources(true)
+}
+
+priv fn comp_begin_during_recovery(existing: bool) {
+    let n = comp_fixture(620u64)
+    let primary = comp_saved_roster(2u64, 0u64)
+    let groups: [u8; 136] = [0u8; 136]
+    groups[4u64] = 65u8
+    assert(n.host.role.chat.app.fs.write_file("/contacts3", primary.view_of()))
+    assert(n.host.role.chat.app.fs.write_file("/channels2", groups))
+    n.host.role.chat.app.fs.short_contact_read = true
+    n.host.role.chat.app.fs.short_channel_read = true
+    n.begin("Failed")
+    assert(n.host.role.contacts_recovery_pending && n.host.role.channels_recovery_pending)
+    assert(n.host.role.chat.add_contact(comp_roster_entry(2u64)))
+    let ch = meshblood.core.ChannelDetails.new()
+    ch.name[0u64] = 90u8
+    assert(n.host.role.chat.set_channel(2i64, ch))
+    n.host.role.chat.app.fs.mounted = true
+    if existing {
+        let extra = comp_saved_roster(2u64, 1u64)
+        groups[4u64] = 66u8
+        assert(n.host.role.chat.app.fs.write_secondary("/contacts3", extra.view_of()))
+        assert(n.host.role.chat.app.fs.write_secondary("/channels2", groups))
+        n.begin("Still unreadable")
+        assert(n.host.role.contacts_recovery_pending && n.host.role.channels_recovery_pending)
+        assert(n.host.role.chat.app.fs.exists("/contacts3") && n.host.role.chat.app.fs.exists("/channels2"))
+    }
+    n.host.role.chat.app.fs.short_contact_read = false
+    n.host.role.chat.app.fs.short_channel_read = false
+    n.begin("Recovered")
+    assert(!n.host.role.contacts_recovery_pending && !n.host.role.channels_recovery_pending)
+    assert(n.host.role.chat.app.fs.exists("/contacts3") && n.host.role.chat.app.fs.exists("/channels2"))
+    assert(n.host.role.chat.app.fs.secondary_exists("/contacts3") == existing)
+    assert(n.host.role.chat.app.fs.secondary_exists("/channels2") == existing)
+    assert(n.host.role.chat.get_num_contacts() == 3i64 && n.host.role.chat.channels[2u64].name[0u64] == 90u8)
+    n.begin("Migrate")
+    assert(!n.host.role.chat.app.fs.exists("/contacts3") && !n.host.role.chat.app.fs.exists("/channels2"))
+    assert(n.host.role.chat.app.fs.secondary_exists("/contacts3") && n.host.role.chat.app.fs.secondary_exists("/channels2"))
+    let next = comp_fixture(622u64)
+    next.host.role.chat.app.fs = n.host.role.chat.app.fs
+    next.begin("Restart")
+    assert(next.host.role.chat.get_num_contacts() == 3i64)
+    let favourites: u64 = if existing { 1u64 } else { 0u64 }
+    comp_check_roster(next.host.role.chat.contacts.view_of(), 3u64, 3u64, favourites)
+    assert(next.host.role.chat.channels[0u64].name[0u64] == groups[4u64])
+    assert(next.host.role.chat.channels[2u64].name[0u64] == 90u8)
+}
+
+test "companion: repeated begin recovers staged primary edits before migrating" {
+    comp_begin_during_recovery(false)
+}
+
+test "companion: existing secondary cannot retire unread primary and keeps staged edits" {
+    comp_begin_during_recovery(true)
+}
+
 test "companion: populated reload overlays only edits since the first failure" {
-    let n = comp_fixture()
+    let n = comp_fixture(158u64)
     n.begin("Populated")
     let first: u64 = meshblood.core.MAX_ANON_CONTACTS
     assert(n.host.role.chat.add_contact(comp_roster_entry(0u64)))
     assert(n.host.role.chat.add_contact(comp_roster_entry(1u64)))
     assert(n.host.role.chat.add_contact(comp_roster_entry(9u64)))
-    let fs = CompanionTestFs.new()
+    let fs = CompanionTestFs.new(160u64)
     let image = comp_saved_roster(2u64, 1u64)
     let groups: [u8; 136] = [0u8; 136]
     groups[4u64] = 65u8
@@ -1405,8 +1526,8 @@ test "companion: populated reload overlays only edits since the first failure" {
 }
 
 test "companion: same volume can recover with a removed or emptied table" {
-    let n = comp_fixture()
-    let fs = CompanionTestFs.new()
+    let n = comp_fixture(162u64)
+    let fs = CompanionTestFs.new(164u64)
     fs.mounted = true
     assert(fs.write_secondary("/contacts3", [1u8; 152]))
     assert(fs.write_secondary("/channels2", [1u8; 136]))
@@ -1427,12 +1548,12 @@ test "companion: same volume can recover with a removed or emptied table" {
 
 test "companion: public store reports successful zero counts for absent and empty tables" {
     for i in 0u64..2u64 {
-        let fs = CompanionTestFs.new()
+        let fs = CompanionTestFs.new(166u64)
         if i == 1u64 {
             assert(fs.write_file("/contacts3", []))
             assert(fs.write_file("/channels2", []))
         }
-        let n = comp_fixture()
+        let n = comp_fixture(168u64)
         assert((meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role) ?? 1u64) == 0u64)
         assert((meshblood.core.CompanionDataStore.load_channels(mut fs, mut n.host.role) ?? 1u64) == 0u64)
         assert(n.host.role.chat.add_contact(comp_roster_entry(0u64)))
@@ -1441,7 +1562,7 @@ test "companion: public store reports successful zero counts for absent and empt
         assert(n.host.role.chat.set_channel(0i64, ch))
         assert(meshblood.core.CompanionDataStore.save_contacts(mut fs, n.host.role, comp_keep_permanent))
         assert(meshblood.core.CompanionDataStore.save_channels(mut fs, n.host.role))
-        let next = comp_fixture()
+        let next = comp_fixture(170u64)
         assert((meshblood.core.CompanionDataStore.load_contacts(mut fs, mut next.host.role) ?? 0u64) == 1u64)
         assert((meshblood.core.CompanionDataStore.load_channels(mut fs, mut next.host.role) ?? 0u64) >= 1u64)
         assert(next.host.role.chat.channels[0u64].name[0u64] == 90u8)
@@ -1449,7 +1570,7 @@ test "companion: public store reports successful zero counts for absent and empt
 }
 
 priv fn comp_retry_staged_tables(secondary: bool) {
-    let n = comp_fixture()
+    let n = comp_fixture(172u64)
     let image = comp_saved_roster(2u64, 0u64)
     let groups: [u8; 136] = [0u8; 136]
     groups[4u64] = 65u8
@@ -1481,15 +1602,16 @@ priv fn comp_retry_staged_tables(secondary: bool) {
         let retained = n.host.role.chat.app.fs.read_whole_file("/contacts3", true) ?? []
         let retained_groups = n.host.role.chat.app.fs.read_whole_file("/channels2", true) ?? []
         assert(comp_eq(retained.view_of(), image.view_of()) && comp_eq(retained_groups.view_of(), groups))
+        let original_id: u64 = n.host.role.chat.app.fs.secondary_id
         n.host.role.chat.app.fs.secondary_id = 7u64
         n.host.role.chat.app.fs.short_contact_read = false
         n.host.role.chat.app.fs.short_channel_read = false
         assert(!n.host.role.save_contacts() && !n.host.role.save_channels())
         assert(n.host.role.contacts_recovery_pending && n.host.role.channels_recovery_pending)
-        n.host.role.chat.app.fs.secondary_id = 4u64
+        n.host.role.chat.app.fs.secondary_id = original_id
     }
     // A composed restore failure must also block the standalone save API.
-    let empty = CompanionTestFs.new()
+    let empty = CompanionTestFs.new(174u64)
     let fs = std.mem.replace(mut n.host.role.chat.app.fs, move empty)
     assert(!meshblood.core.CompanionDataStore.save_contacts(mut fs, n.host.role, comp_keep_permanent))
     assert(!meshblood.core.CompanionDataStore.save_channels(mut fs, n.host.role))
@@ -1497,7 +1619,7 @@ priv fn comp_retry_staged_tables(secondary: bool) {
     n.host.role.chat.app.fs.short_contact_read = false
     n.host.role.chat.app.fs.short_channel_read = false
     assert(n.host.role.save_contacts() && n.host.role.save_channels())
-    let next = comp_fixture()
+    let next = comp_fixture(176u64)
     next.host.role.chat.app.fs = n.host.role.chat.app.fs
     next.begin("Retry")
     assert(next.host.role.chat.get_num_contacts() == 3i64)
@@ -1516,7 +1638,7 @@ test "companion: secondary recovery waits for the original volume to remount" {
 }
 
 test "companion: failed staging cleanup leaves no authoritative prefix and retries abandoned names" {
-    let fs = CompanionTestFs.new()
+    let fs = CompanionTestFs.new(178u64)
     let store = meshblood.core.CompanionDataStore.new("", 0u64)
     fs.mounted = true
     assert(fs.write_file("/contacts3", [11u8, 12u8]))
@@ -1539,8 +1661,67 @@ test "companion: failed staging cleanup leaves no authoritative prefix and retri
     assert(comp_eq(published.view_of(), [3u8]))
 }
 
+test "companion: replacement ExtraFS cannot retire another medium's identity marker" {
+    let n = comp_fixture(630u64)
+    n.host.role.chat.app.store = meshblood.core.CompanionDataStore.new("", 0u64)
+    n.host.role.chat.app.fs.mounted = true
+    n.host.role.chat.app.fs.secondary_id = 0x0807060504030201u64
+    let old = meshblood.core.LocalIdentity.from_seed([1u8; 32])
+    let stream = meshblood.core.MemoryStream.new()
+    assert(meshblood.core.LocalIdentity.write_to_stream(old, mut stream))
+    assert(n.host.role.chat.app.fs.write_secondary("/_main.id", stream.output.view_of()))
+    n.host.role.chat.app.fs.fail_secondary_remove = true
+    n.begin("Original")
+    assert(comp_identity_eq(n.host.mesh.self_id, old))
+    assert(n.host.role.chat.app.fs.secondary_exists("/_main.id"))
+    let marker = n.host.role.chat.app.fs.read_whole_file("/_main.id.pending", false) ?? []
+    assert(comp_eq(marker.view_of(), [1u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]))
+    let empty: Vec<CompanionTestFile> = []
+    let original = std.mem.replace(mut n.host.role.chat.app.fs.extra, move empty)
+    n.host.role.chat.app.fs.secondary_id = 0x0907060504030201u64
+    n.host.role.chat.app.fs.fail_secondary_remove = false
+    let imported = comp_import_identity()
+    // Direct retirement must check ownership too, before the next begin.
+    assert(!n.host.role.chat.app.store.save_main_identity(mut n.host.role.chat.app.fs, imported))
+    n.begin("Replacement")
+    n.handle_cmd_frame(comp_import_frame(imported))
+    assert(comp_eq(n.host.role.chat.app.serial.tx[0u64].view_of(), [meshblood.core.RESP_CODE_ERR, meshblood.core.ERR_CODE_FILE_IO_ERROR]))
+    assert(comp_identity_eq(n.host.mesh.self_id, old))
+    n.host.role.chat.app.enter_cli_rescue()
+    n.host.role.chat.app.platform.console.clear()
+    let _ = n.poll_rescue(std.bytes.of_str("rebuild\r"))
+    assert(comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("rebuild\r  Error: identity migration pending\r\n")))
+    let retained = n.host.role.chat.app.fs.read_whole_file("/_main.id.pending", false) ?? []
+    assert(comp_eq(retained.view_of(), marker.view_of()))
+    n.host.role.chat.app.rescue = false
+    n.host.role.chat.app.fs.extra = original
+    n.host.role.chat.app.fs.secondary_id = 0x0807060504030201u64
+    n.begin("Original again")
+    assert(!n.host.role.chat.app.fs.secondary_exists("/_main.id") && !n.host.role.chat.app.fs.exists("/_main.id.pending"))
+    n.handle_cmd_frame(comp_import_frame(imported))
+    assert(comp_eq(n.host.role.chat.app.serial.tx[1u64].view_of(), [meshblood.core.RESP_CODE_OK]))
+    let next = comp_fixture(632u64)
+    next.host.role.chat.app.store = meshblood.core.CompanionDataStore.new("", 0u64)
+    next.host.role.chat.app.fs = n.host.role.chat.app.fs
+    next.begin("Restart")
+    assert(comp_identity_eq(next.host.mesh.self_id, imported))
+}
+
+test "companion: unbound legacy and truncated identity markers fail closed" {
+    let fs = CompanionTestFs.new(634u64)
+    fs.mounted = true
+    let store = meshblood.core.CompanionDataStore.new("", 0u64)
+    let marker: [u8; 8] = [1u8; 8]
+    for size in 0u64..9u64 {
+        assert(fs.write_file("/_main.id.pending", marker[0u64..size]))
+        store.begin(mut fs)
+        assert(!store.save_main_identity(mut fs, comp_import_identity()))
+        assert(fs.exists("/_main.id.pending") && !fs.exists("/_main.id"))
+    }
+}
+
 test "companion: failed identity marker creation cannot guard a primary-only boot" {
-    let fs = CompanionTestFs.new()
+    let fs = CompanionTestFs.new(180u64)
     let store = meshblood.core.CompanionDataStore.new("", 0u64)
     let old = meshblood.core.LocalIdentity.from_seed([1u8; 32])
     let stream = meshblood.core.MemoryStream.new()
@@ -1578,7 +1759,7 @@ test "companion: failed identity marker creation cannot guard a primary-only boo
 }
 
 test "companion: packed marker write failure blocks fallback put and stale marker deletion retries" {
-    let fs = CompanionTestFs.new()
+    let fs = CompanionTestFs.new(182u64)
     let store = meshblood.core.CompanionDataStore.new("", 20u64)
     fs.mounted = true
     fs.fail_blob_publish = true
@@ -1603,7 +1784,7 @@ test "companion: packed marker write failure blocks fallback put and stale marke
 }
 
 test "companion: failed identity reload on ExtraFS blocks rebuild and retries before contact lookup" {
-    let n = comp_fixture()
+    let n = comp_fixture(184u64)
     let original = comp_saved_roster(2u64, 0u64)
     n.host.role.chat.app.fs.mounted = true
     assert(n.host.role.chat.app.fs.write_secondary("/contacts3", original.view_of()))
@@ -1623,7 +1804,7 @@ test "companion: failed identity reload on ExtraFS blocks rebuild and retries be
     n.host.role.chat.app.rescue = false
     n.handle_cmd_frame(comp_add_frame(1u64))
     assert(n.host.role.chat.get_num_contacts() == 2i64 && n.host.role.save_contacts())
-    let next = comp_fixture()
+    let next = comp_fixture(186u64)
     next.host.role.chat.app.fs = n.host.role.chat.app.fs
     next.begin("Retry")
     assert(next.host.role.chat.get_num_contacts() == 2i64)
@@ -1631,7 +1812,7 @@ test "companion: failed identity reload on ExtraFS blocks rebuild and retries be
 }
 
 test "companion: failed table copies keep live saves on primary until restart" {
-    let n = comp_fixture()
+    let n = comp_fixture(188u64)
     let image = meshblood.core.companion_contact_record(comp_roster_entry(0u64))
     let channel: [u8; 68] = [0u8; 68]
     channel[4u64] = 65u8
@@ -1654,7 +1835,7 @@ test "companion: failed table copies keep live saves on primary until restart" {
     assert(!n.host.role.chat.app.fs.secondary_exists("/channels2"))
     let saved = n.host.role.chat.app.fs.read_whole_file("/contacts3", false) ?? []
     let groups = n.host.role.chat.app.fs.read_whole_file("/channels2", false) ?? []
-    let next = comp_fixture()
+    let next = comp_fixture(190u64)
     next.host.role.chat.app.fs = n.host.role.chat.app.fs
     next.begin("Retry")
     assert(next.host.role.chat.get_num_contacts() == 2i64)
@@ -1666,7 +1847,7 @@ test "companion: failed table copies keep live saves on primary until restart" {
 }
 
 test "companion: failed primary removal keeps published roster authoritative" {
-    let n = comp_fixture()
+    let n = comp_fixture(192u64)
     let image = meshblood.core.companion_contact_record(comp_roster_entry(0u64))
     assert(n.host.role.chat.app.fs.write_file("/contacts3", image.view_of()))
     n.host.role.chat.app.fs.mounted = true
@@ -1677,7 +1858,7 @@ test "companion: failed primary removal keeps published roster authoritative" {
     assert(n.host.role.save_contacts())
     let stale = n.host.role.chat.app.fs.read_whole_file("/contacts3", false) ?? []
     assert(comp_eq(stale.view_of(), image.view_of()))
-    let next = comp_fixture()
+    let next = comp_fixture(194u64)
     next.host.role.chat.app.fs = n.host.role.chat.app.fs
     next.host.role.chat.app.fs.fail_primary_remove = false
     next.begin("Retry")
@@ -1686,7 +1867,7 @@ test "companion: failed primary removal keeps published roster authoritative" {
 }
 
 test "companion: stale reverse sources cannot replay over imported identity or JSON preferences" {
-    let n = comp_fixture()
+    let n = comp_fixture(196u64)
     n.host.role.chat.app.store = meshblood.core.CompanionDataStore.new("", 0u64)
     n.host.role.chat.app.fs.mounted = true
     let old = meshblood.core.LocalIdentity.from_seed([1u8; 32])
@@ -1706,9 +1887,9 @@ test "companion: stale reverse sources cannot replay over imported identity or J
     assert(comp_identity_eq(n.host.mesh.self_id, old))
     assert(n.host.role.chat.app.handle_cli("set name Updated", 0u32) == "OK")
     assert(n.host.role.chat.app.fs.exists("/_main.id.pending"))
-    let offline = comp_fixture()
+    let offline = comp_fixture(198u64)
     offline.host.role.chat.app.store = meshblood.core.CompanionDataStore.new("", 0u64)
-    let empty_fs = CompanionTestFs.new()
+    let empty_fs = CompanionTestFs.new(200u64)
     offline.host.role.chat.app.fs = std.mem.replace(mut n.host.role.chat.app.fs, move empty_fs)
     offline.host.role.chat.app.fs.mounted = false
     offline.begin("Offline")
@@ -1736,8 +1917,8 @@ test "companion: stale reverse sources cannot replay over imported identity or J
     assert(offline.host.role.chat.app.fs.exists("/keep"))
     let marker = offline.host.role.chat.app.fs.read_whole_file("/_main.id.pending", false) ?? []
     let primary = offline.host.role.chat.app.fs.read_whole_file("/_main.id", false) ?? []
-    assert(comp_eq(marker.view_of(), [1u8]) && comp_eq(primary.view_of(), stream.output.view_of()))
-    let remounted = comp_fixture()
+    assert(marker.len() == 9u64 && marker[0u64] == 1u8 && comp_eq(primary.view_of(), stream.output.view_of()))
+    let remounted = comp_fixture(202u64)
     remounted.host.role.chat.app.store = meshblood.core.CompanionDataStore.new("", 0u64)
     remounted.host.role.chat.app.fs = offline.host.role.chat.app.fs
     remounted.host.role.chat.app.fs.mounted = true
@@ -1753,7 +1934,7 @@ test "companion: stale reverse sources cannot replay over imported identity or J
     assert(!remounted.host.role.chat.app.fs.secondary_exists("/_main.id"))
     assert(!remounted.host.role.chat.app.fs.exists("/_main.id.pending"))
     assert(remounted.host.role.chat.app.fs.secondary_exists("/new_prefs"))
-    let next = comp_fixture()
+    let next = comp_fixture(204u64)
     next.host.role.chat.app.store = meshblood.core.CompanionDataStore.new("", 0u64)
     next.host.role.chat.app.fs = remounted.host.role.chat.app.fs
     next.begin("Retry")
@@ -1772,9 +1953,9 @@ test "companion: cross-build reload protects favourites and stops at first refus
     transient.typ = meshblood.core.ADV_TYPE_NONE
     let tail = meshblood.core.companion_contact_record(transient)
     for byte in tail.view_of() { protected_image.push(byte) }
-    let fs = CompanionTestFs.new()
+    let fs = CompanionTestFs.new(206u64)
     assert(fs.write_file("/contacts3", protected_image.view_of()))
-    let n = comp_fixture()
+    let n = comp_fixture(208u64)
     n.host.role.chat.app.prefs.companion.autoadd_config = 1u8
     assert((meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role) ?? 0u64) == 100u64)
     assert(n.host.role.chat.contacts[0u64].lastmod == 0u32)
@@ -1784,7 +1965,7 @@ test "companion: identity import replays all complete records through the small 
     let image = comp_saved_roster(350u64, 0u64)
     let partial = meshblood.core.companion_contact_record(comp_roster_entry(350u64))
     for i in 0u64..151u64 { image.push(partial[i]) }
-    let n = comp_fixture()
+    let n = comp_fixture(210u64)
     n.begin("Destination")
     n.host.role.chat.app.prefs.companion.autoadd_config = 1u8
     assert(n.host.role.chat.app.fs.write_file("/contacts3", image.view_of()))
@@ -1793,7 +1974,7 @@ test "companion: identity import replays all complete records through the small 
     assert(comp_identity_eq(n.host.role.chat.self_id, imported))
     assert(n.host.role.chat.get_num_contacts() == 100i64)
     comp_check_roster(n.host.role.chat.contacts.view_of(), 100u64, 350u64, 0u64)
-    let fs = CompanionTestFs.new()
+    let fs = CompanionTestFs.new(212u64)
     assert(fs.write_file("/contacts3", image.view_of()))
     n.host.role.chat.reset_contacts()
     assert((meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role) ?? 0u64) == 350u64)
@@ -1805,7 +1986,7 @@ test "companion: larger build restores a small roster and leaves room to append"
     let build = meshblood.core.CompanionRadioBuild.new()
     build.max_contacts = 350u64
     let serial = comp_serial()
-    let n = comp_with_serial(move serial, build)
+    let n = comp_with_serial(426u64, move serial, build)
     assert(n.host.role.chat.app.fs.write_file("/contacts3", image.view_of()))
     n.begin("Destination")
     assert(n.host.role.chat.get_num_contacts() == 100i64)
@@ -1814,7 +1995,7 @@ test "companion: larger build restores a small roster and leaves room to append"
 }
 
 test "companion: short read after a larger listing retains the source without writing a prefix" {
-    let fs = CompanionTestFs.new()
+    let fs = CompanionTestFs.new(214u64)
     fs.mounted = true
     fs.short_contact_read = true
     assert(fs.write_file("/contacts3", [7u8, 8u8, 9u8]))
@@ -1826,7 +2007,7 @@ test "companion: short read after a larger listing retains the source without wr
 }
 
 test "companion: zero length listing accepts a zero read indistinguishable from failed read" {
-    let fs = CompanionTestFs.new()
+    let fs = CompanionTestFs.new(216u64)
     fs.mounted = true
     assert(fs.write_file("/contacts3", []))
     let store = meshblood.core.CompanionDataStore.new("", 0u64)
@@ -1838,7 +2019,7 @@ test "companion: zero length listing accepts a zero read indistinguishable from 
 }
 
 test "companion: migration accepts exactly 128 KiB with one probe byte" {
-    let fs = CompanionTestFs.new()
+    let fs = CompanionTestFs.new(218u64)
     fs.mounted = true
     let image: Vec<u8> = Vec.filled(131072u64, 1u8)
     image[131071u64] = 99u8
@@ -1851,11 +2032,11 @@ test "companion: migration accepts exactly 128 KiB with one probe byte" {
 }
 
 test "companion: oversized source is neither read into memory nor migrated as a prefix" {
-    let fs = CompanionTestFs.new()
+    let fs = CompanionTestFs.new(220u64)
     fs.mounted = true
     let image: Vec<u8> = Vec.filled(131073u64, 1u8)
     assert(fs.write_file("/contacts3", image.view_of()))
-    let n = comp_fixture()
+    let n = comp_fixture(222u64)
     assert(fs.write_secondary("/contacts3", image.view_of()))
     let calls: u64 = fs.secondary_calls
     assert(meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role).is_none())
@@ -1879,7 +2060,7 @@ test "companion: default and selected full rosters survive migration and restart
 
 priv fn comp_wire_power(build: meshblood.core.CompanionRadioBuild, initial: u8, ceiling: u8) {
     let serial = comp_serial()
-    let n = comp_with_serial(move serial, build)
+    let n = comp_with_serial(428u64, move serial, build)
     n.begin("Synthetic")
     n.handle_cmd_frame([meshblood.core.CMD_DEVICE_QUERY, 14u8])
     assert(n.host.role.chat.app.serial.tx[0u64][0u64] == meshblood.core.RESP_CODE_DEVICE_INFO)
@@ -1910,7 +2091,7 @@ test "companion: self info and set TX power enforce fallback, station_g2 and hel
 }
 
 test "companion: offline overflow evicts the oldest channel entry before any direct message" {
-    let n = comp_fixture()
+    let n = comp_fixture(224u64)
     n.host.role.chat.app.add_offline([meshblood.core.RESP_CODE_CONTACT_MSG_RECV, 1u8])
     n.host.role.chat.app.add_offline([meshblood.core.RESP_CODE_CHANNEL_MSG_RECV_V3, 2u8])
     for i in 0u64..14u64 { n.host.role.chat.app.add_offline([meshblood.core.RESP_CODE_CONTACT_MSG_RECV, 3u8]) }
@@ -1923,7 +2104,7 @@ test "companion: offline overflow evicts the oldest channel entry before any dir
 }
 
 test "companion: timeout formula uses only the low six path bits" {
-    let n = comp_fixture()
+    let n = comp_fixture(226u64)
     assert n.host.role.chat.app.calc_flood_timeout_millis_for(20u32) == 820u32
     assert n.host.role.chat.app.calc_direct_timeout_millis_for(20u32, 66u8) == 1610u32
     assert meshblood.core.companion_rx_delay(0.0f32, 0.5f32, 100u32) == 0i64
@@ -1931,7 +2112,7 @@ test "companion: timeout formula uses only the low six path bits" {
 }
 
 test "companion: default scope and forced unscoped retain selected hash width" {
-    let n = comp_fixture()
+    let n = comp_fixture(228u64)
     n.host.role.chat.app.prefs.companion.default_scope_key[0u64] = 7u8
     n.host.role.chat.app.prefs.custom.fallback.values.path_hash_mode = 1u8
     let pkt = meshblood.core.Packet.new()
@@ -1946,7 +2127,7 @@ test "companion: default scope and forced unscoped retain selected hash width" {
 }
 
 test "companion: telemetry contact permissions respect the inverse request mask" {
-    let n = comp_fixture()
+    let n = comp_fixture(230u64)
     n.host.role.chat.app.prefs.companion.telemetry_mode_base = meshblood.core.TELEM_MODE_ALLOW_FLAGS
     n.host.role.chat.app.prefs.companion.telemetry_mode_loc = meshblood.core.TELEM_MODE_ALLOW_ALL
     n.host.role.chat.app.callback_contact.flags = 2u8
@@ -1958,7 +2139,7 @@ test "companion: telemetry contact permissions respect the inverse request mask"
 }
 
 test "companion: legacy prefs migration reads the full GPS interval" {
-    let n = comp_fixture()
+    let n = comp_fixture(232u64)
     let raw: [u8; 140] = [0u8; 140]
     raw[62u64] = 1u8
     raw[86u64] = 44u8
@@ -1979,7 +2160,7 @@ test "companion: legacy prefs migration reads the full GPS interval" {
 }
 
 test "companion: flood and direct retransmit use different inclusive bounds" {
-    let n = comp_fixture()
+    let n = comp_fixture(234u64)
     let pkt = meshblood.core.Packet.new()
     pkt.header = meshblood.core.ROUTE_TYPE_TRANSPORT_FLOOD
     pkt.payload_len = 8u16
@@ -1989,7 +2170,7 @@ test "companion: flood and direct retransmit use different inclusive bounds" {
 }
 
 test "companion: remote CLI uses the contact permission bit and queues denied requests" {
-    let n = comp_fixture()
+    let n = comp_fixture(236u64)
     let pkt = meshblood.core.Packet.new()
     let reply: [u8; 40] = [0u8; 40]
     let c = comp_contact()
@@ -2004,7 +2185,7 @@ test "companion: remote CLI uses the contact permission bit and queues denied re
 }
 
 test "companion: region wire name and scope key are retained independently" {
-    let n = comp_fixture()
+    let n = comp_fixture(238u64)
     let cmd: [u8; 48] = [0u8; 48]
     cmd[0u64] = meshblood.core.CMD_SET_DEFAULT_FLOOD_SCOPE
     cmd[1u64] = 88u8
@@ -2018,7 +2199,7 @@ test "companion: region wire name and scope key are retained independently" {
 }
 
 test "companion: rescue echoes a CRLF batch before its reply" {
-    let n = comp_fixture()
+    let n = comp_fixture(240u64)
     let board = std.bytes.of_str("board\r\n")
     let off = n.poll_rescue(board.view_of())
     assert off.consumed == 0u64 && off.command.is_none()
@@ -2033,7 +2214,7 @@ test "companion: rescue echoes a CRLF batch before its reply" {
 }
 
 test "companion: rescue keeps a mid-line CR across polls and ignores LF" {
-    let n = comp_fixture()
+    let n = comp_fixture(242u64)
     n.host.role.chat.app.rescue = true
     let first = std.bytes.of_str("board\rge\nt name")
     let partial = n.poll_rescue(first.view_of())
@@ -2046,7 +2227,7 @@ test "companion: rescue keeps a mid-line CR across polls and ignores LF" {
 }
 
 test "companion: rescue preserves raw non-UTF-8 echo" {
-    let n = comp_fixture()
+    let n = comp_fixture(244u64)
     n.host.role.chat.app.rescue = true
     let poll = n.poll_rescue([255u8, 13u8])
     assert poll.consumed == 2u64
@@ -2057,7 +2238,7 @@ test "companion: rescue preserves raw non-UTF-8 echo" {
 }
 
 test "companion: full rescue poll echoes the overwritten byte and leaves the suffix unread" {
-    let n = comp_fixture()
+    let n = comp_fixture(246u64)
     n.host.role.chat.app.rescue = true
     let b = std.bytes.Bytes.new()
     // 78 bytes of command, followed by a byte that must be echoed but overwritten by the forced CR.
@@ -2081,7 +2262,7 @@ test "companion: full rescue poll echoes the overwritten byte and leaves the suf
 }
 
 test "companion: a rescue poll dispatches only once for two CR-terminated inputs" {
-    let n = comp_fixture()
+    let n = comp_fixture(248u64)
     n.host.role.chat.app.rescue = true
     let short = std.bytes.of_str("board\rget name\r")
     let combined = n.poll_rescue(short.view_of())
@@ -2108,7 +2289,7 @@ test "companion: a rescue poll dispatches only once for two CR-terminated inputs
 }
 
 test "companion: headless rescue truth table for WiFi RP2040 and USB" {
-    let n = comp_fixture()
+    let n = comp_fixture(250u64)
     let input = std.bytes.of_str("board\r")
     for mask in 0u64..8u64 {
         n.host.role.chat.app.features.wifi_interface = (mask & 1u64) != 0u64
@@ -2127,7 +2308,7 @@ test "companion: headless rescue truth table for WiFi RP2040 and USB" {
 }
 
 test "companion: dual-interface pass handles both inputs but rescue suspends framing" {
-    let n = comp_fixture()
+    let n = comp_fixture(252u64)
     let board = std.bytes.of_str("board\r\n")
     n.host.role.chat.app.features.wifi_interface = true
     n.host.role.chat.app.serial.rx = [meshblood.core.CMD_DEVICE_QUERY, 3u8]
@@ -2154,7 +2335,7 @@ test "companion: dual-interface pass handles both inputs but rescue suspends fra
 }
 
 test "companion: rescue prioritizes handled board commands over filesystem builtins" {
-    let n = comp_fixture()
+    let n = comp_fixture(254u64)
     n.host.role.chat.app.enter_cli_rescue()
     n.host.role.chat.app.platform.console.clear()
     let _ = n.poll_rescue(std.bytes.of_str(" ls UserData/handled\r"))
@@ -2165,7 +2346,7 @@ test "companion: rescue prioritizes handled board commands over filesystem built
 }
 
 test "companion: rescue never touches unavailable ExtraFS even for root listing and erase" {
-    let n = comp_fixture()
+    let n = comp_fixture(256u64)
     comp_fs_put(mut n.host.role.chat.app.fs.extra, "/hidden", [37u8])
     assert(n.host.role.chat.app.fs.write_file("/hidden", [42u8]))
     n.host.role.chat.app.enter_cli_rescue()
@@ -2185,12 +2366,12 @@ test "companion: rescue never touches unavailable ExtraFS even for root listing 
 }
 
 test "companion: battery and storage frame reports the mounted data volume" {
-    let primary = comp_fixture()
+    let primary = comp_fixture(258u64)
     primary.begin("Primary")
     primary.handle_cmd_frame([meshblood.core.CMD_GET_BATT_AND_STORAGE])
     assert(comp_eq(primary.host.role.chat.app.serial.tx[0u64].view_of(),
         [meshblood.core.RESP_CODE_BATT_AND_STORAGE, 160u8, 15u8, 12u8, 0u8, 0u8, 0u8, 96u8, 0u8, 0u8, 0u8]))
-    let extra = comp_fixture()
+    let extra = comp_fixture(260u64)
     extra.host.role.chat.app.fs.mounted = true
     extra.begin("Secondary")
     extra.handle_cmd_frame([meshblood.core.CMD_GET_BATT_AND_STORAGE])
@@ -2199,7 +2380,7 @@ test "companion: battery and storage frame reports the mounted data volume" {
 }
 
 test "companion: rescue lists UserData and ExtraFS with pinned line formatting" {
-    let n = comp_fixture()
+    let n = comp_fixture(262u64)
     n.host.role.chat.app.fs.mounted = true
     assert n.host.role.chat.app.fs.write_file("/data/nested/file", [1u8])
     assert n.host.role.chat.app.fs.write_file("/data/shared", [1u8, 2u8])
@@ -2216,7 +2397,7 @@ test "companion: rescue lists UserData and ExtraFS with pinned line formatting" 
 }
 
 test "companion: rescue cats and removes files on both volumes independently" {
-    let n = comp_fixture()
+    let n = comp_fixture(264u64)
     n.host.role.chat.app.fs.mounted = true
     assert n.host.role.chat.app.fs.write_file("/shared", [0u8, 171u8, 255u8])
     comp_fs_put(mut n.host.role.chat.app.fs.extra, "/shared", [222u8, 173u8])
@@ -2246,7 +2427,7 @@ test "companion: rescue cats and removes files on both volumes independently" {
 }
 
 test "companion: rescue rebuild preserves live state but erase leaves both volumes empty" {
-    let n = comp_fixture()
+    let n = comp_fixture(266u64)
     n.host.role.chat.app.fs.mounted = true
     assert n.host.role.chat.app.fs.write_file("/old", [1u8])
     comp_fs_put(mut n.host.role.chat.app.fs.extra, "/old", [2u8])
@@ -2289,7 +2470,7 @@ test "companion: rescue rebuild preserves live state but erase leaves both volum
 }
 
 test "companion: rescue reboot only runs when it is the complete polled command" {
-    let n = comp_fixture()
+    let n = comp_fixture(268u64)
     n.host.role.chat.app.enter_cli_rescue()
     n.host.role.chat.app.platform.console.clear()
     let _ = n.poll_rescue(std.bytes.of_str("reboot\rboard\r"))
@@ -2303,7 +2484,7 @@ test "companion: rescue reboot only runs when it is the complete polled command"
 }
 
 test "companion: optional CLI groups are disabled by default" {
-    let n = comp_fixture()
+    let n = comp_fixture(270u64)
     assert n.host.role.chat.app.handle_cli("get buzzer", 0u32) == "Unknown command"
     assert n.host.role.chat.app.handle_cli("set buzzer off", 0u32) == "Unknown command"
     assert n.host.role.chat.app.handle_cli("get wifi.status", 0u32) == "Unknown command"
@@ -2314,7 +2495,7 @@ test "companion: optional CLI groups are disabled by default" {
 }
 
 test "companion: buzzer CLI replies and persists quiet mode when enabled" {
-    let n = comp_fixture()
+    let n = comp_fixture(272u64)
     n.host.role.chat.app.features.pin_buzzer = true
     assert n.host.role.chat.app.handle_cli("get buzzer", 0u32) == "> on"
     assert n.host.role.chat.app.handle_cli("set buzzer maybe", 0u32) == "Error: state must be on or off"
@@ -2331,7 +2512,7 @@ test "companion: buzzer CLI replies and persists quiet mode when enabled" {
 }
 
 test "companion: WiFi CLI truncates, persists and clears credentials" {
-    let n = comp_fixture()
+    let n = comp_fixture(274u64)
     n.host.role.chat.app.features.wifi_interface = true
     assert n.host.role.chat.app.handle_cli("get wifi.ssid", 0u32) == "> (not set)"
     assert n.host.role.chat.app.handle_cli("get wifi.pwd", 0u32) == "> "
@@ -2357,7 +2538,7 @@ test "companion: WiFi CLI truncates, persists and clears credentials" {
 }
 
 test "companion: WiFi CLI uses atoi and reports platform status and IP" {
-    let n = comp_fixture()
+    let n = comp_fixture(276u64)
     n.host.role.chat.app.features.wifi_interface = true
     assert n.host.role.chat.app.handle_cli("get wifi.enabled", 0u32) == "> 1"
     assert n.host.role.chat.app.handle_cli("set wifi.enabled invalid", 0u32) == "> wifi.enabled is now 0 (reboot to apply)"
@@ -2377,7 +2558,7 @@ test "companion: WiFi CLI uses atoi and reports platform status and IP" {
 }
 
 test "companion: display CLI reports and persists UI prefs" {
-    let n = comp_fixture()
+    let n = comp_fixture(278u64)
     n.host.role.chat.app.features.display_class = true
     assert n.host.role.chat.app.handle_cli("set ui.show_clock  -9suffix", 0u32) == "> now 1"
     assert n.host.role.chat.app.handle_cli("set ui.auto_off_delay25", 0u32) == "> now 25 seconds"
@@ -2404,7 +2585,7 @@ test "companion: display CLI reports and persists UI prefs" {
 }
 
 test "companion: display backlight CLI distinguishes seconds, always on and disabled" {
-    let n = comp_fixture()
+    let n = comp_fixture(280u64)
     n.host.role.chat.app.features.display_class = true
     assert n.host.role.chat.app.handle_cli("set ui.backlight_delay 0", 0u32) == "> now 0 seconds"
     assert n.host.role.chat.app.handle_cli("get ui.backlight_delay", 0u32) == "> 0 seconds"
@@ -2418,7 +2599,7 @@ test "companion: display backlight CLI distinguishes seconds, always on and disa
 }
 
 test "companion: display GPS action skips spaces and accepts the upstream prefixes" {
-    let n = comp_fixture()
+    let n = comp_fixture(282u64)
     n.host.role.chat.app.features.display_class = true
     assert n.host.role.chat.app.handle_cli("set ui.gps_action   once-more", 0u32) == "> now once"
     assert n.host.role.chat.app.handle_cli("get ui.gps_action", 0u32) == "> once"
@@ -2433,7 +2614,7 @@ test "companion: display GPS action skips spaces and accepts the upstream prefix
 }
 
 test "companion: begin derives the build default flood scope on empty storage" {
-    let n = comp_fixture()
+    let n = comp_fixture(284u64)
     n.host.role.chat.app.default_flood_scope_name = "workshop"
     n.begin("Synthetic")
     let store = meshblood.core.TransportKeyStore.new()
@@ -2445,13 +2626,13 @@ test "companion: begin derives the build default flood scope on empty storage" {
 }
 
 test "companion: begin loads a saved flood scope over the build default" {
-    let first = comp_fixture()
+    let first = comp_fixture(286u64)
     first.host.role.chat.app.default_flood_scope_name = "saved"
     first.begin("Synthetic")
     assert first.host.role.chat.app.handle_cli("set name Saved", 0u32) == "OK"
     let image = first.host.role.chat.app.fs.read_whole_file("/prefs.json", false) ?? []
     assert !image.is_empty()
-    let n = comp_fixture()
+    let n = comp_fixture(288u64)
     assert n.host.role.chat.app.fs.write_file("/prefs.json", image.view_of())
     n.host.role.chat.app.default_flood_scope_name = "other-build"
     n.begin("Synthetic")
@@ -2463,14 +2644,14 @@ test "companion: begin loads a saved flood scope over the build default" {
 }
 
 test "companion: begin leaves flood scope empty without a build default" {
-    let n = comp_fixture()
+    let n = comp_fixture(290u64)
     n.begin("Synthetic")
     assert comp_eq(n.host.role.chat.app.prefs.companion.default_scope_name, [0u8; 31])
     assert comp_eq(n.host.role.chat.app.prefs.companion.default_scope_key, [0u8; 16])
 }
 
 test "companion: secondary FS migration moves contacts out and legacy prefs back" {
-    let primary = CompanionTestFs.new()
+    let primary = CompanionTestFs.new(292u64)
     primary.mounted = true
     let c = comp_contact()
     let contact = meshblood.core.companion_contact_record(c)
@@ -2489,7 +2670,7 @@ test "companion: secondary FS migration moves contacts out and legacy prefs back
 }
 
 test "companion: migration keeps an existing ExtraFS roster and removes the stale primary copy" {
-    let n = comp_fixture()
+    let n = comp_fixture(294u64)
     n.host.role.chat.app.fs.mounted = true
     let c = comp_contact()
     let stale = meshblood.core.companion_contact_record(c)
@@ -2513,7 +2694,7 @@ test "companion: migration keeps an existing ExtraFS roster and removes the stal
 }
 
 test "companion: two-volume startup, saves, identity import and restart use the same mounted files" {
-    let old = comp_fixture()
+    let old = comp_fixture(296u64)
     old.host.role.chat.app.store = meshblood.core.CompanionDataStore.new("", 20u64)
     old.begin("Source")
     let original = old.host.role.chat.self_id.clone()
@@ -2530,7 +2711,7 @@ test "companion: two-volume startup, saves, identity import and restart use the 
     let key: [u8; 32] = [7u8; 32]
     let data: [u8; 104] = [42u8; 104]
     assert(old.host.role.chat.app.put_blob_by_key(key, data))
-    let n = comp_fixture()
+    let n = comp_fixture(298u64)
     n.host.role.chat.app.store = meshblood.core.CompanionDataStore.new("", 100u64)
     n.host.role.chat.app.fs = old.host.role.chat.app.fs
     n.host.role.chat.app.fs.mounted = true
@@ -2565,7 +2746,7 @@ test "companion: two-volume startup, saves, identity import and restart use the 
     assert(!n.host.role.chat.app.fs.secondary_exists("/_main.id") && !n.host.role.chat.app.fs.secondary_exists("/prefs.json"))
     assert(!n.host.role.chat.app.fs.exists("/channels2") && !n.host.role.chat.app.fs.exists("/contacts3"))
     assert(!n.host.role.chat.app.fs.exists("/adv_blobs"))
-    let next = comp_fixture()
+    let next = comp_fixture(300u64)
     next.host.role.chat.app.store = meshblood.core.CompanionDataStore.new("", 100u64)
     next.host.role.chat.app.fs = n.host.role.chat.app.fs
     next.begin("Other")
@@ -2578,7 +2759,7 @@ test "companion: two-volume startup, saves, identity import and restart use the 
 }
 
 test "companion: startup recovers a legacy root identity before identity selection" {
-    let n = comp_fixture()
+    let n = comp_fixture(302u64)
     n.host.role.chat.app.store = meshblood.core.CompanionDataStore.new("", 100u64)
     n.host.role.chat.app.fs.mounted = true
     let old = comp_candidate(21u8, 1u8)
@@ -2597,7 +2778,7 @@ test "companion: startup recovers a legacy root identity before identity selecti
 }
 
 test "companion: unavailable secondary leaves primary tables and packed storage active" {
-    let n = comp_fixture()
+    let n = comp_fixture(304u64)
     n.host.role.chat.app.store = meshblood.core.CompanionDataStore.new("", 20u64)
     n.host.role.chat.app.fs.mounted = false
     comp_fs_put(mut n.host.role.chat.app.fs.extra, "/contacts3", [7u8])
@@ -2613,7 +2794,7 @@ test "companion: unavailable secondary leaves primary tables and packed storage 
 }
 
 test "companion: packed migration copies twenty old records when preallocation leaves no destination" {
-    let n = comp_fixture()
+    let n = comp_fixture(306u64)
     n.host.role.chat.app.store = meshblood.core.CompanionDataStore.new("", 100u64)
     n.host.role.chat.app.fs.mounted = true
     n.host.role.chat.app.fs.fail_first_blob_write = true
@@ -2652,7 +2833,7 @@ test "companion: packed migration copies twenty old records when preallocation l
 }
 
 test "companion: packed put respects short extents, zero slots, ties and prefix updates" {
-    let fs = CompanionTestFs.new()
+    let fs = CompanionTestFs.new(308u64)
     let store = meshblood.core.CompanionDataStore.new("", 100u64)
     assert(fs.write_file("/adv_blobs", [0u8; 540]))
     store.begin(mut fs)
@@ -2678,7 +2859,7 @@ test "companion: packed put respects short extents, zero slots, ties and prefix 
 }
 
 test "companion: empty packed file grows once while missing file gets build capacity" {
-    let fs = CompanionTestFs.new()
+    let fs = CompanionTestFs.new(310u64)
     let store = meshblood.core.CompanionDataStore.new("", 20u64)
     assert(store.put_blob_by_key(mut fs, [1u8; 7], [7u8; 100], 5u32))
     let full = fs.read_whole_file("/adv_blobs", false) ?? []
@@ -2692,7 +2873,7 @@ test "companion: empty packed file grows once while missing file gets build capa
 }
 
 test "companion: failed packed publication retries latest primary instead of preallocating" {
-    let fs = CompanionTestFs.new()
+    let fs = CompanionTestFs.new(312u64)
     let store = meshblood.core.CompanionDataStore.new("", 100u64)
     assert(fs.write_file("/adv_blobs", [0u8; 181]))
     fs.mounted = true
@@ -2711,7 +2892,7 @@ test "companion: failed packed publication retries latest primary instead of pre
 }
 
 test "companion: packed adv blobs persist in fixed records and match the seven-byte prefix" {
-    let fs = CompanionTestFs.new()
+    let fs = CompanionTestFs.new(314u64)
     let store = meshblood.core.CompanionDataStore.new("", 20u64)
     store.begin(mut fs)
     let key: [u8; 8] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
@@ -2761,7 +2942,7 @@ priv fn comp_candidate(prefix: u8, marker: u8) -> meshblood.core.LocalIdentity {
 }
 
 test "companion: boot reuses even a reserved stored prefix without generating or saving" {
-    let n = comp_fixture()
+    let n = comp_fixture(316u64)
     let saved = comp_candidate(0xFFu8, 77u8)
     assert n.host.role.chat.app.store.save_main_identity(mut n.host.role.chat.app.fs, saved)
     n.host.role.chat.app.fs.identity_writes = 0u64
@@ -2773,7 +2954,7 @@ test "companion: boot reuses even a reserved stored prefix without generating or
 }
 
 priv fn comp_check_first_boot(prefixes: [u8], draws: u64, expected: meshblood.core.LocalIdentity) {
-    let n = comp_fixture()
+    let n = comp_fixture(318u64)
     for i in 0u64..prefixes.len() {
         n.host.role.chat.app.platform.candidates.push(comp_candidate(prefixes[i], i.to_u8()))
     }
@@ -2800,7 +2981,7 @@ test "companion: first boot saves reserved candidate eleven after ten retries" {
 }
 
 test "companion: export returns the 64-byte expanded private key by default" {
-    let n = comp_fixture()
+    let n = comp_fixture(320u64)
     let id = comp_import_identity()
     n.host.mesh.self_id = id.clone()
     n.host.role.chat.self_id = id.clone()
@@ -2816,7 +2997,7 @@ test "companion: export returns the 64-byte expanded private key by default" {
 }
 
 test "companion: export disabled writes only the disabled code" {
-    let n = comp_fixture()
+    let n = comp_fixture(322u64)
     n.host.role.chat.app.features.private_key_export = false
     n.handle_cmd_frame([meshblood.core.CMD_EXPORT_PRIVATE_KEY])
     assert n.host.role.chat.app.serial.tx.len() == 1u64
@@ -2824,7 +3005,7 @@ test "companion: export disabled writes only the disabled code" {
 }
 
 test "companion: import persists both keys and reloads only contacts with fresh ECDH" {
-    let n = comp_fixture()
+    let n = comp_fixture(324u64)
     let old_id = meshblood.core.LocalIdentity.from_seed([1u8; 32])
     assert n.host.role.chat.app.store.save_main_identity(mut n.host.role.chat.app.fs, old_id)
     n.begin("Synthetic")
@@ -2869,7 +3050,7 @@ test "companion: import persists both keys and reloads only contacts with fresh 
 }
 
 test "companion: invalid private key returns illegal argument without replacing identity" {
-    let n = comp_fixture()
+    let n = comp_fixture(326u64)
     n.begin("Synthetic")
     let original = n.host.mesh.self_id.clone()
     n.handle_cmd_frame(comp_import_frame(meshblood.core.LocalIdentity.new()))
@@ -2883,7 +3064,7 @@ test "companion: invalid private key returns illegal argument without replacing 
 }
 
 test "companion: identity save failure returns file IO error and leaves live state alone" {
-    let n = comp_fixture()
+    let n = comp_fixture(328u64)
     n.begin("Synthetic")
     let original = n.host.mesh.self_id.clone()
     assert n.host.role.chat.add_contact(comp_contact())
@@ -2900,7 +3081,7 @@ test "companion: identity save failure returns file IO error and leaves live sta
 }
 
 test "companion: import disabled does not replace identity and short requests stay unsupported" {
-    let n = comp_fixture()
+    let n = comp_fixture(330u64)
     n.begin("Synthetic")
     let original = n.host.mesh.self_id.clone()
     let frame = comp_import_frame(comp_import_identity())
@@ -2920,7 +3101,7 @@ test "companion: import disabled does not replace identity and short requests st
 }
 
 test "companion: BLE setup prefers saved PIN and name and skips RNG" {
-    let n = comp_fixture()
+    let n = comp_fixture(332u64)
     n.host.role.chat.app.ble_pin_defined = true
     n.host.role.chat.app.features.display_class = true
     n.host.role.chat.app.prefs.companion.ble_pin = 283746u32
@@ -2932,7 +3113,7 @@ test "companion: BLE setup prefers saved PIN and name and skips RNG" {
 }
 
 test "companion: display BLE startup draws the upstream default PIN from the role RNG" {
-    let n = comp_fixture()
+    let n = comp_fixture(334u64)
     n.host.role.chat.app.ble_pin_defined = true
     n.host.role.chat.app.features.display_class = true
     n.host.role.chat.app.platform.display_ok = true
@@ -2945,7 +3126,7 @@ test "companion: display BLE startup draws the upstream default PIN from the rol
 }
 
 test "companion: failed display initialization keeps the static BLE PIN without drawing RNG" {
-    let n = comp_fixture()
+    let n = comp_fixture(336u64)
     n.host.role.chat.app.ble_pin_defined = true
     n.host.role.chat.app.features.display_class = true
     n.host.role.chat.app.platform.display_ok = false
@@ -2956,7 +3137,7 @@ test "companion: failed display initialization keeps the static BLE PIN without 
 }
 
 test "companion: a build without DISPLAY_CLASS keeps the static BLE PIN even if ready" {
-    let n = comp_fixture()
+    let n = comp_fixture(338u64)
     n.host.role.chat.app.ble_pin_defined = true
     n.host.role.chat.app.platform.display_ok = true
     n.begin("Synthetic")
@@ -2967,7 +3148,7 @@ test "companion: a build without DISPLAY_CLASS keeps the static BLE PIN even if 
 test "companion: begin loads saved BLE PIN regardless of display initialization" {
     for i in 0u64..2u64 {
         let ready: bool = i == 1u64
-        let n = comp_fixture()
+        let n = comp_fixture(340u64)
         n.host.role.chat.app.ble_pin_defined = true
         n.host.role.chat.app.features.display_class = true
         n.host.role.chat.app.platform.display_ok = ready
@@ -2981,7 +3162,7 @@ test "companion: begin loads saved BLE PIN regardless of display initialization"
 }
 
 test "companion: static and absent BLE builds use the configured code and zero respectively" {
-    let n = comp_fixture()
+    let n = comp_fixture(342u64)
     n.host.role.chat.app.ble_pin_defined = true
     let default_pin = meshblood.core.companion_ble_setup(mut n.host.role.chat.app, mut n.host.role.chat.rng)
     assert default_pin.pin == 123456u32
@@ -3002,7 +3183,7 @@ test "companion: static and absent BLE builds use the configured code and zero r
 }
 
 test "companion: WiFi startup uses the persisted SSID and empty saved password as a pair" {
-    let n = comp_fixture()
+    let n = comp_fixture(344u64)
     n.host.role.chat.app.features.wifi_interface = true
     n.host.role.chat.app.build_wifi_ssid = "build-net"
     n.host.role.chat.app.build_wifi_pwd = "build-pwd"
@@ -3022,7 +3203,7 @@ test "companion: WiFi startup uses the persisted SSID and empty saved password a
 }
 
 test "companion: clearing WiFi credentials exposes the build SSID and starts the build pair" {
-    let n = comp_fixture()
+    let n = comp_fixture(346u64)
     n.host.role.chat.app.features.wifi_interface = true
     n.host.role.chat.app.build_wifi_ssid = "build-net"
     n.host.role.chat.app.build_wifi_pwd = "build-pwd"
@@ -3041,7 +3222,7 @@ test "companion: clearing WiFi credentials exposes the build SSID and starts the
 }
 
 test "companion: blank ESP32, disabled RP2040 and no interface skip WiFi" {
-    let n = comp_fixture()
+    let n = comp_fixture(348u64)
     n.host.role.chat.app.features.wifi_interface = true
     n.host.role.chat.app.platform.wifi_ms = 50000u32
     let blank = meshblood.core.companion_wifi_start_plan(mut n.host.role.chat.app)
@@ -3068,7 +3249,7 @@ test "companion: blank ESP32, disabled RP2040 and no interface skip WiFi" {
 }
 
 test "companion: ESP32 retries only on events past 10s and timestamps after reconnect" {
-    let n = comp_fixture()
+    let n = comp_fixture(350u64)
     n.host.role.chat.app.features.wifi_interface = true
     n.host.role.chat.app.build_wifi_ssid = "build-net"
     n.host.role.chat.app.platform.wifi_block_ms = 3500u32
@@ -3099,7 +3280,7 @@ test "companion: ESP32 retries only on events past 10s and timestamps after reco
 }
 
 test "companion: ESP32 retry interval survives 32-bit millis rollover" {
-    let n = comp_fixture()
+    let n = comp_fixture(352u64)
     n.host.role.chat.app.features.wifi_interface = true
     n.host.role.chat.app.build_wifi_ssid = "build-net"
     n.begin("Synthetic")
@@ -3117,7 +3298,7 @@ test "companion: ESP32 retry interval survives 32-bit millis rollover" {
 }
 
 test "companion: RP2040 polls link changes and waits strictly past 30s after association" {
-    let n = comp_fixture()
+    let n = comp_fixture(354u64)
     n.host.role.chat.app.features.wifi_interface = true
     n.host.role.chat.app.features.wifi_rp2040 = true
     n.host.role.chat.app.platform.wifi_block_ms = 3500u32
@@ -3162,7 +3343,7 @@ test "companion: RP2040 polls link changes and waits strictly past 30s after ass
 }
 
 test "companion: RP2040 enabled with blank SSID skips startup but polls and retries" {
-    let n = comp_fixture()
+    let n = comp_fixture(356u64)
     n.host.role.chat.app.features.wifi_interface = true
     n.host.role.chat.app.features.wifi_rp2040 = true
     let plan = meshblood.core.companion_wifi_start_plan(mut n.host.role.chat.app)
@@ -3182,7 +3363,7 @@ test "companion: RP2040 enabled with blank SSID skips startup but polls and retr
 }
 
 test "companion: RP2040 retry interval override survives millis rollover" {
-    let n = comp_fixture()
+    let n = comp_fixture(358u64)
     n.host.role.chat.app.features.wifi_interface = true
     n.host.role.chat.app.features.wifi_rp2040 = true
     n.host.role.chat.app.build_wifi_ssid = "build-net"
@@ -3208,7 +3389,7 @@ priv fn comp_custom_frame(key: str, value: str) -> std.bytes.Bytes {
 // Start each command without a prefs file so an earlier save cannot mask a
 // missing write. Seed both fields to check that only the addressed one changes.
 priv fn comp_custom_saved(key: str, value: str, enabled: u8, interval: u32) {
-    let n = comp_fixture()
+    let n = comp_fixture(360u64)
     n.host.role.chat.app.features.env_include_gps = true
     n.host.role.chat.app.platform.settings.push(CompanionTestSetting { key: key.clone(), value: Option.Some("old") })
     n.host.role.chat.app.prefs.gps.gps_enabled = if key == "gps" && enabled == 1u8 { 0u8 } else { 1u8 }
@@ -3255,7 +3436,7 @@ test "companion: GPS custom interval persists unsigned constrained atoi prefixes
 priv struct CompCustomFlags { include_gps: bool, registered: bool }
 
 priv fn comp_custom_unsaved(key: str, value: str, flags: CompCustomFlags) {
-    let n = comp_fixture()
+    let n = comp_fixture(362u64)
     n.host.role.chat.app.features.env_include_gps = flags.include_gps
     n.host.role.chat.app.prefs.gps.gps_enabled = 0u8
     n.host.role.chat.app.prefs.gps.gps_interval = 77u32
@@ -3294,7 +3475,7 @@ test "companion: rejected custom GPS writes return illegal argument with either 
 }
 
 test "companion: GPS excluded by default leaves sensors untouched" {
-    let n = comp_multi_fixture()
+    let n = comp_multi_fixture(364u64)
     n.host.role.chat.app.platform.gps_available = true
     n.host.role.chat.app.platform.settings.push(CompanionTestSetting { key: "gps_interval", value: Option.Some("7") })
     n.host.role.chat.app.prefs.gps.gps_interval = 300u32
@@ -3305,7 +3486,7 @@ test "companion: GPS excluded by default leaves sensors untouched" {
 }
 
 test "companion: multi startup applies saved interval then guard timeout period and power once" {
-    let n = comp_multi_fixture()
+    let n = comp_multi_fixture(366u64)
     n.host.role.chat.app.features.env_include_gps = true
     n.host.role.chat.app.features.usb_interface = true
     n.host.role.chat.app.platform.gps_available = true
@@ -3333,7 +3514,7 @@ test "companion: multi startup applies saved interval then guard timeout period 
 }
 
 test "companion: zero GPS interval preserves legacy setting but applies GPS" {
-    let n = comp_multi_fixture()
+    let n = comp_multi_fixture(368u64)
     n.host.role.chat.app.features.env_include_gps = true
     n.host.role.chat.app.platform.gps_available = true
     n.host.role.chat.app.platform.settings.push(CompanionTestSetting { key: "gps_interval", value: Option.Some("17") })
@@ -3346,7 +3527,7 @@ test "companion: zero GPS interval preserves legacy setting but applies GPS" {
 }
 
 test "companion: missing GPS interval setting does not suppress GPS apply" {
-    let n = comp_multi_fixture()
+    let n = comp_multi_fixture(370u64)
     n.host.role.chat.app.features.env_include_gps = true
     n.host.role.chat.app.platform.gps_available = true
     n.host.role.chat.app.platform.settings.push(CompanionTestSetting { key: "gps_interval_extra", value: Option.Some("17") })
@@ -3357,7 +3538,7 @@ test "companion: missing GPS interval setting does not suppress GPS apply" {
 }
 
 test "companion: unsupported GPS still gets the clamped legacy interval before apply stops" {
-    let n = comp_multi_fixture()
+    let n = comp_multi_fixture(372u64)
     n.host.role.chat.app.features.env_include_gps = true
     n.host.role.chat.app.platform.guard_available = true
     n.host.role.chat.app.platform.settings.push(CompanionTestSetting { key: "gps_interval", value: Option.Some("17") })
@@ -3369,7 +3550,7 @@ test "companion: unsupported GPS still gets the clamped legacy interval before a
 }
 
 test "companion: absent first GPS interval value blocks legacy write even with a later duplicate" {
-    let n = comp_multi_fixture()
+    let n = comp_multi_fixture(374u64)
     n.host.role.chat.app.features.env_include_gps = true
     n.host.role.chat.app.platform.gps_available = true
     n.host.role.chat.app.platform.settings.push(CompanionTestSetting { key: "gps_interval", value: Option.None })
@@ -3382,7 +3563,7 @@ test "companion: absent first GPS interval value blocks legacy write even with a
 }
 
 test "companion: empty GPS interval value permits legacy write before apply" {
-    let n = comp_multi_fixture()
+    let n = comp_multi_fixture(376u64)
     n.host.role.chat.app.features.env_include_gps = true
     n.host.role.chat.app.platform.gps_available = true
     n.host.role.chat.app.platform.settings.push(CompanionTestSetting { key: "gps_interval", value: Option.Some("") })
@@ -3394,7 +3575,7 @@ test "companion: empty GPS interval value permits legacy write before apply" {
 }
 
 test "companion: single link defers GPS and display hook until interface start" {
-    let n = comp_fixture()
+    let n = comp_fixture(378u64)
     n.host.role.chat.app.features.env_include_gps = true
     n.host.role.chat.app.features.display_class = true
     n.host.role.chat.app.features.eink_refresh_loop = true
@@ -3416,7 +3597,7 @@ test "companion: single link defers GPS and display hook until interface start" 
 
 test "companion: mDNS requires both build flags regardless of connection" {
     for i in 0u64..4u64 {
-        let n = comp_multi_fixture()
+        let n = comp_multi_fixture(380u64)
         n.host.role.chat.app.features.wifi_interface = i >= 2u64
         n.host.role.chat.app.features.esp_mdns = i == 1u64 || i == 3u64
         assert meshblood.core.companion_begin_multi(mut n, "Demo", comp_links())
@@ -3428,7 +3609,7 @@ test "companion: mDNS requires both build flags regardless of connection" {
 }
 
 test "companion: mDNS is feature-selected and preserves unsanitized node name in TXT" {
-    let n = comp_fixture()
+    let n = comp_fixture(382u64)
     n.begin("A b.?-C_09!")
     assert meshblood.core.companion_mdns_plan(n.host.role.chat.app).is_none()
     n.host.role.chat.app.features.wifi_interface = true
@@ -3454,7 +3635,7 @@ test "companion: mDNS label caps the filtered name at 63 bytes including prefix"
 }
 
 test "companion: BLE WiFi USB setup routes a second-link command before service and broadcasts" {
-    let n = comp_multi_fixture()
+    let n = comp_multi_fixture(384u64)
     n.host.role.chat.app.ble_pin_defined = true
     n.host.role.chat.app.ble_pin_code = 654321u32
     n.host.role.chat.app.features.wifi_interface = true
@@ -3491,10 +3672,10 @@ test "companion: BLE WiFi USB setup routes a second-link command before service 
 }
 
 test "companion: registration skips absent features and WiFi without a started plan" {
-    let n = comp_multi_fixture()
+    let n = comp_multi_fixture(386u64)
     assert meshblood.core.companion_begin_multi(mut n, "Empty", comp_links())
     assert n.host.role.chat.app.serial.entries.is_empty() && n.host.role.chat.app.serial.is_enabled()
-    let h = comp_multi_fixture()
+    let h = comp_multi_fixture(388u64)
     h.host.role.chat.app.features.wifi_interface = true
     h.host.role.chat.app.features.ethernet_interface = true
     h.host.role.chat.app.features.hardware_serial = true
@@ -3505,7 +3686,7 @@ test "companion: registration skips absent features and WiFi without a started p
 }
 
 test "companion: fifth transport reports failure and starts the first four" {
-    let n = comp_multi_fixture()
+    let n = comp_multi_fixture(390u64)
     n.host.role.chat.app.ble_pin_defined = true
     n.host.role.chat.app.features.wifi_interface = true
     n.host.role.chat.app.build_wifi_ssid = "synthetic"
@@ -3519,7 +3700,7 @@ test "companion: fifth transport reports failure and starts the first four" {
 }
 
 test "companion: interface loop releases a frame for the next core pass" {
-    let n = comp_multi_fixture()
+    let n = comp_multi_fixture(392u64)
     n.host.role.chat.app.features.usb_interface = true
     assert meshblood.core.companion_begin_multi(mut n, "Demo", comp_links())
     assert n.host.role.chat.app.serial.entries.len() == 1u64
@@ -3545,7 +3726,7 @@ test "companion: interface loop releases a frame for the next core pass" {
 }
 
 test "companion: queued future outbound suppresses nRF52 sleep until drained" {
-    let n = comp_fixture()
+    let n = comp_fixture(394u64)
     n.host.role.chat.app.features.nrf52_platform = true
     n.begin("Demo")
     let _ = n.app_step([])
@@ -3576,7 +3757,7 @@ test "companion: queued future outbound suppresses nRF52 sleep until drained" {
 }
 
 test "companion: outer service order, pending work sleep gate and RP2040 timeout override" {
-    let n = comp_fixture()
+    let n = comp_fixture(396u64)
     n.host.role.chat.app.features.display_class = true
     n.host.role.chat.app.features.has_external_watchdog = true
     n.host.role.chat.app.features.nrf52_platform = true
@@ -3597,7 +3778,7 @@ test "companion: outer service order, pending work sleep gate and RP2040 timeout
 }
 
 test "companion: rescue still services interfaces and sensors without framed receive" {
-    let n = comp_fixture()
+    let n = comp_fixture(398u64)
     n.host.role.chat.app.enter_cli_rescue()
     n.host.role.chat.app.serial.rx = [meshblood.core.CMD_DEVICE_QUERY, 14u8]
     let poll = n.r#loop(std.bytes.of_str("board\r"))
@@ -3609,7 +3790,7 @@ test "companion: rescue still services interfaces and sensors without framed rec
 
 test "companion: e-ink hook requires the display build, successful begin and refresh flag" {
     for i in 0u64..3u64 {
-        let n = comp_fixture()
+        let n = comp_fixture(400u64)
         n.host.role.chat.app.features.display_class = i != 0u64
         n.host.role.chat.app.platform.display_ok = i != 1u64
         n.host.role.chat.app.features.eink_refresh_loop = i != 2u64
@@ -3621,7 +3802,7 @@ test "companion: e-ink hook requires the display build, successful begin and ref
 }
 
 test "companion: nested busy callback suppressed and refresh runs only core even with retry due" {
-    let n = comp_fixture()
+    let n = comp_fixture(402u64)
     n.host.role.chat.app.features.display_class = true
     n.host.role.chat.app.platform.display_ok = true
     n.host.role.chat.app.features.eink_refresh_loop = true

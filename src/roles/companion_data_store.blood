@@ -26,6 +26,16 @@ pub struct CompanionTableRead {
     pub image: Option<Vec<u8>>
 }
 
+// A dirty authoritative restore keeps its barrier until the caller writes
+// the image on the filesystem it read. Only the affected rollback vector
+// is populated. The prepare/finish pair runs synchronously inside a load.
+pub struct CompanionTableCommit {
+    pub bytes: Vec<u8>,
+    pub prior_count: i64,
+    pub contacts: Vec<meshblood.core.ContactInfo>,
+    pub channels: Vec<meshblood.core.ChannelDetails>
+}
+
 pub trait DataStoreHost {
     // A failed image read latches the corresponding save barrier. Only a
     // complete restore (including any staged edits) may release it.
@@ -33,8 +43,10 @@ pub trait DataStoreHost {
     fn channels_pending(h: Self) -> bool;
     fn pending_contact_source(h: Self) -> Option<CompanionTableSource>;
     fn pending_channel_source(h: Self) -> Option<CompanionTableSource>;
-    fn restore_contact_image(mut h: Self, move source: CompanionTableRead) -> Option<u64>;
-    fn restore_channel_image(mut h: Self, move source: CompanionTableRead) -> Option<u64>;
+    fn restore_contact_image(mut h: Self, move source: CompanionTableRead, mut commit: Option<CompanionTableCommit>) -> Option<u64>;
+    fn restore_channel_image(mut h: Self, move source: CompanionTableRead, mut commit: Option<CompanionTableCommit>) -> Option<u64>;
+    fn finish_contact_commit(mut h: Self, move commit: CompanionTableCommit, published: bool);
+    fn finish_channel_commit(mut h: Self, move commit: CompanionTableCommit, published: bool);
     fn contact_capacity(h: Self) -> u64;
     fn on_contact_loaded(mut h: Self, contact: meshblood.core.ContactInfo) -> bool;
     fn get_contact_for_save(h: Self, idx: u32, mut contact: meshblood.core.ContactInfo) -> bool;
@@ -388,15 +400,45 @@ pub fn companion_channel_image_from_file<F: meshblood.core.FileStore + Companion
     companion_table_image(mut fs, COMPANION_CHANNEL_FILE).image
 }
 
+// Do not reselect a different volume between decoding and publication.
+priv fn companion_commit_table<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F, path: str, target: CompanionTableSource, bytes: [u8]) -> bool {
+    if companion_data_secondary(mut fs, path) != target.secondary || fs.storage_source_id(target.secondary) != target.id { return false }
+    if target.secondary { fs.write_secondary(path, bytes) } else { fs.write_file(path, bytes) }
+}
+
+priv fn companion_apply_contact_read<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, mut host: H, move source: CompanionTableRead) -> Option<u64> {
+    let target = source.destination
+    let commit: Option<CompanionTableCommit> = Option.None
+    let result = host.restore_contact_image(move source, mut commit)
+    if commit is .Some(plan) {
+        let ok: bool = companion_commit_table(mut fs, COMPANION_CONTACT_FILE, target, plan.bytes.view_of())
+        host.finish_contact_commit(move plan, ok)
+        if !ok { return Option.None }
+    }
+    result
+}
+
+priv fn companion_apply_channel_read<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, mut host: H, move source: CompanionTableRead) -> Option<u64> {
+    let target = source.destination
+    let commit: Option<CompanionTableCommit> = Option.None
+    let result = host.restore_channel_image(move source, mut commit)
+    if commit is .Some(plan) {
+        let ok: bool = companion_commit_table(mut fs, COMPANION_CHANNEL_FILE, target, plan.bytes.view_of())
+        host.finish_channel_commit(move plan, ok)
+        if !ok { return Option.None }
+    }
+    result
+}
+
 // Some counts accepted source records, excluding staged additions. Missing
 // and empty files yield Some(0); None must not authorize a replacement.
 pub fn CompanionDataStore.load_contacts<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, mut host: H) -> Option<u64> {
     let source = companion_recovery_image(mut fs, COMPANION_CONTACT_FILE, host.pending_contact_source())
     let handoff: bool = source.origin.secondary != source.destination.secondary
-    let result = host.restore_contact_image(move source)
+    let result = companion_apply_contact_read(mut fs, mut host, move source)
     if handoff && result.is_some() && host.contacts_pending() {
         let extra = companion_recovery_image(mut fs, COMPANION_CONTACT_FILE, host.pending_contact_source())
-        return host.restore_contact_image(move extra)
+        return companion_apply_contact_read(mut fs, mut host, move extra)
     }
     result
 }
@@ -404,10 +446,10 @@ pub fn CompanionDataStore.load_contacts<F: meshblood.core.FileStore + CompanionF
 pub fn CompanionDataStore.load_channels<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, mut host: H) -> Option<u64> {
     let source = companion_recovery_image(mut fs, COMPANION_CHANNEL_FILE, host.pending_channel_source())
     let handoff: bool = source.origin.secondary != source.destination.secondary
-    let result = host.restore_channel_image(move source)
+    let result = companion_apply_channel_read(mut fs, mut host, move source)
     if handoff && result.is_some() && host.channels_pending() {
         let extra = companion_recovery_image(mut fs, COMPANION_CHANNEL_FILE, host.pending_channel_source())
-        return host.restore_channel_image(move extra)
+        return companion_apply_channel_read(mut fs, mut host, move extra)
     }
     result
 }

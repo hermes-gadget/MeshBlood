@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.62 — 2027-01-02 (M4 review 22 fixes: Public bootstrap across handoffs, public commit-before-release, deferred overwrite effects)
+
+- **Bootstrap**: Public boot-default obligation carried through intermediate restores incl
+  no-edit handoffs; missing/zero-length destination tests, RAM name/key, save/restart.
+- **Public API commit**: direct and composed recovery publish staged edits before clearing
+  barriers; failed write restores staged RAM/state; failed direct-save→repeated load/begin→
+  retry→restart tests both tables incl handoff.
+- **Overwrite effects**: speculative overwrite callbacks queue eviction keys; intermediate/
+  failed discard; authoritative success replays advert-blob deletion/serial notification;
+  tests intermediate large roster + failed final write.
+- **Docs/API**: contact deletion tombstone boundary documented; DataStoreHost thirteen
+  methods; 3-source/intervening-edit/destination-change tests; metadata wording fixes.
+  708/708 (359 role + 5 helper; companion 156, repeater 68, room 45, KISS 24, sensor 36,
+  sensor app 5, secure chat 25).
+
 ## 0.0.61 — 2027-01-02 (M4 review 21 fixes: staged delta across recovery queue, pending-source identity/absence)
 
 - **Staged delta**: intermediate restores preserve staged RAM/baseline; only final

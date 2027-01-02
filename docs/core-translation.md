@@ -3332,7 +3332,7 @@ The controller must run the host tests before folding this contract into the mai
 
 ## Public surface
 
-- `CompanionDataStore.new(identity_dir: str, packed_blob_records: u64)` selects per-blob files (`0`) or a fixed ARM record count (`20` or `100`). `begin`, `load_main_identity`/`save_main_identity`, `get_blob_by_key`/`put_blob_by_key`/`delete_blob_by_key`, and `migrate_secondary` use explicit generic storage parameters. `load_contacts`/`save_contacts`, `load_channels`/`save_channels`, `load_prefs`/`save_prefs` reuse `FileStore`; `CompanionFileOps` adds removal, format, and used/total KiB. The eleven `DataStoreHost` methods (including `contact_capacity`, per-table pending-state/source queries and restore hooks) load or emit one contact/channel, report the selected capacity and expose recovery state. Standalone image codecs let an owning role read/write its own storage without passing that role beside a borrow of its `fs` field.
+- `CompanionDataStore.new(identity_dir: str, packed_blob_records: u64)` selects per-blob files (`0`) or a fixed ARM record count (`20` or `100`). `begin`, `load_main_identity`/`save_main_identity`, `get_blob_by_key`/`put_blob_by_key`/`delete_blob_by_key`, and `migrate_secondary` use explicit generic storage parameters. `load_contacts`/`save_contacts`, `load_channels`/`save_channels`, `load_prefs`/`save_prefs` reuse `FileStore`; `CompanionFileOps` adds removal, format, and used/total KiB. The thirteen `DataStoreHost` methods (including `contact_capacity`, per-table pending-state/source queries, restore hooks and finish hooks) load or emit one contact/channel, report the selected capacity and expose recovery state. Standalone image codecs let an owning role read/write its own storage without passing that role beside a borrow of its `fs` field.
 - `CompanionMesh<F,Q,L,P>.new(store, fs, serial, listener, platform)` implements `ChatMeshApp`. `prefs` is the canonical companion `NodePrefs`; the CLI drives shared radio/GPS helpers directly against it, not a second `CliNodePrefs`. `handle_cli` handles correlation prefixes; `add_offline` and `queue_message` implement the serial mailbox. `listen` allows suppressing the listener without moving it out of the app.
 - `CompanionRole<G,C,M,A,F,Q,L,P>.new(id, rng, clock, mgr, airtime, app, channels)` owns `BaseChatMesh` and implements `MeshHooks`, `HostServices`, `DataStoreHost`. Hooks pass short-lived contact/channel context into `ChatMeshApp`, whose signatures only otherwise expose indexes or group keys. ACKs store the destination public key, not a pointer or a mutable roster index; role lookup remaps after contact removal. A direct ACK gets a multipart predecessor when `multi_acks != 0` because the base helper otherwise calls its own zero-count hook.
 - `CompanionHost<…,T>` owns `role` and `Mesh<T>`. Its `DispatcherHost` override supplies airtime budget, receive delay, interference threshold, CAD, AGC, and raw RX logging. `CompanionNode<…,T,R>.new(role,tables,radio)` owns this host, Dispatcher, and radio. `begin(fallback_name)`, `start_interface`, `r#loop`, `has_pending_work`, `handle_cmd_frame(frame)`, `advance_contacts`, `create_self_advert`, and `poll_rescue` (originally `feed_rescue`; superseded — see the review 2 contract update) form the driver API. Hooks queue base pending sends; the driver flushes after the Dispatcher pass. The underlying `MeshNode` can drive `CompanionRole`, but its fixed dispatcher defaults omit companion logging and timing.
@@ -6020,8 +6020,8 @@ role loops are now production host-tested code:
   `companion_mdns_plan` belongs to companion main.cpp (ROLE-COMPANION-0005); repeater/room
   console/Ethernet routing belongs to their main.cpp rows; sensor GPS apply and
   `SensorMesh.begin` belong to ROLE-SENSOR-0001, not the sensor main.cpp row. `DataStoreHost`
-  now has eleven methods (including `contact_capacity`, per-table pending-state/source queries
-  and restore hooks). Gate lint provenance records eleven lint targets
+  now has thirteen methods (including `contact_capacity`, per-table pending-state/source queries,
+  restore hooks and finish hooks). Gate lint provenance records eleven lint targets
   covering all six Blood files changed by the PR.
 - **Tests**: companion device-query/channel-boundary tests at 40 and 8 channels (Heltec V4 /
   Heltec V2 profiles); Heltec repeater RX-boost test asserts both the effective preference and
@@ -6202,8 +6202,7 @@ role loops are now production host-tested code:
   after the failure; unchanged baseline/default entries and cached secrets are replaced by the
   repaired image rather than re-applied. Tests with a populated host and different repaired
   records verify repaired entries win where unchanged and actual post-failure edits survive.
-- **Contract metadata**: `DataStoreHost` now declares nine methods (pending-state queries,
-  restore hooks for both tables, `contact_capacity`, load/emit hooks); gate wording about the
+- **Contract metadata**: `DataStoreHost` declared nine methods at review 19 (later eleven, including pending-source queries; see review-21 section). At review 19: gate wording about the
   historical five-method count is labelled historical. Companion GPS helper
   (`companion_apply_gps_prefs`, upstream `MyMesh.h:180` `applyGpsPrefs`) ownership sits on
   ROLE-COMPANION-0004.
@@ -6268,3 +6267,34 @@ role loops are now production host-tested code:
 - Suite totals: 703 tests, 354 role tests (companion 151, repeater 68, room 45, KISS 24,
   sensor 36 + sensor app 5, secure chat 25) plus 5 helper tests. Companion lines 644 + 3039 =
   3683.
+
+## Controller contract update — M4 review 22 fixes (supersedes earlier statements where they conflict)
+
+- **Public channel bootstrap survives intermediate restores**: the boot-default Public channel
+  obligation stays pending until the authoritative recovery succeeds, including no-edit
+  handoffs. Tests cover missing and zero-length authoritative destinations with no staged
+  edits, verify Public name and key in RAM immediately after recovery, then save and restart.
+- **Public DataStore recovery commits before releasing**: both direct and composed recovery
+  publish staged edits to the supplied, source-checked filesystem before clearing recovery
+  state/barriers. A failed write restores staged RAM and retains recovery state; repeated
+  direct loads or a production `begin` retry, then save and restart. Tests cover failed direct
+  save → repeated direct load/composed `begin` → retry → restart for both tables, including a
+  destination handoff.
+- **Deferred overwrite effects**: speculative contact decoding/overwrite callbacks queue
+  eviction keys instead of applying them. Intermediate restores and failed commits discard
+  the queue; only a successful authoritative restore replays evictions (advert-blob deletion,
+  contact-deleted serial notification). Tests use an overwrite-enabled intermediate large
+  roster and an injected failed final write with identifiable advert blobs and serial output,
+  asserting neither changes prematurely.
+- **Known boundary — direct contact deletion**: direct `remove_contact` after a failed load is
+  not represented as a staged tombstone; the recovery delta covers additions and changes.
+  The rescue-command removal path remains guarded (`companion_mesh.blood:2431–2432`); the
+  boundary is documented at the staging point.
+- **API/adaptation**: `DataStoreHost` now declares thirteen methods (two finish hooks plus
+  revised restore signatures; pending-source queries included). Queue coverage adds three
+  distinct failed sources, edits between successive advancements, and a failed commit followed
+  by another destination change. Deletion boundary and volatile queue adaptation remain as
+  documented in the review-21 section.
+- Suite totals: 708 tests, 359 role tests (companion 156, repeater 68, room 45, KISS 24,
+  sensor 36 + sensor app 5, secure chat 25) plus 5 helper tests. Companion lines 686 + 3101 =
+  3787.

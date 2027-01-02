@@ -1,0 +1,68 @@
+// Host tests for the Heltec V4 room server platform bindings: the Room* trait
+// implementations layered on the repeater platform types.
+namespace meshblood.tests;
+
+test "room platform: board temperature and dynamic prefs" {
+    let b: meshblood.platform.HeltecV4RepeaterBoard = meshblood.platform.HeltecV4RepeaterBoard.new()
+    b.mcu_c10 = 261i32
+    assert meshblood.core.RoomBoard.get_mcu_temperature(b) == 26.1f32
+    assert meshblood.core.RoomBoard.attach_dynamic_prefs(mut b, "{}")
+    assert !b.lna_enabled && b.lna_request is .None
+    assert meshblood.core.RoomBoard.attach_dynamic_prefs(mut b, "{fem_rxgain:1,x:2}")
+    assert b.lna_enabled && b.lna_request is .Some(true)
+    assert meshblood.core.RoomBoard.attach_dynamic_prefs(mut b, "{fem_rxgain:0}")
+    assert !b.lna_enabled && b.lna_request is .Some(false)
+}
+
+test "room platform: sensor seam appends nothing" {
+    let s: meshblood.platform.HeltecV4RepeaterSensors = meshblood.platform.HeltecV4RepeaterSensors.new()
+    let dest: [u8; 6] = [0x55u8; 6]
+    assert meshblood.core.RoomSensors.query_sensors(mut s, 0x0Fu8, mut dest) == 0u64
+    assert dest[0u64] == 0x55u8 && dest[5u64] == 0x55u8
+}
+
+test "room platform: radio driver requests match the repeater mapping" {
+    let d: meshblood.platform.DeviceRadio = meshblood.platform.DeviceRadio.new()
+    meshblood.core.RoomRadioDriver.set_params(mut d, 915.0f32, 250.0f32, 10u8, 5u8)
+    assert d.params_request && d.req_freq == 915.0f32 && d.req_bw == 250.0f32 && d.req_sf == 10u8 && d.req_cr == 5u8
+    meshblood.core.RoomRadioDriver.set_tx_power(mut d, 10i8)
+    assert d.tx_power_setting == 10u8
+    assert d.rx_boosted
+    assert meshblood.core.RoomRadioDriver.set_rx_boosted_gain_mode(mut d, false)
+    assert !meshblood.core.RoomRadioDriver.get_rx_boosted_gain_mode(d)
+    assert d.rxgain_request is .Some(false)
+    d.rx_count = 3u32
+    d.tx_count = 1u32
+    d.err_count = 2u32
+    meshblood.core.RoomRadioDriver.reset_stats(mut d)
+    assert d.rx_count == 0u32 && d.tx_count == 0u32 && d.err_count == 0u32
+    assert d.stats_reset_requested
+}
+
+test "room platform: file ops remove and clear the backing store" {
+    let fs: meshblood.platform.DeviceFileStore = meshblood.platform.DeviceFileStore.new()
+    let a: [u8; 2] = [0x01u8, 0x02u8]
+    let b: [u8; 2] = [0x03u8, 0x04u8]
+    assert fs.write_file("/packet_log", a)
+    assert fs.write_file("/prefs.json", b)
+    assert meshblood.core.RoomFileOps.remove_file(mut fs, "/packet_log")
+    assert !fs.exists("/packet_log")
+    assert fs.exists("/prefs.json")
+    assert meshblood.core.RoomFileOps.remove_file(mut fs, "/missing")
+    assert fs.exists("/prefs.json")
+    assert meshblood.core.RoomFileOps.format_filesystem(mut fs)
+    assert !fs.exists("/prefs.json") && fs.clear_all
+}
+
+test "room platform: app platform maps the room loop calls" {
+    let p: meshblood.platform.HeltecV4RepeaterPlatform = meshblood.platform.HeltecV4RepeaterPlatform.new()
+    meshblood.core.RoomAppPlatform.sensors_loop(mut p)
+    meshblood.core.RoomAppPlatform.ui_loop(mut p)
+    meshblood.core.RoomAppPlatform.board_loop(mut p)
+    meshblood.core.RoomAppPlatform.watchdog_loop(mut p)
+    assert !p.rtc_tick_requested
+    meshblood.core.RoomAppPlatform.rtc_tick(mut p)
+    assert p.rtc_tick_requested
+    // The room loop does not touch the repeater-only button/sleep/power state.
+    assert !p.button_pressed && !p.power_off_requested && p.sleep_request is .None
+}

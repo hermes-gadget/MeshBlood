@@ -1,0 +1,61 @@
+M5 Heltec V4 room server firmware shell (examples/simple_room_server, heltec_v4_room_server
+env, display UI not bound). Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (V4.3 OLED,
+KCT8103L FEM), /dev/ttyACM0 on hermes-portable. RF transmit refused (DeviceRadio.start_send_raw
+returns false; allowlist empty).
+
+Provenance:
+  MeshBlood: branch m5-heltec-companion-wip at 4863763 + room slice working tree
+  compiler/std store: /tmp/blood-m5h2, /tmp/stdstore-m5h2 (Blood-ESP32 main 1c8f0842b)
+  staticlib: BLOOD_STD_STORE=/tmp/stdstore-m5h2 \
+    BLOOD_CC=/home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/clang \
+    /tmp/blood-m5h2 build --target esp32s3 --opt s --emit staticlib \
+      -o firmware/heltec_v4_room/main/libmeshblood.a
+  IDF: ESP-IDF v6.1.1, IDF_TOOLCHAIN=clang, idf.py build (firmware/heltec_v4_room)
+  app: meshblood_room.bin 2,163,840 bytes, MD5 2ca2cab92adc2a81876d812e49a8a755
+  entry: Blood @export("meshblood_room_firmware_run") in src/platform/room_firmware.blood
+  flash: hermes-portable esptool --no-stub write_flash 0x10000 meshblood_room.bin
+
+What this adds (Blood, namespace meshblood.platform):
+  - Room* trait impls layered on the repeater platform types: RoomBoard and RoomSensors for
+    HeltecV4RepeaterBoard / HeltecV4RepeaterSensors, RoomRadioDriver for DeviceRadio (same
+    request fields as the repeater driver; no side-detector call), RoomFileOps for
+    DeviceFileStore (delegates to the RepeaterFileOps bodies), RoomAppPlatform for
+    HeltecV4RepeaterPlatform (sensors_loop/ui_loop/board_loop/watchdog_loop no-ops, rtc_tick
+    request flag).
+  - Shell meshblood_room_firmware_run for heltec_v4_room_server: MeshNodeHost + MeshNode over
+    RoomMesh, RoomConsole; identity load_or_create before RoomMesh.start (MeshNode.begin +
+    RoomMesh.begin + immediate 16 s zero-hop advert); loaded typed fem_rxgain drives the
+    KCT8103L LNA; build = 915/250/SF10/CR5, tx 10, advert_name "Heltec Room", ROOM_PASSWORD
+    "hello", ADMIN_PASSWORD default "password", USE_SX1262 + rx boost 1, MAX_UNSYNCED_POSTS 32.
+  - Loop: RoomConsole.poll_serial (NoConsoleEthernet) with console.ethernet_enabled from the
+    role, radio pump + driver shadow sync, RoomMesh.app_step, role.serial_log flushed raw to
+    the console (the role's `get acl` listing), rtc tick request, battery + MCU 1 Hz sample,
+    MB:ROOM markers. Display UI is not bound (display_class stays false).
+
+Boot capture after DTR/RTS reset:
+MeshBlood Heltec V4 room server boot (RX on, TX off)
+MB:ROOM OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 id=ok idp=189 rtc=1772323956 reset=Unknown reset reason (11)
+MB:BATT raw=244 mv=4261
+MB:ROOM RX-READY in_rx=1 rx=0 mcu_c10=259
+
+Console probe (CR-terminated lines; echo then "  -> " reply):
+  get role -> "> room_server"
+  get name -> "> MB-RPT"   (saved /prefs.json from the earlier repeater run)
+  get public.key -> "> BD0869FC981FCA0CF70A497FF6ACD6053122F518F4F313BEAB9959922BD6260F"
+  get radio -> "> 915.0,250,10,5"
+  get password -> "??: password"   (password-protected command; ADMIN_PASSWORD "password")
+  get guest.password -> ">"   (saved guest_password from /prefs.json overrides the room build
+                              default "hello" - upstream saved prefs win over build defaults)
+  get acl -> direct "ACL:" line from role.serial_log (no ACL entries yet)
+  room.post hello from the lab -> "  -> OK"   (addSystemPost; post stays local)
+  setperm abc 3 -> "  -> Err - bad pubkey"
+  stats-core -> {"battery_mv":4261,"uptime_secs":16,"errors":0,"queue_len":0}
+  stats-radio -> {"noise_floor":-74,"last_rssi":0,"last_snr":0.00,"tx_air_secs":0,"rx_air_secs":0}
+
+Host tests: tests/unit 778/778 (773 + 5 new tests/unit/room_platform_tests.blood).
+
+Not covered: RF reception/sync on air (TX refused; bench profile 915/250/SF10/CR5 has no peers),
+display UI (display_class false; the OLED UI task is not bound), Ethernet, GPS/Wi-Fi/BLE,
+sensor drivers, packet-log growth past the 8 KiB preload cap, the ROOM_PASSWORD build default
+on a fresh filesystem (the board had saved prefs), room history persistence beyond the role's
+own files.

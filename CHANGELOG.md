@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.0.73 — 2027-01-02 (M5 slice 8: Heltec V4 room server firmware shell)
+
+- **New firmware shell** `src/platform/room_firmware.blood` (`meshblood_room_firmware_run`)
+  for `heltec_v4_room_server`: RoomBoard/RoomSensors/RoomRadioDriver/RoomFileOps/RoomAppPlatform
+  impls on the repeater platform types, MeshNodeHost + MeshNode over `RoomMesh`, `RoomConsole`,
+  identity load_or_create before `RoomMesh.start` (MeshNode.begin + RoomMesh.begin + immediate
+  16 s zero-hop advert), loaded typed `fem_rxgain` drives the KCT8103L LNA, build
+  915/250/SF10/CR5 tx 10, "Heltec Room", ROOM_PASSWORD "hello", MAX_UNSYNCED_POSTS 32.
+- **Loop**: `RoomConsole.poll_serial` (NoConsoleEthernet), radio pump + driver shadow sync,
+  `RoomMesh.app_step`, `role.serial_log` flushed raw to the console (the `get acl` listing),
+  rtc tick request, 1 Hz battery/MCU sample, `MB:ROOM` markers. Display UI not bound.
+- **New IDF project** `firmware/heltec_v4_room` (app `meshblood_room.bin`, 2,163,840 bytes,
+  MD5 `2ca2cab92adc2a81876d812e49a8a755`); `package.blood` ffi symbols add
+  `meshblood_room_firmware_run`.
+- **Tests**: `tests/unit/room_platform_tests.blood` +5; unit suite **778/778**.
+- **Board evidence** `docs/evidence/m5-room.log`: boot markers (`MB:ROOM OK … id=ok idp=189
+  rtc=… reset=Unknown reset reason (11)`, `MB:BATT`, `MB:ROOM RX-READY in_rx=1`), CLI
+  `get role` → `> room_server`, `get name/public.key/radio`, `get acl` (`ACL:` raw),
+  `room.post hello from the lab` → `OK`, `setperm abc 3` → `Err - bad pubkey`,
+  `stats-core`/`stats-radio` JSON, saved prefs from the earlier shells loaded from NVS.
+
 ## 0.0.72 — 2027-01-02 (M5 slice 7: Heltec V4 repeater firmware shell)
 
 - **New firmware shell** `src/platform/repeater_firmware.blood` (`meshblood_repeater_firmware_run`)

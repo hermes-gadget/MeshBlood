@@ -1,0 +1,135 @@
+namespace meshblood.core;
+
+// helpers/MultiSerialInterface.h. Blood has no trait objects: M5 supplies a
+// single tagged transport adapter E for the physical serial implementations.
+pub const MAX_INTERFACES: u64 = 4u64
+pub const INTERFACE_NONE: u8 = 0u8
+pub const INTERFACE_BLUETOOTH: u8 = 1u8
+pub const INTERFACE_USB: u8 = 2u8
+pub const INTERFACE_WIFI: u8 = 3u8
+pub const INTERFACE_ETHERNET: u8 = 4u8
+pub const INTERFACE_HARDWARE_SERIAL: u8 = 5u8
+
+pub struct RegisteredInterface<E: BaseSerialInterface + Discard> {
+    pub slot: u64,
+    pub kind: u8,
+    pub instance: E
+}
+
+// Only occupied slots are stored, sorted by logical slot. A handle is the
+// slot, NOT a vector index or pointer. It survives other removals but must
+// be discarded when removed: the next registration can reuse that slot.
+pub struct MultiSerialInterface<E: BaseSerialInterface + Discard> {
+    enabled: bool,
+    pub entries: Vec<RegisteredInterface<E>>
+}
+
+pub fn MultiSerialInterface.new<E: BaseSerialInterface>() -> MultiSerialInterface<E> {
+    MultiSerialInterface { enabled: false, entries: [] }
+}
+
+pub fn MultiSerialInterface.add_interface<E: BaseSerialInterface>(mut s: MultiSerialInterface<E>, kind: u8, move endpoint: Option<E>) -> Option<u64> {
+    let .Some(link) = endpoint else { return Option.None }
+    let slot: u64 = 0u64
+    while slot < s.entries.len() && s.entries[slot].slot == slot { slot += 1u64 }
+    if slot >= MAX_INTERFACES { return Option.None }
+    let entry = RegisteredInterface { slot: slot, kind: kind, instance: link }
+    try {
+        s.entries.insert(slot, move entry)?
+        Option.Some(slot)
+    } catch { std.NotFound {} => Option.None }
+}
+
+pub fn MultiSerialInterface.remove_interface<E: BaseSerialInterface>(mut s: MultiSerialInterface<E>, slot: u64) -> bool {
+    for i in 0u64..s.entries.len() {
+        if s.entries[i].slot == slot {
+            return try {
+                let _ = s.entries.remove(i)?
+                true
+            } catch { std.NotFound {} => false }
+        }
+    }
+    false
+}
+
+pub fn MultiSerialInterface.interface_type<E: BaseSerialInterface>(s: MultiSerialInterface<E>, slot: u64) -> u8 {
+    for i in 0u64..s.entries.len() {
+        if s.entries[i].slot == slot { return s.entries[i].kind }
+    }
+    INTERFACE_NONE
+}
+
+// The pinned mutators have no early return; only the query stops at the first BLE link.
+pub fn MultiSerialInterface.enable_bluetooth<E: BaseSerialInterface>(mut s: MultiSerialInterface<E>) {
+    for i in 0u64..s.entries.len() {
+        if s.entries[i].kind == INTERFACE_BLUETOOTH { s.entries[i].instance.enable() }
+    }
+}
+
+pub fn MultiSerialInterface.disable_bluetooth<E: BaseSerialInterface>(mut s: MultiSerialInterface<E>) {
+    for i in 0u64..s.entries.len() {
+        if s.entries[i].kind == INTERFACE_BLUETOOTH { s.entries[i].instance.disable() }
+    }
+}
+
+pub fn MultiSerialInterface.is_bluetooth_enabled<E: BaseSerialInterface>(s: MultiSerialInterface<E>) -> bool {
+    for i in 0u64..s.entries.len() {
+        if s.entries[i].kind == INTERFACE_BLUETOOTH { return s.entries[i].instance.is_enabled() }
+    }
+    false
+}
+
+// Observe completions in actual service order without sharing endpoint state.
+pub fn MultiSerialInterface.loop_with<E: BaseSerialInterface>(mut s: MultiSerialInterface<E>, after: (E) -> ()) {
+    for i in 0u64..s.entries.len() {
+        s.entries[i].instance.r#loop()
+        after(s.entries[i].instance)
+    }
+}
+
+impl<E: BaseSerialInterface> BaseSerialInterface for MultiSerialInterface<E> {
+    fn enable(mut s: Self) {
+        s.enabled = true
+        for i in 0u64..s.entries.len() { s.entries[i].instance.enable() }
+    }
+    fn disable(mut s: Self) {
+        s.enabled = false
+        for i in 0u64..s.entries.len() { s.entries[i].instance.disable() }
+    }
+    fn is_enabled(s: Self) -> bool { s.enabled }
+    fn is_connected(s: Self) -> bool {
+        if !s.enabled { return false }
+        for i in 0u64..s.entries.len() {
+            if s.entries[i].instance.is_connected() { return true }
+        }
+        false
+    }
+    fn r#loop(mut s: Self) { s.loop_with({ _link => () }) }
+    fn is_write_busy(s: Self) -> bool {
+        if !s.enabled { return false }
+        for i in 0u64..s.entries.len() {
+            if s.entries[i].instance.is_enabled() && s.entries[i].instance.is_write_busy() { return true }
+        }
+        false
+    }
+    fn write_frame(mut s: Self, src: [u8], len: u64) -> u64 {
+        if !s.enabled || len == 0u64 { return 0u64 }
+        let successful: bool = true
+        for i in 0u64..s.entries.len() {
+            if s.entries[i].instance.is_enabled() && s.entries[i].instance.write_frame(src, len) != len {
+                successful = false
+            }
+        }
+        if successful { len } else { 0u64 }
+    }
+    fn check_recv_frame(mut s: Self, mut dest: [u8]) -> u64 {
+        if !s.enabled { return 0u64 }
+        for i in 0u64..s.entries.len() {
+            if s.entries[i].instance.is_enabled() {
+                let size: u64 = s.entries[i].instance.check_recv_frame(mut dest)
+                if size > 0u64 { return size }
+            }
+        }
+        0u64
+    }
+}

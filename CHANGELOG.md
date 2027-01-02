@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.0.44 — 2027-01-02 (M4 review 5 fixes: MultiSerialInterface + companion registration, companion loop core/outer/e-ink refresh steps, Wi-Fi retry timeout override)
+
+- **Multiplexer (`src/core/multi_serial_interface.blood`)**: production translation of
+  `src/helpers/MultiSerialInterface.h` — capacity 4, first-free-slot registration with hole
+  reuse, slot-handle removal (Blood has no pointers), all-BLE enable/disable vs first-BLE read,
+  enabled-gated aggregate connected/busy state, broadcast writes that continue past partial
+  failure and return `len` only if all enabled endpoints wrote `len`, first-enabled receive
+  priority, loop over entries, `loop_with` helper. `HELP-0035` host verified; 5 helper tests.
+- **Companion interface registration**: `CompanionSerialEndpoint::begin`,
+  `CompanionLinkEndpoints<E>`, `companion_begin_multi` registering Bluetooth iff
+  `ble_pin_defined`, Wi-Fi iff `wifi_interface` and the boot plan started, then optional
+  USB/Ethernet/HardwareSerial in upstream order (new features `usb_interface`,
+  `ethernet_interface`, `hardware_serial`), reporting missing endpoints/full table and then
+  enabling the manager via `start_interface`. Driver tests for multi-endpoint routing,
+  broadcast, disabled links, registration order and fifth-link rejection.
+- **Companion loop split**: `core_step` (mesh step with serial receive/rescue after
+  `Dispatcher.r#loop`, then interface loop, then `sensors_loop`), `app_step` (core, UI loop when
+  `display_class`, RTC tick, board loop, watchdog loop when `has_external_watchdog`, NRF52 board
+  sleep when idle, Wi-Fi retry last), and `refresh_step`/`refresh_step_with` (only `core_step`
+  while the e-ink busy hook is installed and no refresh active; nested suppressed). New
+  `CompanionPlatform` seams `sensors_loop`, `ui_loop`, `rtc_tick`, `board_loop`, `watchdog_loop`,
+  `board_sleep`; features `eink_refresh_loop`, `has_external_watchdog`, `nrf52_platform`.
+- **N1**: `wifi_retry_timeout_ms: Option<u32>` override for RP2040 `WIFI_RETRY_TIMEOUT`.
+  `blood-lint.json` lists the two move-only generic endpoint structs as `affine`.
+- Tests: 549/549 (200 role tests: companion 74 + 40 + 25 + 22 + 18 + 5 + 16; 5 helper tests);
+  check ok; lint 0. Docs: gate review-5 section, contract update, README/CHANGELOG.
+
 ## 0.0.43 — 2027-01-02 (M4 review 4 fixes: ESP32/RP2040 Wi-Fi retry policies, BLE display_ready gating, ledger build_flags re-extraction)
 
 - **companion Wi-Fi retry variants**: `CompanionFeatures.wifi_rp2040` selects ESP32

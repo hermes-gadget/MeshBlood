@@ -7,7 +7,7 @@ Generated from `parity-manifest.json`, the machine-readable ledger of record. Ev
 - Repository: https://github.com/meshcore-dev/MeshCore
 - Pinned commit: `0ec908371c9e3e6c9244edff323990cfcf794a88` (2026-12-10T12:44:40+11:00)
 - Pinned ref: `main`
-- Latest observed: `0ec908371c9e3e6c9244edff323990cfcf794a88` (checked 2027-01-02T01:16:48Z)
+- Latest observed: `0ec908371c9e3e6c9244edff323990cfcf794a88` (checked 2027-01-02T01:38:12Z)
 
 ## Status legend
 
@@ -22,7 +22,7 @@ Generated from `parity-manifest.json`, the machine-readable ledger of record. Ev
 
 - Entries: **988**
 - Upstream lines inventoried: **128411**
-- Host-verified or better: **53** (5.36% of entries)
+- Host-verified or better: **54** (5.47% of entries)
 - Hardware-verified: **0** (0.00% of entries)
 
 Coverage is counted from ledger entries, never from lines of code. A line count is inventory size only and is not a parity percentage.

@@ -1,0 +1,139 @@
+namespace meshblood.tests;
+
+priv struct MuxLink {
+    id: u8, enabled: bool, connected: bool, busy: bool, limit: u64,
+    writes: Vec<Vec<u8>>, incoming: Vec<u8>, reads: u64, ticks: u64
+}
+
+priv fn mux_link(id: u8) -> Option<MuxLink> {
+    Option.Some(MuxLink { id: id, enabled: false, connected: false, busy: false,
+        limit: 176u64, writes: [], incoming: [], reads: 0u64, ticks: 0u64 })
+}
+
+impl meshblood.core.BaseSerialInterface for MuxLink {
+    fn enable(mut s: Self) { s.enabled = true }
+    fn disable(mut s: Self) { s.enabled = false }
+    fn is_enabled(s: Self) -> bool { s.enabled }
+    fn is_connected(s: Self) -> bool { s.connected }
+    fn is_write_busy(s: Self) -> bool { s.busy }
+    fn r#loop(mut s: Self) { s.ticks += 1u64 }
+    fn write_frame(mut s: Self, src: [u8], len: u64) -> u64 {
+        let frame: Vec<u8> = []
+        for i in 0u64..len { frame.push(src[i]) }
+        s.writes.push(move frame)
+        std.num.min(len, s.limit)
+    }
+    fn check_recv_frame(mut s: Self, mut dest: [u8]) -> u64 {
+        s.reads += 1u64
+        if s.incoming.is_empty() { return 0u64 }
+        dest[0u64] = s.incoming.remove(0u64) ?? 0u8
+        1u64
+    }
+}
+
+priv fn mux_pair() -> meshblood.core.MultiSerialInterface<MuxLink> {
+    let s: meshblood.core.MultiSerialInterface<MuxLink> = meshblood.core.MultiSerialInterface.new()
+    let _ = s.add_interface(meshblood.core.INTERFACE_USB, mux_link(1u8))
+    let _ = s.add_interface(meshblood.core.INTERFACE_BLUETOOTH, mux_link(2u8))
+    s
+}
+
+test "multi serial: capacity, null refusal and stable hole reuse in loop order" {
+    let s: meshblood.core.MultiSerialInterface<MuxLink> = meshblood.core.MultiSerialInterface.new()
+    assert (s.add_interface(meshblood.core.INTERFACE_USB, mux_link(1u8)) ?? 99u64) == 0u64
+    assert (s.add_interface(meshblood.core.INTERFACE_BLUETOOTH, mux_link(2u8)) ?? 99u64) == 1u64
+    assert s.add_interface(3u8, Option.None).is_none()
+    assert (s.add_interface(3u8, mux_link(3u8)) ?? 99u64) == 2u64
+    assert (s.add_interface(4u8, mux_link(4u8)) ?? 99u64) == 3u64
+    assert s.add_interface(5u8, mux_link(5u8)).is_none()
+    assert !s.remove_interface(4u64)
+    assert s.remove_interface(1u64)
+    assert !s.remove_interface(1u64)
+    assert s.interface_type(1u64) == meshblood.core.INTERFACE_NONE
+    assert s.interface_type(2u64) == meshblood.core.INTERFACE_WIFI
+    assert (s.add_interface(5u8, mux_link(5u8)) ?? 99u64) == 1u64
+    assert s.interface_type(1u64) == meshblood.core.INTERFACE_HARDWARE_SERIAL
+    let order: Vec<u8> = []
+    s.loop_with({ link => order.push(link.id) })
+    assert order.len() == 4u64 && order[0u64] == 1u8 && order[1u64] == 5u8
+    assert order[2u64] == 3u8 && order[3u64] == 4u8
+    s.r#loop()
+    for i in 0u64..4u64 { assert s.entries[i].instance.ticks == 2u64 }
+}
+
+test "multi serial: Bluetooth toggles every BLE link and reads the first" {
+    let s = mux_pair()
+    assert s.add_interface(1u8, mux_link(3u8)).is_some()
+    s.enable_bluetooth()
+    assert !s.is_enabled() && !s.entries[0u64].instance.enabled
+    assert s.is_bluetooth_enabled() && s.entries[2u64].instance.enabled
+    s.entries[1u64].instance.disable()
+    assert !s.is_bluetooth_enabled()
+    s.enable()
+    s.disable_bluetooth()
+    assert s.entries[0u64].instance.enabled && !s.entries[1u64].instance.enabled
+    assert !s.entries[2u64].instance.enabled
+    assert s.remove_interface(1u64) && s.remove_interface(2u64)
+    s.enable_bluetooth()
+    assert !s.is_bluetooth_enabled()
+}
+
+test "multi serial: manager gates I/O, connection ignores child enable but busy does not" {
+    let s = mux_pair()
+    s.entries[1u64].instance.connected = true
+    s.entries[1u64].instance.busy = true
+    s.entries[1u64].instance.incoming = [9u8]
+    s.enable_bluetooth()
+    let dest = [0u8; 8]
+    assert !s.is_enabled() && !s.is_connected() && !s.is_write_busy()
+    assert s.write_frame([1u8], 1u64) == 0u64 && s.entries[1u64].instance.writes.is_empty()
+    assert s.check_recv_frame(mut dest) == 0u64 && s.entries[1u64].instance.reads == 0u64
+    s.enable()
+    assert s.is_enabled() && s.is_connected() && s.is_write_busy()
+    s.disable_bluetooth()
+    assert s.is_connected() && !s.is_write_busy()
+    s.entries[1u64].instance.connected = false
+    assert !s.is_connected()
+    s.enable_bluetooth()
+    s.disable()
+    assert !s.is_enabled() && !s.entries[0u64].instance.enabled && !s.entries[1u64].instance.enabled
+}
+
+test "multi serial: broadcast continues past short and failed writes" {
+    let s = mux_pair()
+    assert s.add_interface(4u8, mux_link(3u8)).is_some()
+    s.enable()
+    let data = [7u8, 8u8, 9u8]
+    assert s.write_frame(data, 0u64) == 0u64
+    assert s.write_frame(data, 2u64) == 2u64
+    s.entries[0u64].instance.limit = 1u64
+    assert s.write_frame(data, 2u64) == 0u64
+    s.entries[0u64].instance.limit = 0u64
+    s.disable_bluetooth()
+    assert s.write_frame(data, 2u64) == 0u64
+    assert s.entries[0u64].instance.writes.len() == 3u64
+    assert s.entries[1u64].instance.writes.len() == 2u64
+    assert s.entries[2u64].instance.writes.len() == 3u64
+    assert s.entries[2u64].instance.writes[2u64].len() == 2u64
+    assert s.entries[2u64].instance.writes[2u64][1u64] == 8u8
+    s.entries[0u64].instance.disable()
+    s.entries[2u64].instance.disable()
+    assert s.write_frame(data, 2u64) == 2u64
+}
+
+test "multi serial: reads stop at first enabled nonempty slot" {
+    let s = mux_pair()
+    s.enable()
+    let dest = [0u8; 8]
+    s.entries[0u64].instance.incoming = [1u8, 2u8]
+    s.entries[1u64].instance.incoming = [3u8, 4u8]
+    assert s.check_recv_frame(mut dest) == 1u64 && dest[0u64] == 1u8
+    assert s.entries[1u64].instance.reads == 0u64
+    s.entries[0u64].instance.disable()
+    assert s.check_recv_frame(mut dest) == 1u64 && dest[0u64] == 3u8
+    assert s.entries[0u64].instance.reads == 1u64
+    s.entries[0u64].instance.enable()
+    assert s.check_recv_frame(mut dest) == 1u64 && dest[0u64] == 2u8
+    assert s.check_recv_frame(mut dest) == 1u64 && dest[0u64] == 4u8
+    assert s.check_recv_frame(mut dest) == 0u64
+}

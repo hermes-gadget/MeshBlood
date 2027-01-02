@@ -2,6 +2,8 @@
 // ENABLE_PRIVATE_KEY_EXPORT, on by default in upstream arduino_base. These
 // experimental host paths do not use independently vetted cryptography; real
 // key use and firmware deployment remain gated by docs/crypto-assurance.md.
+// main.cpp policy lives here; M5 binds board/radio/display bring-up, the
+// physical transports, UI and sensor drivers, RTC, board and watchdog calls.
 namespace meshblood.core;
 
 // Wire IDs from the pinned companion_radio/MyMesh.cpp.
@@ -150,6 +152,12 @@ pub trait CompanionPlatform {
     fn adc_multiplier(mut p: Self, multiplier: f32) -> bool;
     // The effective board value (including its default), or 0 for unsupported.
     fn get_adc_multiplier(p: Self) -> f32;
+    fn sensors_loop(mut p: Self);
+    fn ui_loop(mut p: Self);
+    fn rtc_tick(mut p: Self);
+    fn board_loop(mut p: Self);
+    fn watchdog_loop(mut p: Self);
+    fn board_sleep(mut p: Self, seconds: u32);
     fn display_ready(p: Self) -> bool; // result of display.begin(), not DISPLAY_CLASS
     // Same millis source as the role clock, sampled again after a blocking join.
     fn wifi_now_ms(p: Self) -> u32;
@@ -201,6 +209,12 @@ pub struct CompanionFeatures {
     pub pin_buzzer: bool,
     pub wifi_interface: bool,
     pub wifi_rp2040: bool, // RP2040_PLATFORM; otherwise ESP32 events
+    pub usb_interface: bool, // ENABLE_USB_INTERFACE
+    pub ethernet_interface: bool, // ETHERNET_ENABLED
+    pub hardware_serial: bool, // SERIAL_RX
+    pub has_external_watchdog: bool,
+    pub nrf52_platform: bool,
+    pub eink_refresh_loop: bool,
     pub display_class: bool,
     // ENABLE_WIFI_INTERFACE && RP2040_PLATFORM && !ENABLE_USB_INTERFACE.
     pub rescue_dual_interface: bool,
@@ -269,6 +283,10 @@ pub struct CompanionMesh<F: meshblood.core.FileStore + CompanionFileOps + Discar
     pub build_time: str,
     pub mdns_tcp_port: u16, // TCP_PORT, shared by WiFi and mDNS
     pub wifi_retry_interval_ms: Option<u32>, // WIFI_RETRY_INTERVAL override, including zero
+    pub wifi_retry_timeout_ms: Option<u32>, // WIFI_RETRY_TIMEOUT override
+    // The M5 display binding installs refresh_step after UI begin iff this is set.
+    pub display_busy_hook_installed: bool,
+    pub eink_refresh_active: bool,
     pub wifi_needs_reconnect: bool,
     pub wifi_was_connected: bool,
     pub last_wifi_reconnect_attempt_ms: u32,
@@ -335,11 +353,14 @@ pub fn CompanionMesh.new<F: meshblood.core.FileStore + CompanionFileOps, Q: mesh
         prefs: companion_default_prefs(),
         features: CompanionFeatures {
             pin_buzzer: false, wifi_interface: false, wifi_rp2040: false, display_class: false, rescue_dual_interface: false,
+            usb_interface: false, ethernet_interface: false, hardware_serial: false,
+            has_external_watchdog: false, nrf52_platform: false, eink_refresh_loop: false,
             private_key_import: true, private_key_export: true, has_esp_mdns: false
         },
         build_wifi_ssid: "", build_wifi_pwd: "", ble_pin_defined: false, ble_pin_code: 123456u32,
         ble_name_prefix: "MeshCore-", build_firmware_version: COMPANION_FIRMWARE_VERSION,
         build_date: "", build_time: "", mdns_tcp_port: 5000u16,
+        display_busy_hook_installed: false, eink_refresh_active: false, wifi_retry_timeout_ms: Option.None,
         wifi_boot_plan: Option.None, wifi_retry_interval_ms: Option.None, wifi_needs_reconnect: false,
         wifi_was_connected: false, last_wifi_reconnect_attempt_ms: 0u32, wifi_last_link_event: "",
         default_flood_scope_name: "", repeat_ranges: [
@@ -450,7 +471,9 @@ pub fn companion_wifi_loop<F: meshblood.core.FileStore + CompanionFileOps, Q: me
         if a.wifi_retry_interval_ms is .Some(ms) { interval = ms }
         if a.platform.wifi_now_ms().wrapping_sub(a.last_wifi_reconnect_attempt_ms) > interval {
             if a.features.wifi_rp2040 {
-                a.platform.wifi_set_timeout(COMPANION_WIFI_RETRY_TIMEOUT_MS)
+                let timeout: u32 = COMPANION_WIFI_RETRY_TIMEOUT_MS
+                if a.wifi_retry_timeout_ms is .Some(ms) { timeout = ms }
+                a.platform.wifi_set_timeout(timeout)
                 a.platform.wifi_begin_no_block(plan.ssid, plan.pwd)
             } else {
                 a.platform.wifi_disconnect()
@@ -1422,7 +1445,7 @@ priv fn companion_dynamic_prefs_text(p: meshblood.core.NodePrefs) -> str {
     std.text.from_utf8_slice(stream.output.view_of()) ?? "{}"
 }
 
-pub fn CompanionNode.begin<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, fallback_name: str) {
+priv fn companion_begin_mesh<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, fallback_name: str) {
     meshblood.core.Dispatcher.begin(mut n.d, mut n.host, mut n.radio)
     n.host.role.chat.app.store.begin(mut n.host.role.chat.app.fs)
     let id = meshblood.core.LocalIdentity.new()
@@ -1468,8 +1491,88 @@ pub fn CompanionNode.begin<G: meshblood.core.Rng, C: meshblood.core.MillisecondC
     n.host.role.chat.app.platform.radio_params_changed(r)
     let custom: str = companion_dynamic_prefs_text(n.host.role.chat.app.prefs)
     let _ = n.host.role.chat.app.platform.attach_dynamic_prefs(custom)
+}
+
+// Single-link callers still invoke start_interface separately. Multi-link
+// builds use companion_begin_multi instead so BLE starts before the WiFi join.
+pub fn CompanionNode.begin<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, fallback_name: str) {
+    companion_begin_mesh(mut n, fallback_name)
     let _ = companion_ble_setup(mut n.host.role.chat.app, mut n.host.role.chat.rng)
     let _ = companion_wifi_start_plan(mut n.host.role.chat.app)
+    companion_display_hook(mut n.host.role.chat.app)
+}
+
+priv fn companion_display_hook<F: meshblood.core.FileStore + CompanionFileOps, Q: BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut a: CompanionMesh<F, Q, L, P>) {
+    a.display_busy_hook_installed = a.features.display_class && a.features.eink_refresh_loop && a.platform.display_ready()
+}
+
+// open_link performs the physical begin and hands ownership to the manager.
+// USB binds Serial; hardware serial selects the build pins and 115200 baud.
+pub struct CompanionInterfaceSetup {
+    pub kind: u8,
+    pub name_prefix: str,
+    pub name: str,
+    pub pin: u32,
+    pub tcp_port: u16
+}
+
+// Upstream `begin()` calls on each transport happen at registration time; the
+// endpoint adapter implements the hardware begin from these policy values.
+pub trait CompanionSerialEndpoint {
+    fn begin(mut p: Self, setup: CompanionInterfaceSetup);
+}
+
+// M5 supplies one adapter per possible transport; the companion policy decides
+// which of them are begun and registered (and reports null endpoints as failed).
+pub struct CompanionLinkEndpoints<E: BaseSerialInterface + CompanionSerialEndpoint + Discard> {
+    pub bluetooth: Option<E>,
+    pub wifi: Option<E>,
+    pub usb: Option<E>,
+    pub ethernet: Option<E>,
+    pub hardware_serial: Option<E>
+}
+
+priv fn companion_attach_link<E: BaseSerialInterface + CompanionSerialEndpoint>(mut manager: MultiSerialInterface<E>, move endpoint: Option<E>, setup: CompanionInterfaceSetup) -> bool {
+    let kind: u8 = setup.kind
+    match move endpoint {
+        .Some(x) => {
+            x.begin(setup)
+            manager.add_interface(kind, Option.Some(x)).is_some()
+        },
+        .None => false
+    }
+}
+
+pub fn companion_begin_multi<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, E: BaseSerialInterface + CompanionSerialEndpoint, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, MultiSerialInterface<E>, L, P, T, R>, fallback_name: str, move links: CompanionLinkEndpoints<E>) -> bool {
+    companion_begin_mesh(mut n, fallback_name)
+    let ok: bool = true
+    let features = n.host.role.chat.app.features
+    let ble = companion_ble_setup(mut n.host.role.chat.app, mut n.host.role.chat.rng)
+    if n.host.role.chat.app.ble_pin_defined {
+        let plan = CompanionInterfaceSetup { kind: INTERFACE_BLUETOOTH, name_prefix: ble.name_prefix, name: ble.name, pin: ble.pin, tcp_port: 0u16 }
+        if !companion_attach_link(mut n.host.role.chat.app.serial, move links.bluetooth, plan) { ok = false }
+    }
+    let wifi = companion_wifi_start_plan(mut n.host.role.chat.app)
+    let port: u16 = n.host.role.chat.app.mdns_tcp_port
+    if features.wifi_interface && wifi.started {
+        let plan = CompanionInterfaceSetup { kind: INTERFACE_WIFI, name_prefix: "", name: "", pin: 0u32, tcp_port: port }
+        if !companion_attach_link(mut n.host.role.chat.app.serial, move links.wifi, plan) { ok = false }
+    }
+    if features.usb_interface {
+        let plan = CompanionInterfaceSetup { kind: INTERFACE_USB, name_prefix: "", name: "", pin: 0u32, tcp_port: 0u16 }
+        if !companion_attach_link(mut n.host.role.chat.app.serial, move links.usb, plan) { ok = false }
+    }
+    if features.ethernet_interface {
+        let plan = CompanionInterfaceSetup { kind: INTERFACE_ETHERNET, name_prefix: "", name: "", pin: 0u32, tcp_port: 0u16 }
+        if !companion_attach_link(mut n.host.role.chat.app.serial, move links.ethernet, plan) { ok = false }
+    }
+    if features.hardware_serial {
+        let plan = CompanionInterfaceSetup { kind: INTERFACE_HARDWARE_SERIAL, name_prefix: "", name: "", pin: 0u32, tcp_port: 0u16 }
+        if !companion_attach_link(mut n.host.role.chat.app.serial, move links.hardware_serial, plan) { ok = false }
+    }
+    CompanionNode.start_interface(mut n)
+    companion_display_hook(mut n.host.role.chat.app)
+    ok
 }
 
 priv fn companion_sync<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) {
@@ -1482,18 +1585,17 @@ priv fn companion_sync<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock
 
 // One pass of both interfaces. Pass the currently available rescue bytes once;
 // leave input[consumed..] unread for the next pass (including when rescue is off).
-pub fn CompanionNode.r#loop<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, rescue_input: [u8]) -> CompanionRescuePoll {
+pub fn CompanionNode.core_step<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, rescue_input: [u8]) -> CompanionRescuePoll {
     companion_sync(mut n.host.role)
     n.host.role.chat.app.noise_floor = n.radio.get_noise_floor().to_i16()
     meshblood.core.Dispatcher.r#loop(mut n.d, mut n.host, mut n.radio)
     n.host.role.chat.flush_pending(mut n.host.mesh, mut n.d)
     n.host.role.chat.check_loop()
     if !n.host.role.chat.app.rescue {
-        n.host.role.chat.app.serial.r#loop()
         let raw: [u8; 176] = [0u8; 176]
         let len: u64 = n.host.role.chat.app.serial.check_recv_frame(mut raw)
         if len > 0u64 && len <= raw.len() { n.handle_cmd_frame(raw[0u64..len])
-        } else if !n.host.role.chat.app.serial.is_write_busy() { n.advance_contacts() }
+        } else if n.host.role.chat.app.iter_started && !n.host.role.chat.app.serial.is_write_busy() { n.advance_contacts() }
     }
     let rescue_poll = n.poll_rescue(rescue_input)
     let expiry: u32 = n.host.role.chat.app.dirty_contacts_expiry
@@ -1501,8 +1603,43 @@ pub fn CompanionNode.r#loop<G: meshblood.core.Rng, C: meshblood.core.Millisecond
         let _ = n.host.role.save_contacts()
         n.host.role.chat.app.dirty_contacts_expiry = 0u32
     }
-    companion_wifi_loop(mut n.host.role.chat.app)
+    // loopCore: both calls run even in rescue mode or with a disabled manager.
+    n.host.role.chat.app.serial.r#loop()
+    n.host.role.chat.app.platform.sensors_loop()
     rescue_poll
+}
+
+pub fn CompanionNode.app_step<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, rescue_input: [u8]) -> CompanionRescuePoll {
+    let poll = n.core_step(rescue_input)
+    let features = n.host.role.chat.app.features
+    if features.display_class { n.host.role.chat.app.platform.ui_loop() }
+    n.host.role.chat.app.platform.rtc_tick()
+    n.host.role.chat.app.platform.board_loop()
+    if features.has_external_watchdog { n.host.role.chat.app.platform.watchdog_loop() }
+    if !n.has_pending_work() && features.nrf52_platform { n.host.role.chat.app.platform.board_sleep(0u32) }
+    companion_wifi_loop(mut n.host.role.chat.app)
+    poll
+}
+
+pub fn CompanionNode.r#loop<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, rescue_input: [u8]) -> CompanionRescuePoll {
+    n.app_step(rescue_input)
+}
+
+// Busy-wait callbacks must never run UI or retry WiFi. Keep the guard set
+// through completion so a nested notification cannot service the core again.
+pub fn CompanionNode.refresh_step_with<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, rescue_input: [u8], on_complete: (mut CompanionNode<G, C, M, A, F, Q, L, P, T, R>) -> ()) -> CompanionRescuePoll {
+    if !n.host.role.chat.app.display_busy_hook_installed || n.host.role.chat.app.eink_refresh_active {
+        return CompanionRescuePoll { consumed: 0u64, command: Option.None }
+    }
+    n.host.role.chat.app.eink_refresh_active = true
+    let poll = n.core_step(rescue_input)
+    on_complete(mut n)
+    n.host.role.chat.app.eink_refresh_active = false
+    poll
+}
+
+pub fn CompanionNode.refresh_step<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, rescue_input: [u8]) -> CompanionRescuePoll {
+    n.refresh_step_with(rescue_input, { mut _node => () })
 }
 
 pub fn CompanionNode.has_pending_work<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>) -> bool {

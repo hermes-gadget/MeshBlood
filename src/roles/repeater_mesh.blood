@@ -650,6 +650,7 @@ pub struct RepeaterMesh<F: meshblood.core.FileStore + RepeaterFileOps, B: Repeat
     pub bridge_kind: u8,
     // Effective simple_repeater build options and main.cpp loop state.
     pub advert_on_boot: bool,
+    pub env_include_gps: bool,
     pub display_class: bool,
     pub ethernet_interface: bool,
     pub has_external_watchdog: bool,
@@ -797,6 +798,7 @@ pub fn RepeaterMesh.new_with_bridge<F: meshblood.core.FileStore + RepeaterFileOp
         bridge: bridge,
         bridge_kind: bridge_kind,
         advert_on_boot: true,
+        env_include_gps: false,  // ENV_INCLUDE_GPS=1 only in sensor_base
         display_class: false,
         ethernet_interface: false,
         has_external_watchdog: false,
@@ -976,9 +978,25 @@ pub fn RepeaterMesh.begin<F: meshblood.core.FileStore + RepeaterFileOps, B: Repe
     RepeaterMesh.update_flood_advert_timer(mut r)
     let adc: f32 = r.prefs.power.adc_multiplier
     let _ = r.board.set_adc_multiplier(adc)
-}
 
-// applyGpsPrefs() is ENV_INCLUDE_GPS-gated and a SensorManager binding (M5); omitted.
+    if r.env_include_gps {
+        // applyGpsPrefs writes even a zero interval, before checking GPS availability.
+        let count: i32 = r.sensors.get_num_settings()
+        let idx: i32 = 0i32
+        while idx < count {
+            if r.sensors.get_setting_name(idx) is .Some(name) {
+                if name == "gps_interval" {
+                    let interval: u32 = r.prefs.gps.values.gps_interval
+                    let _ = r.sensors.set_setting_value("gps_interval", "$interval")
+                    break
+                }
+            }
+            idx += 1i32
+        }
+        let guard: bool = r.prefs.gps.guard_configured
+        let _ = meshblood.core.common_gps_apply(r.prefs.gps, mut r.sensors, guard)
+    }
+}
 
 pub fn RepeaterMesh.update_advert_timer<F: meshblood.core.FileStore + RepeaterFileOps, B: RepeaterBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RepeaterSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RepeaterRadioDriver + meshblood.core.RadioDriverStats, X: RepeaterBridge>(
     mut r: RepeaterMesh<F, B, S, K, G, C, M, A, D, X>) {

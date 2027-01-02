@@ -1,0 +1,25 @@
+# M4 review 3 fixes — full host validation, uncached (BLOOD_NO_VERDICT_CACHE=1)
+# date: 2027-01-02T01:00:42Z
+# tested tree commit: 2eda549a728885bcccfac90f9273a6a662af0996
+# tested tree object: 0a30628fa826b91f33569424a33b7400def697ea
+# worktree clean at run: yes
+# compiler: blood 0.0.29 (store vintage #2fd8df65)  binary sha256 7a49cc47c4b08f3a7a0d497f702d7f3536d64f4c045f3f2abab7417ad911a6a4
+# compiler source (Blood-ESP32): a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b
+# upstream MeshCore pin: 0ec908371c9e3e6c9244edff323990cfcf794a88
+# M4 review 3 findings addressed: B1 companion identity export/import enabled(default true)+disabled; B2 companion startup/connection policy (effective wifi.ssid build fallback, BLE PIN/name, wifi start plan, link-state/retry, mDNS plan); B3 KISS KissModem.app_step production loop + board_loop/trigger_noise_floor_calibrate/radio_loop seams; N1 doc/ledger wording; N2 build_flags populated; N3 raw outputs below
+
+## TEST
+$ cd /home/ben/projects/MeshBlood && BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb test tests/unit/ tests/golden/
+ok listed=0 picked=531 executed=531 passed=531 failed=0 skipped=0 refused=0
+
+## CHECK
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb check src/core/*.blood src/routing/*.blood src/roles/*.blood
+ok: check
+
+## LINT
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb lint src/roles/*.blood tests/unit/companion_mesh_tests.blood tests/unit/kiss_modem_tests.blood
+ok: 0 lint findings
+
+## LEDGER
+$ cd /home/ben/projects/MeshBlood && python3 tools/check_ledger.py --tree-root /home/ben/meshblood-work/meshcore-upstream
+ledger check ok: 988 entries, 128411 lines, statuses {'inventoried': 935, 'host verified': 53}

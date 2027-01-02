@@ -7,11 +7,11 @@ Generated from `parity-manifest.json`, the machine-readable ledger of record. Ev
 - Repository: https://github.com/meshcore-dev/MeshCore
 - Pinned commit: `0ec908371c9e3e6c9244edff323990cfcf794a88` (2026-12-10T12:44:40+11:00)
 - Pinned ref: `main`
-- Latest observed: `0ec908371c9e3e6c9244edff323990cfcf794a88` (checked 2027-01-02T00:25:28Z)
+- Latest observed: `0ec908371c9e3e6c9244edff323990cfcf794a88` (checked 2027-01-02T00:42:40Z)
 
 ## Status legend
 
-- inventoried: listed from the pinned tree, no translated code yet
+- inventoried: listed from the pinned tree; destination/notes say whether any code is translated and what is still missing
 - ported-unverified: Blood translation exists, no test evidence yet
 - host verified: approved host tests pass for this entry
 - hardware verified: physical test on the named board passes

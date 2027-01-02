@@ -1,0 +1,13 @@
+# M4 review 2 fixes — full host suite, uncached (BLOOD_NO_VERDICT_CACHE=1)
+# date: 2027-01-02T00:42:25Z
+# tested tree commit: be5e96b5792962f602a3edf01ed2c50d5ada5e9d
+# tested tree object: 234897106d7f26ee228ee601e44b4088f622d43f
+# worktree clean at run: yes
+# compiler: blood 0.0.29 (store vintage #2fd8df65)  binary sha256 7a49cc47c4b08f3a7a0d497f702d7f3536d64f4c045f3f2abab7417ad911a6a4
+# compiler source (Blood-ESP32): a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b
+# upstream MeshCore pin: 0ec908371c9e3e6c9244edff323990cfcf794a88
+# command: cd /home/ben/projects/MeshBlood && BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb test tests/unit/ tests/golden/
+ok listed=0 picked=509 executed=509 passed=509 failed=0 skipped=0 refused=0
+# check (blood-cb check src/core/*.blood src/routing/*.blood src/roles/*.blood): ok: check
+# lint (src/roles/*.blood + companion/repeater/room tests): ok: 0 lint findings
+# M4 review 2 findings addressed: B1 companion rescue per-poll drain (consumed count, echo incl LF, final-stored-byte CR only, one dispatch per poll, 78-char forced CR, spillover, headless dual-interface flag); B2 CompanionFeatures-gated buzzer/WiFi/UI commands with exact replies + persistence and build-default flood scope before load_prefs; B3 RepeaterConsole/RoomConsole serial framing + EthernetCLI host policy (eth.status precedence, mesh fallback, reply routing, banners, 160/152 buffers); N1 provenance (compiler source commit recorded here); N2 ASTRA-SIGNOFFS review rows, inline doc corrections, stale rescue comment, parity legend; N3 bridge effective-settings recorded as M6 obligation

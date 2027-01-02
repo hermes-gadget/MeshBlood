@@ -1,0 +1,28 @@
+# M4 review 24 fixes — full host validation, uncached (BLOOD_NO_VERDICT_CACHE=1)
+# date: 2027-01-02T05:31:59Z
+# tested tree commit: 896d23cc131574628f3a6235af506d8962ef183b
+# tested tree object: 1d201df5f7c95ae7e8240d1e69483510057b341a
+# worktree state at run: M parity-manifest.json
+# compiler: blood 0.0.29 (store vintage #2fd8df65)  binary sha256 7a49cc47c4b08f3a7a0d497f702d7f3536d64f4c045f3f2abab7417ad911a6a4
+# compiler source (Blood-ESP32): a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b
+# upstream MeshCore pin: 0ec908371c9e3e6c9244edff323990cfcf794a88
+# provenance note: this tested source/test tree commit precedes the PR's later commits, which change only parity-manifest.json, docs/PARITY.md and this log — never source or tests.
+# review 24 scope: (B3) recovery clears matching transient aliases on the speculative roster, pins existing permanent edits, routes staged permanent promotions through the permanent allocator; failed merges restore staged RAM, retain recovery barrier and discard deferred eviction effects; publication verifies permanent-slot membership and capacity; tests transient/permanent same-key with full favourite roster, replaceable roster, spare capacity and hidden permanent matches, restart using same constrained build; binary CMD_REMOVE_CONTACT regression refusal during recovery and successful removal afterward; datastore serialization comment clarified, public API unchanged. Controller doc/ledger corrections: deletion-boundary citations guard companion_mesh 2540-2544, removal 2627-2632, rescue 3063-3067; review-23 ledger provenance seven notes (five companion, two KISS), five companion test lists, one destination, 21 evidence fields/verified commits, no sensor notes or requirement changes; historical method counts qualified (eleven at review 21, thirteen at review 22, fourteen now); RepeaterMesh.load_or_create_identity startup attribution moved to ROLE-REPEATER-0004 main.cpp row (upstream simple_repeater main.cpp:82-91), CLI identity persistence retained on MyMesh.cpp row; companion note identity/prefs//bl typo corrected.
+
+## TEST
+$ cd /home/ben/projects/MeshBlood && BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb test tests/unit/ tests/golden/
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+ok listed=0 picked=715 executed=715 passed=715 failed=0 skipped=0 refused=0
+
+## CHECK
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb check src/core/*.blood src/routing/*.blood src/roles/*.blood
+ok: check
+
+## LINT
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb lint src/roles/companion_data_store.blood src/roles/companion_mesh.blood tests/unit/companion_mesh_tests.blood
+ok: 0 lint findings
+
+## LEDGER
+$ cd /home/ben/projects/MeshBlood && python3 tools/check_ledger.py --tree-root /home/ben/meshblood-work/meshcore-upstream
+ledger check ok: 988 entries, 128411 lines, statuses {'inventoried': 934, 'host verified': 54}

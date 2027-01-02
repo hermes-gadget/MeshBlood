@@ -1,0 +1,28 @@
+# M4 review 15 fixes — full host validation, uncached (BLOOD_NO_VERDICT_CACHE=1)
+# date: 2027-01-02T03:44:55Z
+# tested tree commit: 9f020e3189e21879af83dcf8578b4ece796c20c2
+# tested tree object: c0e40814b517cf672c4a822b563e7419fa1dea83
+# worktree state at run: M parity-manifest.json
+# compiler: blood 0.0.29 (store vintage #2fd8df65)  binary sha256 7a49cc47c4b08f3a7a0d497f702d7f3536d64f4c045f3f2abab7417ad911a6a4
+# compiler source (Blood-ESP32): a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b
+# upstream MeshCore pin: 0ec908371c9e3e6c9244edff323990cfcf794a88
+# provenance note: this tested source/test tree commit precedes the PR's later commits, which change only parity-manifest.json, docs/PARITY.md and this log — never source or tests.
+# review 15 scope: (B1) CompanionFileOps explicit secondary-volume availability/read/write/list/remove; CompanionDataStore.begin runs automatic startup migration when secondary available (upstream DataStore.cpp:49-59); store init precedes mesh init; identity, preferences and /bl stay primary; contacts, channels and packed advert blobs use selected data volume; migration moves /contacts3 /channels2 /adv_blobs outward and /_main.id /new_prefs back to primary; existing secondary tables win, stale primary copies removed, adv_blobs preallocation order matches upstream including twenty-record case; tests exercise real two-volume fixture startup, save/reload, identity import/recovery, unavailable secondary, no-clobber, failed-write/retry, single-volume paths without manual relocation. (B2) migration is whole-image read/write adaptation, not chunked: allocates listed size + one probe byte, accepts exactly 131,072 bytes and rejects larger before allocation; one read must match listed size; one all-or-nothing destination write must succeed before source removal; failed writes preserve source; zero-length listing cannot distinguish successful empty read from failed zero read; allocation-failure handling not evidenced; injected short-read incomplete-read test, exact-ceiling and ceiling+1 tests added. Non-blocking: ledger attribution rewritten (RepeaterConsole/RoomMesh.start/RoomConsole only main.cpp rows; companion MyMesh row no main.cpp-only mDNS/WiFi/BLE helpers; sensor main notes rewritten with GPS apply only ROLE-SENSOR-0001); room 45/sensor 36 counts; lint provenance eleven lint targets over all six Blood files changed by PR; secure-chat malformed-image loader deviation documented.
+
+## TEST
+$ cd /home/ben/projects/MeshBlood && BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb test tests/unit/ tests/golden/
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+ok listed=0 picked=671 executed=671 passed=671 failed=0 skipped=0 refused=0
+
+## CHECK
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb check src/core/*.blood src/routing/*.blood src/roles/*.blood
+ok: check
+
+## LINT
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb lint src/roles/companion_data_store.blood src/roles/companion_mesh.blood tests/unit/companion_mesh_tests.blood
+ok: 0 lint findings
+
+## LEDGER
+$ cd /home/ben/projects/MeshBlood && python3 tools/check_ledger.py --tree-root /home/ben/meshblood-work/meshcore-upstream
+ledger check ok: 988 entries, 128411 lines, statuses {'inventoried': 934, 'host verified': 54}

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.39 — 2027-01-01 (M4 slices 22+23: simple_sensor and simple_secure_chat roles — M4 role modules complete)
+
+- `src/roles/sensor_mesh.blood`: `SensorMesh` (MeshHooks + HostServices + `SensorCli` CommonCliCallbacks
+  recorder), `TimeSeriesData`/`MinMaxAvg` ring buffers, telemetry package building and querying
+  (AVG_MIN_MAX, SUBSCRIBE/UNSUBSCRIBE with min_deltas and scope names, ACCESS_LIST, shared-login GPS
+  rules), subscriber push/alerts, custom commands, regions, stats, persistence, loop.
+- `src/roles/secure_chat.blood`: `SecureChatMesh` (ChatMeshApp for the terminal chat), `SecureChatRole`
+  (BaseChatMesh + MeshHooks/HostServices), `SecureChatNode` driver — contacts list/import/export
+  (`/contacts` codec), to/send flood+direct with computed ACK crc and both timeout formulas, public
+  group datagram with name prefix, `set`/`help`/`ver`/`clock`/`time`/`list`/`reset path` commands,
+  serial line assembly, identity/prefs persistence.
+- Tests: `sensor_mesh_tests.blood` 18, `secure_chat_tests.blood` 14; suite 448/448; lint 0.
+- Ledger: ROLE-SENSOR-0003/0004 (TimeSeriesData) host verified; ROLE-SENSOR-0001/0002 (SensorMesh) and
+  ROLE-CHAT-0001 (main.cpp role logic, board wiring M5) inventoried with destination/tests/evidence
+  and notes naming the deferred regions; ROLE-SENSOR-0005 main.cpp untouched (M5).
+
 ## 0.0.38 — 2027-01-01 (M4 slices 20+21: simple_room_server and kiss_modem roles)
 
 - `src/roles/room_mesh.blood`: `RoomMesh` (MeshHooks + HostServices + `RoomCli` CommonCliCallbacks

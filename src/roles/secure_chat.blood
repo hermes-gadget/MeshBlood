@@ -1,0 +1,1448 @@
+// MeshBlood translation of the upstream simple_secure_chat application role:
+// examples/simple_secure_chat/main.cpp at 0ec908371c9e3e6c9244edff323990cfcf794a88
+// (read-only). Contract: docs/contract-drafts/slice23.md.
+//
+// Upstream main.cpp contains the whole terminal application in one file: `MyMesh :
+// public BaseChatMesh, ContactVisitor` (a terminal chat with CLI commands, its own
+// /node_prefs and /contacts files) plus setup()/loop() with Serial, board, watchdog,
+// radio_init, filesystem mount and the global radio/RTC objects. Blood has no
+// inheritance and forbids passing a struct together with its own fields, so the split
+// follows slice 18 (companion):
+//
+//  * SecureChatMesh is the ChatMeshApp: the BaseChatMesh virtual callbacks MyMesh
+//    overrides, the persisted NodePrefs-shaped SecureChatPrefs, the expected ACK CRC,
+//    the selected recipient index, the serial command-line buffer, and the terminal
+//    output. Inside callbacks it can only use what it owns, so the FileStore, the RTC
+//    (read/set) and the serial console live in it.
+//  * SecureChatRole owns BaseChatMesh<...> and implements MeshHooks + HostServices.
+//    It also holds MyMesh's command handlers (handleCommand/importCard/setClock paths),
+//    MyMesh::begin and the welcome/advert helpers. Methods that need the sibling
+//    Mesh<T>/Dispatcher take them as arguments (slice 12a), exactly like the repeater
+//    and room roles.
+//  * SecureChatHost/SecureChatNode are the driver. MyMesh overrides Mesh-level policy
+//    (getAirtimeBudgetFactor = prefs.airtime_factor, calcRxDelay = 0,
+//    allowPacketForward = true), so the fixed MeshNodeHost defaults do not apply; the
+//    host installs those values on the DispatcherHost instead.
+//
+// Hardware (Arduino Serial.begin and the text console, radio_driver/setParams/
+// setTxPower, rtc_clock and rtc_clock.tick(), board.begin, external watchdog,
+// radio_init, the SPIFFS/LittleFS/InternalFS mount and the StdRNG reseed with millis)
+// is the M5 binding; narrow traits are declared below. Authored against upstream and
+// the slice contracts; not compiled or run by the author.
+namespace meshblood.core;
+
+// ── Upstream configuration constants (main.cpp 21-60) ────────────────────────
+
+pub const SECURE_CHAT_FIRMWARE_VER_TEXT: str = "v2 (build: 4 Feb 2025)"
+pub const SECURE_CHAT_LORA_FREQ: f32 = 915.0f32
+pub const SECURE_CHAT_LORA_BW: f32 = 250.0f32
+pub const SECURE_CHAT_LORA_SF: u8 = 10u8
+pub const SECURE_CHAT_LORA_CR: u8 = 5u8
+pub const SECURE_CHAT_LORA_TX_POWER: i8 = 20i8
+// #ifndef MAX_CONTACTS #define MAX_CONTACTS 100. The shared BaseChatMesh allocator
+// is fixed at 32 permanent + 8 anon slots, so this build default is informational.
+pub const SECURE_CHAT_MAX_CONTACTS: u64 = 100u64
+pub const SECURE_CHAT_SEND_TIMEOUT_BASE_MILLIS: u32 = 500u32
+pub const SECURE_CHAT_FLOOD_SEND_TIMEOUT_FACTOR: f32 = 16.0f32
+pub const SECURE_CHAT_DIRECT_SEND_PERHOP_FACTOR: f32 = 6.0f32
+pub const SECURE_CHAT_DIRECT_SEND_PERHOP_EXTRA_MILLIS: u32 = 250u32
+// The published MeshCore "Public" channel PSK from the upstream example. Not a secret.
+pub const SECURE_CHAT_PUBLIC_GROUP_PSK: str = "izOH6cXN6mrJ5e26oRXNcg=="
+// char command[512+10]
+pub const SECURE_CHAT_COMMAND_CAPACITY: u64 = 522u64
+pub const SECURE_CHAT_PREFS_FILE: str = "/node_prefs"
+pub const SECURE_CHAT_CONTACTS_FILE: str = "/contacts"
+pub const SECURE_CHAT_DEFAULT_IDENTITY_DIR: str = "/identity"
+// sizeof(struct NodePrefs) with the target ABI (float, char[32], double, double, float,
+// int8_t, uint8[3] and 4 bytes of alignment padding before node_lat).
+pub const SECURE_CHAT_PREFS_BYTES: u64 = 64u64
+// One loadContacts/saveContacts record: pub32, name32, type, flags, unused, reserved
+// u32, out_path_len, last_advert_timestamp u32, out_path[64].
+pub const SECURE_CHAT_CONTACT_BYTES: u64 = 140u64
+
+// ── Narrow M5 seams ──────────────────────────────────────────────────────────
+
+// Upstream Serial (Arduino Stream) surface used by the terminal: available(), read()
+// and print(char). The line assembly and all formatting are role logic. The platform
+// binding supplies the UART/USB serial and its 115200 baud setup.
+pub trait SecureChatConsole {
+    fn available(c: Self) -> u64;
+    fn read(mut c: Self) -> u8;
+    fn write_byte(mut c: Self, b: u8);
+}
+
+// Upstream mesh::RTCClock (getCurrentTime/setCurrentTime): the RTClib wall clock the
+// app reads for timestamps and sets with `time <epoch>` / "clock sync". rtc_clock.tick()
+// and the RTC library itself are M5.
+pub trait SecureChatClock {
+    fn get_current_time(c: Self) -> u32;
+    fn set_current_time(mut c: Self, time: u32);
+}
+
+// Snapshot RtcClock for BaseChatMesh.create_self_advert_at, which takes the RTC as a
+// value beside the chat (the role may not pass itself and its own rtc field together).
+@derive(Copy)
+pub struct SecureChatEpoch {
+    pub now: u32
+}
+
+impl meshblood.core.RtcClock for SecureChatEpoch {
+    fn get_current_time(mut c: Self) -> u32 { c.now }
+}
+
+// ── NodePrefs (main.cpp 64-71) ───────────────────────────────────────────────
+
+// Upstream `struct NodePrefs { float airtime_factor; char node_name[32]; double
+// node_lat, node_lon; float freq; int8_t tx_power_dbm; uint8_t unused[3]; }`.
+// The two trailing fields are the struct padding bytes of the raw file image; they
+// are modelled by the codec (zero on save) and are not fields.
+@derive(Copy)
+pub struct SecureChatPrefs {
+    pub airtime_factor: f32,
+    pub node_name: [u8; 32],
+    pub node_lat: f64,
+    pub node_lon: f64,
+    pub freq: f32,
+    pub tx_power_dbm: i8
+}
+
+// MyMesh ctor defaults: memset 0 then airtime_factor = 1.0, strcpy "NONAME",
+// freq = LORA_FREQ (915.0), tx_power_dbm = LORA_TX_POWER (20).
+pub fn SecureChatPrefs.new() -> SecureChatPrefs {
+    let name: [u8; 32] = [0u8; 32]
+    str_helper_strncpy(mut name, "NONAME")
+    SecureChatPrefs {
+        airtime_factor: 1.0f32, node_name: name, node_lat: 0.0f64, node_lon: 0.0f64,
+        freq: SECURE_CHAT_LORA_FREQ, tx_power_dbm: SECURE_CHAT_LORA_TX_POWER
+    }
+}
+
+// ── Small helpers (memcpy / little-endian stores / C-string rules) ───────────
+
+pub fn secure_u32_le(b: [u8], off: u64) -> u32 {
+    b[off].to_u32()
+        | (b[off + 1u64].to_u32() << 8u32)
+        | (b[off + 2u64].to_u32() << 16u32)
+        | (b[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn secure_word_le(b: [u8], off: u64, width: u64) -> u64 {
+    let out: u64 = 0u64
+    for i in 0u64..width { out = out | (b[off + i].to_u64() << (i * 8u64)) }
+    out
+}
+
+// Raw-struct partial file read: `file.read(&_prefs, sizeof(_prefs))` overwrites the
+// first n bytes of the struct and leaves the remaining bytes of the old value.
+priv fn secure_legacy_word(b: [u8], off: u64, width: u64, prior: u64) -> u64 {
+    if b.len() <= off { return prior }
+    let n: u64 = std.num.min(width, b.len() - off)
+    if n == 8u64 { return secure_word_le(b, off, n) }
+    let mask: u64 = (1u64 << (n * 8u64)) - 1u64
+    (prior & (std.u64.MAX ^ mask)) | secure_word_le(b, off, n)
+}
+
+priv fn secure_push_u64_le(mut b: std.bytes.Bytes, v: u64) {
+    let i: u64 = 0u64
+    while i < 8u64 {
+        b.push_byte(((v >> (i * 8u64)) & 0xFFu64).to_u8())
+        i += 1u64
+    }
+}
+
+// The C string in `bytes`: bytes before the first NUL, bounded by the slice. The
+// result is a valid UTF-8 str or "" when the bytes are not UTF-8 (terminal text
+// boundary; upstream prints raw bytes).
+pub fn secure_chat_text(bytes: [u8]) -> str {
+    let n: u64 = 0u64
+    while n < bytes.len() && bytes[n] != 0u8 { n += 1u64 }
+    std.text.from_utf8_slice(bytes[0u64..n]) ?? ""
+}
+
+// Upstream C-string length of a str (strlen stops at the first NUL byte).
+pub fn secure_c_len_str(s: str) -> u64 {
+    let n: u64 = 0u64
+    while n < s.len() && s.byte(n) != 0u8 { n += 1u64 }
+    n
+}
+
+pub fn secure_c_len_bytes(b: [u8]) -> u64 {
+    let n: u64 = 0u64
+    while n < b.len() && b[n] != 0u8 { n += 1u64 }
+    n
+}
+
+// A str cut at its first NUL: the C string value the command handlers operate on.
+pub fn secure_c_str(s: str) -> str {
+    let n: u64 = secure_c_len_str(s)
+    s[0u64..n].clone()
+}
+
+// while (*command == ' ') command++;
+pub fn secure_ltrim(s: str) -> str {
+    let i: u64 = 0u64
+    while i < s.len() && s.byte(i) == 32u8 { i += 1u64 }
+    s[i..s.len()].clone()
+}
+
+priv fn secure_is_space(c: u8) -> bool {
+    c == 32u8 || c == 9u8 || c == 10u8 || c == 11u8 || c == 12u8 || c == 13u8
+}
+
+// isHexChar: '0'..'9', 'a'..'f', 'A'..'F'.
+pub fn secure_is_hex(c: u8) -> bool {
+    (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 70u8) || (c >= 97u8 && c <= 102u8)
+}
+
+// C atoi over the leading whitespace/sign/digits prefix. Saturates at i64; used for
+// `list <n>` and `set tx`. Overflow of C atoi is undefined and never exercised here.
+pub fn secure_atoi_prefix(s: str) -> i64 {
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    while i < n && secure_is_space(s.byte(i)) { i += 1u64 }
+    let neg: bool = i < n && s.byte(i) == 45u8
+    if i < n && (s.byte(i) == 43u8 || s.byte(i) == 45u8) { i += 1u64 }
+    let v: i64 = 0i64
+    while i < n && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 {
+        v = v * 10i64 + (s.byte(i) - 48u8).to_i64()
+        i += 1u64
+    }
+    if neg { 0i64 - v } else { v }
+}
+
+// The example's own `static uint32_t _atoi(const char* sp)`: digits only from the
+// first byte (no sign, no whitespace), u32 wrapping.
+pub fn secure_uint_atoi_prefix(s: str) -> u32 {
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    let v: u32 = 0u32
+    while i < n && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 {
+        v = v.wrapping_mul(10u32).wrapping_add((s.byte(i) - 48u8).to_u32())
+        i += 1u64
+    }
+    v
+}
+
+// C atof: optional leading whitespace, sign, digits with optional '.', optional
+// exponent; parsing stops at the first byte that is not part of the number. Only the
+// numeric prefix is parsed; a value with no digits is 0.0.
+pub fn secure_atof(s: str) -> f64 {
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    while i < n && secure_is_space(s.byte(i)) { i += 1u64 }
+    let neg: bool = i < n && s.byte(i) == 45u8
+    if i < n && (s.byte(i) == 43u8 || s.byte(i) == 45u8) { i += 1u64 }
+    let int_start: u64 = i
+    while i < n && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 { i += 1u64 }
+    let int_end: u64 = i
+    if i < n && s.byte(i) == 46u8 { i += 1u64 }
+    let frac_a: u64 = i
+    while i < n && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 { i += 1u64 }
+    let frac_b: u64 = i
+    if int_end == int_start && frac_b == frac_a { return 0.0f64 }
+    let exp: i64 = 0i64
+    if i < n && (s.byte(i) == 101u8 || s.byte(i) == 69u8) {
+        let k: u64 = i + 1u64
+        let eneg: bool = k < n && s.byte(k) == 45u8
+        if k < n && (s.byte(k) == 43u8 || s.byte(k) == 45u8) { k += 1u64 }
+        let e0: u64 = k
+        let ev: i64 = 0i64
+        let q: u64 = k
+        while q < n && s.byte(q) >= 48u8 && s.byte(q) <= 57u8 {
+            if ev < 400i64 { ev = ev * 10i64 + (s.byte(q) - 48u8).to_i64() }
+            q += 1u64
+        }
+        if q > e0 {
+            exp = if eneg { 0i64 - ev } else { ev }
+        }
+    }
+    // Normalize to sign + integer digits + '.' + fraction digits and parse with the
+    // standard parser, then apply the exponent by repeated scaling (the values this
+    // CLI accepts are small; the exponent is capped at +/-400).
+    let text: str = ""
+    if neg { text.push_byte(45u8) }
+    if int_end == int_start {
+        text.push_byte(48u8)
+    } else {
+        let p: u64 = int_start
+        while p < int_end {
+            text.push_byte(s.byte(p) & 127u8)   // digit run (48..57); mask proves ASCII to the lint
+            p += 1u64
+        }
+    }
+    text.push_byte(46u8)
+    if frac_b == frac_a {
+        text.push_byte(48u8)
+    } else {
+        let f: u64 = frac_a
+        while f < frac_b {
+            text.push_byte(s.byte(f) & 127u8)   // digit run (48..57); mask proves ASCII to the lint
+            f += 1u64
+        }
+    }
+    let value: f64 = std.num.parse_f64(text) ?? 0.0f64
+    let out: f64 = value
+    if exp > 0i64 {
+        let e: i64 = 0i64
+        while e < exp {
+            out = out * 10.0f64
+            e += 1i64
+        }
+    } else if exp < 0i64 {
+        let e: i64 = 0i64
+        while e > exp {
+            out = out / 10.0f64
+            e -= 1i64
+        }
+    }
+    out
+}
+
+// AdvertTimeHelper::formatRelativeTimeDiff(dest, seconds_from_now, false)
+// (AdvertDataHelpers.cpp 73-97). The suffix always carries its leading space.
+pub fn secure_chat_relative_time(seconds_from_now: i32) -> str {
+    let neg: bool = seconds_from_now < 0i32
+    let mag: i64 = if neg { 0i64 - seconds_from_now.to_i64() } else { seconds_from_now.to_i64() }
+    let suffix: str = if neg { " ago" } else { " from now" }
+    if mag < 60i64 { return "${mag.to_u32()} secs$suffix" }
+    let mins: i64 = mag / 60i64
+    if mins < 60i64 { return "${mins.to_u32()} mins$suffix" }
+    let hours: i64 = mins / 60i64
+    if hours < 24i64 { return "${hours.to_u32()} hours$suffix" }
+    let days: i64 = hours / 24i64
+    "${days.to_u32()} days$suffix"
+}
+
+// The upstream `getTypeName` strings for the advert type byte.
+pub fn secure_chat_type_name(typ: u8) -> str {
+    if typ == meshblood.core.ADV_TYPE_CHAT { return "Chat" }
+    if typ == meshblood.core.ADV_TYPE_REPEATER { return "Repeater" }
+    if typ == meshblood.core.ADV_TYPE_ROOM { return "Room" }
+    "??"
+}
+
+priv fn secure_chat_leap(year: u32) -> bool {
+    year % 4u32 == 0u32 && (year % 100u32 != 0u32 || year % 400u32 == 0u32)
+}
+
+// RTClib DateTime(now) as used by the `clock` command: `DateTime(uint32_t t)` first
+// subtracts SECONDS_FROM_1970_TO_2000 (946684800) in uint32_t, then counts seconds,
+// minutes, hours and days from 2000-01-01. Values before 2000 therefore wrap exactly
+// as RTClib does (epoch 0 prints 06:28 - 7/2/2106). Output is "%02d:%02d -
+// %d/%d/%d UTC" with hour/minute zero-padded.
+pub fn secure_chat_utc_text(now: u32) -> str {
+    let t: u32 = now.wrapping_sub(946684800u32)
+    let t1: u32 = t / 60u32
+    let min: u32 = t1 % 60u32
+    let t2: u32 = t1 / 60u32
+    let hour: u32 = t2 % 24u32
+    let days_in: u32 = t2 / 24u32
+    let year: u32 = 2000u32
+    let days: u32 = days_in
+    while true {
+        let yd: u32 = if secure_chat_leap(year) { 366u32 } else { 365u32 }
+        if days < yd { break }
+        days -= yd
+        year += 1u32
+    }
+    let month: u32 = 1u32
+    while month < 12u32 {
+        let dim: u32 = match month {
+            2u32 => if secure_chat_leap(year) { 29u32 } else { 28u32 },
+            4u32 => 30u32,
+            6u32 => 30u32,
+            9u32 => 30u32,
+            11u32 => 30u32,
+            _ => 31u32
+        }
+        if days < dim { break }
+        days -= dim
+        month += 1u32
+    }
+    let hh: str = if hour < 10u32 { "0$hour" } else { "$hour" }
+    let mm: str = if min < 10u32 { "0$min" } else { "$min" }
+    "$hh:$mm - ${days + 1u32}/$month/$year UTC"
+}
+
+// Raw /node_prefs image: the 64-byte NodePrefs layout, little-endian floats/doubles
+// stored as their IEEE bit patterns. Alignment padding (bytes 36..40) and unused[3]
+// are written as zero.
+pub fn secure_chat_prefs_image(p: SecureChatPrefs) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(p.airtime_factor.to_bits())
+    b.push_bytes(p.node_name)
+    b.push_u32_le(0u32)
+    secure_push_u64_le(mut b, p.node_lat.to_bits())
+    secure_push_u64_le(mut b, p.node_lon.to_bits())
+    b.push_u32_le(p.freq.to_bits())
+    b.push_byte(p.tx_power_dbm.to_u8())
+    b.push_bytes([0u8, 0u8, 0u8])
+    std.bytes.Bytes.into_vec(move b)
+}
+
+// Raw-struct load: fields covered by the available bytes replace the previous value;
+// later fields keep the old value (upstream reads into the struct in place).
+pub fn secure_chat_load_prefs_bytes(mut p: SecureChatPrefs, b: [u8]) {
+    p.airtime_factor = std.f32.from_bits(secure_legacy_word(b, 0u64, 4u64, p.airtime_factor.to_bits().to_u64()).to_u32())
+    if b.len() > 4u64 {
+        let n: u64 = std.num.min(32u64, b.len() - 4u64)
+        let i: u64 = 0u64
+        while i < n { p.node_name[i] = b[4u64 + i]; i += 1u64 }
+    }
+    p.node_lat = std.f64.from_bits(secure_legacy_word(b, 40u64, 8u64, p.node_lat.to_bits()))
+    p.node_lon = std.f64.from_bits(secure_legacy_word(b, 48u64, 8u64, p.node_lon.to_bits()))
+    p.freq = std.f32.from_bits(secure_legacy_word(b, 56u64, 4u64, p.freq.to_bits().to_u64()).to_u32())
+    if b.len() > 60u64 { p.tx_power_dbm = b[60u64].to_i8() }
+}
+
+// Contact record image for the /contacts file (saveContacts). `unused` and
+// `reserved` are written as zero by upstream. Iteration is ContactsIterator over
+// MAX_ANON_CONTACTS..num_contacts, exactly as BaseChatMesh.startContactsIterator.
+pub fn secure_chat_contacts_image<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, P: meshblood.core.ChatMeshApp>(
+    b: meshblood.core.BaseChatMesh<G, C, M, A, P>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let it: meshblood.core.ContactsIterator = meshblood.core.BaseChatMesh.start_contacts_iterator(b)
+    let c: meshblood.core.ContactInfo = meshblood.core.ContactInfo.new()
+    while meshblood.core.has_next(mut it, b, mut c) {
+        out.push_bytes(c.id.pub_key)
+        out.push_bytes(c.name)
+        out.push_byte(c.typ)
+        out.push_byte(c.flags)
+        out.push_byte(0u8)
+        out.push_u32_le(0u32)
+        out.push_byte(c.out_path_len)
+        out.push_u32_le(c.last_advert_timestamp)
+        out.push_bytes(c.out_path)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// Terminal text output helpers: Serial.print/println/printf become println of a str.
+priv fn secure_println<Q: SecureChatConsole>(mut c: Q, text: str) {
+    let n: u64 = text.len()
+    let i: u64 = 0u64
+    while i < n {
+        c.write_byte(text.byte(i))
+        i += 1u64
+    }
+    c.write_byte(10u8)
+}
+
+// ── SecureChatMesh: the ChatMeshApp (MyMesh's BaseChatMesh callbacks + UI state) ──
+
+pub struct SecureChatMesh<F: meshblood.core.FileStore + Discard, K: SecureChatClock + Discard, Q: SecureChatConsole + Discard> {
+    pub fs: F,
+    pub rtc: K,
+    pub console: Q,
+    pub prefs: SecureChatPrefs,
+    // uint32_t expected_ack_crc
+    pub expected_ack_crc: u32,
+    // unsigned long last_msg_sent (zero-initialised global upstream)
+    pub last_msg_sent: u32,
+    // ContactInfo* curr_recipient -> index into BaseChatMesh.contacts (-1 = NULL)
+    pub recipient_idx: i64,
+    // Cached _ms->getMillis() for the ACK round-trip print, synced by the role loop
+    // (the app callbacks cannot read the chat's MillisecondClock).
+    pub now_ms: u32,
+    // MyMesh calls saveContacts() from onDiscoveredContact/onContactPathUpdated. A
+    // ChatMeshApp callback only has itself, so it marks the table dirty; the role
+    // saves right after the BaseChatMesh call returns (secure_flush_contacts).
+    pub contacts_dirty: bool,
+    // char command[512+10]: the partial serial line, NUL-terminated like upstream.
+    pub cmd_buf: [u8; 522],
+    // Contact context staged by the role hooks for onMessageRecv (from.name) and
+    // onContactPathUpdated (contact.name plus the updated out_path_len).
+    pub callback_contact: meshblood.core.ContactInfo,
+    pub callback_path_len: u8
+}
+
+pub fn SecureChatMesh.new<F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    move fs: F, move rtc: K, move console: Q) -> SecureChatMesh<F, K, Q> {
+    SecureChatMesh {
+        fs: fs, rtc: rtc, console: console, prefs: SecureChatPrefs.new(),
+        expected_ack_crc: 0u32, last_msg_sent: 0u32, recipient_idx: -1i64,
+        now_ms: 0u32, contacts_dirty: false, cmd_buf: [0u8; 522],
+        callback_contact: meshblood.core.ContactInfo.new(), callback_path_len: 0u8
+    }
+}
+
+// MyMesh::setClock: only moves forward. The print is the upstream terminal text.
+pub fn SecureChatMesh.set_clock<F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    mut a: SecureChatMesh<F, K, Q>, timestamp: u32) {
+    let curr: u32 = a.rtc.get_current_time()
+    if timestamp > curr {
+        a.rtc.set_current_time(timestamp)
+        secure_println(mut a.console, "   (OK - clock set!)")
+    } else {
+        secure_println(mut a.console, "   (ERR: clock cannot go backwards)")
+    }
+}
+
+impl<F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole> meshblood.core.ChatMeshApp for SecureChatMesh<F, K, Q> {
+    // Upstream MyMesh does not override these: BaseChatMesh.h defaults (auto-add on
+    // for every advert type, no hop limit, never overwrite, no callbacks).
+    fn is_auto_add_enabled(a: Self) -> bool { true }
+    fn should_auto_add_contact_type(a: Self, typ: u8) -> bool { true }
+    fn on_contacts_full(mut a: Self) {}
+    fn should_overwrite_when_full(a: Self) -> bool { false }
+    fn get_auto_add_max_hops(a: Self) -> u8 { 0u8 }
+    fn on_contact_overwrite(mut a: Self, pub_key: [u8; 32]) {}
+
+    // void onDiscoveredContact(ContactInfo& contact, bool is_new, uint8_t path_len,
+    // const uint8_t* path): print the advert, then saveContacts().
+    fn on_discovered_contact(mut a: Self, contact_idx: i64, mut contact: meshblood.core.ContactInfo, is_new: bool, path_len: u8, path: [u8]) {
+        let name: str = secure_chat_text(contact.name)
+        let tn: str = secure_chat_type_name(contact.typ)
+        secure_println(mut a.console, "ADVERT from -> $name")
+        secure_println(mut a.console, "  type: $tn")
+        secure_println(mut a.console, "   public key: ${meshblood.core.to_hex(contact.id.pub_key)}")
+        a.contacts_dirty = true
+    }
+
+    // ContactInfo* processAck(const uint8_t* data): memcmp(data, &expected_ack_crc, 4).
+    // Upstream returns NULL on both paths (the TODO says it should return the
+    // ContactInfo), so BaseChatMesh never cancels the text timeout on an ACK; -1 is
+    // the Blood "no contact" result that keeps that behaviour.
+    fn process_ack(mut a: Self, data: [u8]) -> i64 {
+        if data.len() >= 4u64 && secure_u32_le(data, 0u64) == a.expected_ack_crc {
+            let rt: u32 = a.now_ms.wrapping_sub(a.last_msg_sent)
+            secure_println(mut a.console, "   Got ACK! (round trip: ${rt.to_i32()} millis)")
+            a.expected_ack_crc = 0u32
+        }
+        -1i64
+    }
+
+    // void onContactPathUpdated(const ContactInfo& contact): print name and the new
+    // out_path_len, then saveContacts(). The name and the updated path length are
+    // staged by SecureChatRole.on_peer_path_recv (index-only callback signature).
+    fn on_contact_path_updated(mut a: Self, contact_idx: i64) {
+        let name: str = secure_chat_text(a.callback_contact.name)
+        let plen: u8 = a.callback_path_len
+        secure_println(mut a.console, "PATH to: ${name}, path_len=${plen.to_u32()}")
+        a.contacts_dirty = true
+    }
+
+    // Not overridden upstream: the BaseChatMesh default stores the path, calls
+    // onContactPathUpdated, handles an encoded ACK/response. None delegates there.
+    fn on_contact_path_recv(mut a: Self, contact_idx: i64, in_path: [u8], in_path_len: u8, out_path: [u8], out_path_len: u8, extra_type: u8, extra: [u8]) -> Option<bool> {
+        Option.None
+    }
+
+    // void onMessageRecv(from, pkt, sender_timestamp, text): route direction, sender
+    // name, text; "clock sync" sets the RTC to sender_timestamp + 1.
+    fn on_message_recv(mut a: Self, contact_idx: i64, mut pkt: meshblood.core.Packet, sender_timestamp: u32, text: [u8]) {
+        let dir: str = if pkt.is_route_direct() { "DIRECT" } else { "FLOOD" }
+        let name: str = secure_chat_text(a.callback_contact.name)
+        secure_println(mut a.console, "(${dir}) MSG -> from ${name}")
+        let t: str = std.text.from_utf8_slice(text) ?? ""
+        secure_println(mut a.console, "   $t")
+        if secure_bytes_are(text, "clock sync") {
+            a.set_clock(sender_timestamp.wrapping_add(1u32))
+        }
+    }
+
+    // Empty overrides upstream.
+    fn on_command_data_recv(mut a: Self, contact_idx: i64, mut pkt: meshblood.core.Packet, sender_timestamp: u32, text: [u8]) {}
+    fn on_cli_command_recv(mut a: Self, contact_idx: i64, mut pkt: meshblood.core.Packet, sender_timestamp: u32, text: [u8], mut reply: [u8]) -> u64 { 0u64 }
+    fn on_signed_message_recv(mut a: Self, contact_idx: i64, mut pkt: meshblood.core.Packet, sender_timestamp: u32, sender_prefix: [u8], text: [u8]) {}
+
+    // 500 + 16 * airtime (float arithmetic, truncated to uint32_t as upstream).
+    fn calc_flood_timeout_millis_for(a: Self, pkt_airtime_millis: u32) -> u32 {
+        (500.0f32 + 16.0f32 * pkt_airtime_millis.to_f32()).to_u32()
+    }
+
+    // 500 + ((airtime * 6 + 250) * ((path_len & 63) + 1)) in float arithmetic.
+    fn calc_direct_timeout_millis_for(a: Self, pkt_airtime_millis: u32, path_len: u8) -> u32 {
+        (500.0f32 + (pkt_airtime_millis.to_f32() * 6.0f32 + 250.0f32) * ((path_len & 63u8).to_f32() + 1.0f32)).to_u32()
+    }
+
+    fn on_send_timeout(mut a: Self) {
+        secure_println(mut a.console, "   ERROR: timed out, no ACK.")
+    }
+
+    // void onChannelMessageRecv(channel, pkt, timestamp, text).
+    fn on_channel_message_recv(mut a: Self, channel: meshblood.core.GroupChannel, mut pkt: meshblood.core.Packet, timestamp: u32, text: [u8]) {
+        if pkt.is_route_direct() {
+            secure_println(mut a.console, "PUBLIC CHANNEL MSG -> (Direct!)")
+        } else {
+            secure_println(mut a.console, "PUBLIC CHANNEL MSG -> (Flood) hops ${pkt.path_len.to_u32()}")
+        }
+        let t: str = std.text.from_utf8_slice(text) ?? ""
+        secure_println(mut a.console, "   $t")
+    }
+
+    // Not overridden upstream: empty.
+    fn on_channel_data_recv(mut a: Self, channel: meshblood.core.GroupChannel, mut pkt: meshblood.core.Packet, data_type: u16, data: [u8]) {}
+
+    // return 0;  // unknown
+    fn on_contact_request(mut a: Self, contact_idx: i64, sender_timestamp: u32, data: [u8], mut reply: [u8]) -> u8 { 0u8 }
+    // // not supported
+    fn on_contact_response(mut a: Self, contact_idx: i64, data: [u8]) {}
+    // BaseChatMesh default (re-send a reciprocal return path); not overridden.
+    fn handle_return_path_retry(mut a: Self, contact_idx: i64, path: [u8], path_len: u8) -> bool { false }
+
+    // BaseChatMesh::sendFloodScoped default: plain flood, path hash size 1.
+    fn send_flood_scoped(mut a: Self, recipient_idx: i64, mut pkt: meshblood.core.Packet, delay_millis: u32) -> meshblood.core.ChatFloodScope {
+        meshblood.core.ChatFloodScope.new()
+    }
+    fn send_flood_scoped_channel(mut a: Self, channel: meshblood.core.GroupChannel, mut pkt: meshblood.core.Packet, delay_millis: u32) -> meshblood.core.ChatFloodScope {
+        meshblood.core.ChatFloodScope.new()
+    }
+
+    // BaseChatMesh's default blob hooks are not implemented by MyMesh.
+    fn get_blob_by_key(mut a: Self, pub_key: [u8; 32], mut dest: [u8]) -> u8 { 0u8 }
+    fn put_blob_by_key(mut a: Self, pub_key: [u8; 32], src: [u8]) -> bool { false }
+
+    // MyMesh::savePrefs: raw NodePrefs image to /node_prefs.
+    fn save_prefs(mut a: Self) {
+        let img: Vec<u8> = secure_chat_prefs_image(a.prefs)
+        let _ = a.fs.write_file(SECURE_CHAT_PREFS_FILE, img.view_of())
+    }
+
+    // BaseChatMesh default: empty.
+    fn enter_cli_rescue(mut a: Self) {}
+}
+
+// Text slice equals a literal C-string content (strcmp(text, literal) == 0 when the
+// slice is the C string content handed over by BaseChatMesh).
+priv fn secure_bytes_are(a: [u8], s: str) -> bool {
+    if a.len() != s.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != s.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+// ── SecureChatRole: BaseChatMesh + MyMesh's role logic ───────────────────────
+
+pub struct SecureChatRole<G: meshblood.core.Rng + Discard, C: meshblood.core.MillisecondClock + Discard, M: meshblood.core.PacketManager + Discard, A: meshblood.core.AirtimeEstimator + Discard, F: meshblood.core.FileStore + Discard, K: SecureChatClock + Discard, Q: SecureChatConsole + Discard> {
+    pub chat: meshblood.core.BaseChatMesh<G, C, M, A, SecureChatMesh<F, K, Q>>,
+    // IdentityStore dir: "/identity" on RP2040/ESP32, "" on NRF52. M5 picks the value.
+    pub identity_dir: str,
+    // ChannelDetails* _public returned by addChannel("Public", ...)
+    pub public_idx: i64
+}
+
+pub fn SecureChatRole.new<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    move id: meshblood.core.LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A,
+    move app: SecureChatMesh<F, K, Q>) -> SecureChatRole<G, C, M, A, F, K, Q> {
+    SecureChatRole.new_with_options(move id, move rng, move clock, move mgr, move airtime, move app, SECURE_CHAT_DEFAULT_IDENTITY_DIR)
+}
+
+pub fn SecureChatRole.new_with_options<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    move id: meshblood.core.LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A,
+    move app: SecureChatMesh<F, K, Q>, identity_dir: str) -> SecureChatRole<G, C, M, A, F, K, Q> {
+    let chat = meshblood.core.BaseChatMesh.new(move id, move rng, move clock, move mgr, move airtime, move app)
+    SecureChatRole { chat: chat, identity_dir: identity_dir.clone(), public_idx: -1i64 }
+}
+
+// MyMesh::getFreqPref / getTxPowerPref (main.cpp 297-298).
+pub fn SecureChatRole.get_freq_pref<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    h: SecureChatRole<G, C, M, A, F, K, Q>) -> f32 {
+    h.chat.app.prefs.freq
+}
+
+pub fn SecureChatRole.get_tx_power_pref<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    h: SecureChatRole<G, C, M, A, F, K, Q>) -> i8 {
+    h.chat.app.prefs.tx_power_dbm
+}
+
+// Keep the Mesh's rtc cache and the app's millisecond cache current. Upstream reads
+// getRTCClock()/getMillis() at each use; Blood's BaseChatMesh caches rtc_now and the
+// app callbacks can only see their own fields, so the driver calls this once per loop
+// pass (and before commands) as slice 18 does for the companion.
+pub fn SecureChatRole.sync<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>) {
+    let now: u32 = h.chat.app.rtc.get_current_time()
+    let ms: u32 = h.chat.clock.get_millis().to_u32()
+    h.chat.rtc_now = now
+    h.chat.app.now_ms = ms
+}
+
+// MyMesh::loadContacts (main.cpp 91-126). Reads 140-byte records until EOF or the
+// first addContact failure (full table), zeroing gps_lat/gps_lon and lastmod. The
+// upstream stack-local ContactInfo leaves sync_since and shared_secret_valid
+// uninitialised; ContactInfo.new() zeroes them here.
+pub fn SecureChatRole.load_contacts<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>) {
+    if !h.chat.app.fs.exists(SECURE_CHAT_CONTACTS_FILE) { return }
+    let buf: [u8; 8192] = [0u8; 8192]
+    let n: u64 = h.chat.app.fs.read_file(SECURE_CHAT_CONTACTS_FILE, mut buf)
+    let pos: u64 = 0u64
+    let full: bool = false
+    while !full && pos + SECURE_CHAT_CONTACT_BYTES <= n {
+        let c: meshblood.core.ContactInfo = meshblood.core.ContactInfo.new()
+        let i: u64 = 0u64
+        while i < 32u64 {
+            c.id.pub_key[i] = buf[pos + i]
+            c.name[i] = buf[pos + 32u64 + i]
+            i += 1u64
+        }
+        c.typ = buf[pos + 64u64]
+        c.flags = buf[pos + 65u64]
+        c.out_path_len = buf[pos + 71u64]
+        c.last_advert_timestamp = secure_u32_le(buf, pos + 72u64)
+        i = 0u64
+        while i < 64u64 {
+            c.out_path[i] = buf[pos + 76u64 + i]
+            i += 1u64
+        }
+        c.gps_lat = 0i32
+        c.gps_lon = 0i32
+        c.lastmod = 0u32
+        if meshblood.core.BaseChatMesh.add_contact(mut h.chat, c) {
+            pos += SECURE_CHAT_CONTACT_BYTES
+        } else {
+            full = true
+        }
+    }
+}
+
+// MyMesh::saveContacts (main.cpp 128-158): rewrite /contacts with the current table
+// (index MAX_ANON_CONTACTS..num_contacts, 140 bytes each).
+pub fn SecureChatRole.save_contacts<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>) -> bool {
+    let img: Vec<u8> = secure_chat_contacts_image(h.chat)
+    h.chat.app.fs.write_file(SECURE_CHAT_CONTACTS_FILE, img.view_of())
+}
+
+// MyMesh::savePrefs -> /node_prefs raw image (the ChatMeshApp::save_prefs callback is
+// the same code and is what `set` commands call).
+pub fn SecureChatRole.save_prefs<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>) -> bool {
+    let img: Vec<u8> = secure_chat_prefs_image(h.chat.app.prefs)
+    h.chat.app.fs.write_file(SECURE_CHAT_PREFS_FILE, img.view_of())
+}
+
+// MyMesh::begin prefs half: if (/node_prefs) read sizeof(NodePrefs) bytes over the
+// constructor defaults.
+pub fn SecureChatRole.load_prefs<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>) {
+    if !h.chat.app.fs.exists(SECURE_CHAT_PREFS_FILE) { return }
+    let buf: [u8; 64] = [0u8; 64]
+    let n: u64 = h.chat.app.fs.read_file(SECURE_CHAT_PREFS_FILE, mut buf)
+    secure_chat_load_prefs_bytes(mut h.chat.app.prefs, buf[0u64..n])
+}
+
+// IdentityStore::save("_main", self_id): "<dir>/_main.id", 96 bytes pub32||prv64
+// (LocalIdentity::writeTo(Stream&) order). The example's save has no name trailer.
+pub fn SecureChatRole.save_identity<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>, id: meshblood.core.LocalIdentity) -> bool {
+    let path: str = "${h.identity_dir}/_main.id"
+    let ms: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    let ok: bool = meshblood.core.LocalIdentity.write_to_stream(id, mut ms)
+    ok && h.chat.app.fs.write_file(path, ms.output.view_of())
+}
+
+// IdentityStore::load("_main", self_id, _prefs.node_name, 32): the 96-byte identity,
+// then up to 32 name bytes read over node_name and node_name[31] forced to NUL.
+pub fn SecureChatRole.load_identity<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>) -> bool {
+    let path: str = "${h.identity_dir}/_main.id"
+    if !h.chat.app.fs.exists(path) { return false }
+    let buf: [u8; 128] = [0u8; 128]
+    let n: u64 = h.chat.app.fs.read_file(path, mut buf)
+    if n < 96u64 { return false }
+    let ms: meshblood.core.MemoryStream = meshblood.core.MemoryStream.new()
+    let i: u64 = 0u64
+    while i < 96u64 {
+        ms.input.push(buf[i])
+        i += 1u64
+    }
+    let ok: bool = meshblood.core.LocalIdentity.read_from_stream(mut h.chat.self_id, mut ms)
+    if n > 96u64 {
+        let take: u64 = std.num.min(32u64, n - 96u64)
+        let j: u64 = 0u64
+        while j < take {
+            h.chat.app.prefs.node_name[j] = buf[96u64 + j]
+            j += 1u64
+        }
+    }
+    h.chat.app.prefs.node_name[31u64] = 0u8
+    ok
+}
+
+// mesh::LocalIdentity(getRNG()): 32 RNG bytes interpreted as the Ed25519 seed.
+// Upstream reseeds StdRNG with millis just before this; the generic Rng seam has no
+// begin(), so the M5 RNG binding performs that reseed.
+pub fn SecureChatRole.new_identity<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>) -> meshblood.core.LocalIdentity {
+    let seed: [u8; 32] = [0u8; 32]
+    h.chat.rng.random(mut seed)
+    meshblood.core.LocalIdentity.from_seed(seed)
+}
+
+// MyMesh::begin identity block (main.cpp 305-328): IdentityStore::load, else print
+// "Press ENTER to generate key:", block until a '\n' byte arrives on Serial, draw a
+// new identity, retry up to 10 times while the public key starts 0x00 or 0xFF, and
+// save. The StdRNG.begin(millis()) call between the wait and the draw is M5.
+pub fn SecureChatRole.load_or_create_identity<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>) {
+    if SecureChatRole.load_identity(mut h) { return }
+    secure_println(mut h.chat.app.console, "Press ENTER to generate key:")
+    let c: u8 = 0u8
+    while c != 10u8 {
+        if h.chat.app.console.available() > 0u64 { c = h.chat.app.console.read() }
+    }
+    let first: meshblood.core.LocalIdentity = SecureChatRole.new_identity(mut h)
+    h.chat.self_id = first
+    let count: i32 = 0i32
+    while count < 10i32 && (h.chat.self_id.pub_key[0u64] == 0u8 || h.chat.self_id.pub_key[0u64] == 0xFFu8) {
+        let again: meshblood.core.LocalIdentity = SecureChatRole.new_identity(mut h)
+        h.chat.self_id = again
+        count += 1i32
+    }
+    let me: meshblood.core.LocalIdentity = h.chat.self_id.clone()
+    let _ = SecureChatRole.save_identity(mut h, me)
+}
+
+// MyMesh::begin(fs) role half (main.cpp 300-345). Upstream chains
+// BaseChatMesh::begin() (= Mesh::begin() = Dispatcher::begin()) first; the driver
+// calls SecureChatNode.begin (or Dispatcher.begin) before this method.
+pub fn SecureChatRole.begin<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>) {
+    // IdentityStore::begin(): RP2040 creates the "/identity" directory.
+    if h.identity_dir.starts_with("/") {
+        let dir: str = h.identity_dir.clone()
+        let _ = h.chat.app.fs.mkdir(dir)
+    }
+    SecureChatRole.load_or_create_identity(mut h)
+    SecureChatRole.load_prefs(mut h)
+    SecureChatRole.load_contacts(mut h)
+    // _public = addChannel("Public", PUBLIC_GROUP_PSK)
+    let idx: i64 = meshblood.core.BaseChatMesh.add_channel(mut h.chat, "Public", SECURE_CHAT_PUBLIC_GROUP_PSK)
+    h.public_idx = idx
+}
+
+// MyMesh::showWelcome (main.cpp 362-370).
+pub fn SecureChatRole.show_welcome<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>) {
+    secure_println(mut h.chat.app.console, "===== MeshCore Chat Terminal =====")
+    secure_println(mut h.chat.app.console, "")
+    let name: str = secure_chat_text(h.chat.app.prefs.node_name)
+    secure_println(mut h.chat.app.console, "WELCOME  $name")
+    let idhex: str = meshblood.core.to_hex(h.chat.self_id.pub_key)
+    secure_println(mut h.chat.app.console, idhex)
+    secure_println(mut h.chat.app.console, "")
+    secure_println(mut h.chat.app.console, "   (enter 'help' for basic commands)")
+    secure_println(mut h.chat.app.console, "")
+}
+
+// createSelfAdvert(_prefs.node_name, _prefs.node_lat, _prefs.node_lon): the chat chat
+// advert advertises the node name and always carries lat/lon (AdvertDataBuilder
+// set_location is unconditional in BaseChatMesh::createSelfAdvert(name, lat, lon)).
+pub fn SecureChatRole.create_self_advert<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher) -> Option<meshblood.core.Packet> {
+    let name: str = secure_chat_text(h.chat.app.prefs.node_name)
+    let lat: f64 = h.chat.app.prefs.node_lat
+    let lon: f64 = h.chat.app.prefs.node_lon
+    let now: u32 = h.chat.app.rtc.get_current_time()
+    let epoch: SecureChatEpoch = SecureChatEpoch { now: now }
+    meshblood.core.BaseChatMesh.create_self_advert_at(mut h.chat, m, mut d, mut epoch, name, lat, lon)
+}
+
+// MyMesh::sendSelfAdvert(delay_millis): createSelfAdvert + sendFlood(pkt, delay)
+// (Mesh::sendFlood default path_hash_size = 1).
+pub fn SecureChatRole.send_self_advert<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher, delay_millis: u32) {
+    let pkt: Option<meshblood.core.Packet> = SecureChatRole.create_self_advert(mut h, mut m, mut d)
+    match pkt {
+        .Some(p) => {
+            meshblood.core.Mesh.send_flood(mut m, mut h.chat, mut d, move p, delay_millis, 1u8)
+        },
+        .None => {}
+    }
+}
+
+// MyMesh::importCard (main.cpp 170-190). `rest` is the text after the "import "
+// command prefix; leading spaces are skipped again, "meshcore://" is stripped,
+// trailing non-hex characters are trimmed (never the first character), the hex body
+// must have even length and decodes into the 256-byte scratch. importContact sets
+// _pendingLoopback; BaseChatMesh::loop would process it on the next pass, here the
+// loopback runs immediately after the import command (documented deviation) and the
+// pending sends it creates are flushed with the same Mesh/Dispatcher.
+pub fn SecureChatRole.import_card<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher, rest: str) {
+    let trimmed: str = secure_ltrim(rest)
+    if trimmed.starts_with("meshcore://") {
+        let body: str = secure_c_str(trimmed[11u64..trimmed.len()].clone())
+        // char* ep = strchr(command, 0); while (ep > command) { ep--; if (isHexChar(*ep)) break; *ep = 0; }
+        // Every character from the end down to index 0 is examined; the first hex
+        // digit found ends the body, and a body with no hex digit becomes length 0.
+        let n: u64 = body.len()
+        let end: u64 = 0u64
+        let probe: u64 = n
+        while probe > 0u64 {
+            probe -= 1u64
+            if secure_is_hex(body.byte(probe)) {
+                end = probe + 1u64
+                break
+            }
+        }
+        let card: str = body[0u64..end].clone()
+        let len: u64 = card.len()
+        if len % 2u64 == 0u64 {
+            let bytes: u64 = len / 2u64
+            if bytes <= 256u64 {
+                let tmp: [u8; 256] = [0u8; 256]
+                if meshblood.core.from_hex(mut tmp[0u64..bytes], card) {
+                    let pkt: Option<meshblood.core.Packet> = meshblood.core.BaseChatMesh.import_contact(mut h.chat, mut m, mut d, tmp[0u64..bytes])
+                    match pkt {
+                        .Some(p) => {
+                            // BaseChatMesh::loop pending-loopback step.
+                            let _ = meshblood.core.Mesh.on_recv_packet(mut m, mut h, mut d, mut p)
+                            h.pkt_free(move p)
+                            meshblood.core.BaseChatMesh.flush_pending(mut h.chat, mut m, mut d)
+                        },
+                        .None => {}
+                    }
+                    return
+                }
+            }
+        }
+    }
+    secure_println(mut h.chat.app.console, "   error: invalid format")
+}
+
+// MyMesh::handleCommand (main.cpp 388-527), every branch and message in upstream
+// order. `cmd` is the C string after skipping leading spaces.
+pub fn SecureChatRole.handle_command<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher, command: str) {
+    let cmd: str = secure_ltrim(command)
+
+    // if (memcmp(command, "send ", 5) == 0)
+    if cmd.starts_with("send ") {
+        let ridx: i64 = h.chat.app.recipient_idx
+        if ridx >= 0i64 && ridx < h.chat.num_contacts {
+            let text: str = cmd[5u64..cmd.len()].clone()
+            // composeMsgPacket returns NULL (before computing expected_ack) when the
+            // C-string length exceeds MAX_TEXT_LEN; expected_ack_crc is left alone.
+            if secure_c_len_str(text) > meshblood.core.MAX_TEXT_LEN {
+                secure_println(mut h.chat.app.console, "   ERROR: unable to send.")
+            } else {
+                let now: u32 = h.chat.app.rtc.get_current_time()
+                let (result, ack, est_timeout) = meshblood.core.BaseChatMesh.send_message(mut h.chat, mut m, mut d, ridx, now, 0u8, text)
+                let _ = est_timeout
+                h.chat.app.expected_ack_crc = ack
+                if result == meshblood.core.MSG_SEND_FAILED {
+                    secure_println(mut h.chat.app.console, "   ERROR: unable to send.")
+                } else {
+                    let ms: u32 = h.chat.clock.get_millis().to_u32()
+                    h.chat.app.last_msg_sent = ms
+                    h.chat.app.now_ms = ms
+                    let kind: str = if result == meshblood.core.MSG_SEND_SENT_FLOOD { "FLOOD" } else { "DIRECT" }
+                    secure_println(mut h.chat.app.console, "   (message sent - ${kind})")
+                }
+            }
+        } else {
+            secure_println(mut h.chat.app.console, "   ERROR: no recipient selected (use 'to' cmd).")
+        }
+        return
+    }
+
+    // else if (memcmp(command, "public ", 7) == 0): sprintf "%s: %s" into
+    // temp[5..], truncated at temp[5+MAX_TEXT_LEN], then createGroupDatagram(
+    // PAYLOAD_TYPE_GRP_TXT, _public->channel, temp, 5+len) + sendFlood.
+    if cmd.starts_with("public ") {
+        let now: u32 = h.chat.app.rtc.get_current_time()
+        let text: str = cmd[7u64..cmd.len()].clone()
+        let tb = std.bytes.of_str(text)
+        let n: u64 = secure_c_len_bytes(tb.view_of())
+        let name: str = secure_chat_text(h.chat.app.prefs.node_name)
+        let ch: meshblood.core.ChannelDetails = meshblood.core.ChannelDetails.new()
+        let body: [u8] = tb.view_of()[0u64..n]
+        let pidx: i64 = h.public_idx
+        if pidx < 0i64 || !meshblood.core.BaseChatMesh.get_channel(h.chat, pidx, mut ch) {
+            secure_println(mut h.chat.app.console, "   ERROR: unable to send")
+        } else {
+            let ok: bool = meshblood.core.BaseChatMesh.send_group_message(mut h.chat, mut m, mut d, now, ch.channel, name, body)
+            if ok {
+                secure_println(mut h.chat.app.console, "   Sent.")
+            } else {
+                secure_println(mut h.chat.app.console, "   ERROR: unable to send")
+            }
+        }
+        return
+    }
+
+    // else if (memcmp(command, "list", 4) == 0): scanRecentContacts(n, this)
+    if cmd.starts_with("list") {
+        let n: i64 = if cmd.len() > 4u64 && cmd.byte(4u64) == 32u8 {
+            secure_atoi_prefix(cmd[5u64..cmd.len()].clone())
+        } else {
+            0i64
+        }
+        let order: Vec<u64> = meshblood.core.BaseChatMesh.recent_contact_indexes(h.chat)
+        let total: u64 = h.chat.num_contacts.to_u64()
+        let count: u64 = if n == 0i64 {
+            total
+        } else if n < 0i64 {
+            0u64
+        } else if n.to_u64() > total {
+            total
+        } else {
+            n.to_u64()
+        }
+        let now: u32 = h.chat.app.rtc.get_current_time()
+        let i: u64 = 0u64
+        while i < count && i < order.len() {
+            let c: meshblood.core.ContactInfo = h.chat.contacts[order[i]]
+            let nm: str = secure_chat_text(c.name)
+            let secs: i32 = c.last_advert_timestamp.wrapping_sub(now).to_i32()
+            let rel: str = secure_chat_relative_time(secs)
+            secure_println(mut h.chat.app.console, "   $nm - $rel")
+            i += 1u64
+        }
+        return
+    }
+
+    // else if (strcmp(command, "clock") == 0)
+    if cmd == "clock" {
+        let now: u32 = h.chat.app.rtc.get_current_time()
+        secure_println(mut h.chat.app.console, secure_chat_utc_text(now))
+        return
+    }
+
+    // else if (memcmp(command, "time ", 5) == 0): _atoi + setClock
+    if cmd.starts_with("time ") {
+        let secs: u32 = secure_uint_atoi_prefix(cmd[5u64..cmd.len()].clone())
+        h.chat.app.set_clock(secs)
+        return
+    }
+
+    // else if (memcmp(command, "to ", 3) == 0): searchContactsByPrefix
+    if cmd.starts_with("to ") {
+        let idx: i64 = meshblood.core.BaseChatMesh.search_contacts_by_prefix(h.chat, cmd[3u64..cmd.len()].clone())
+        h.chat.app.recipient_idx = idx
+        if idx >= 0i64 && idx < h.chat.num_contacts {
+            let nm: str = secure_chat_text(h.chat.contacts[idx.to_u64()].name)
+            secure_println(mut h.chat.app.console, "   Recipient $nm now selected.")
+        } else {
+            secure_println(mut h.chat.app.console, "   Error: Name prefix not found.")
+        }
+        return
+    }
+
+    // else if (strcmp(command, "to") == 0)
+    if cmd == "to" {
+        let ridx: i64 = h.chat.app.recipient_idx
+        if ridx >= 0i64 && ridx < h.chat.num_contacts {
+            let nm: str = secure_chat_text(h.chat.contacts[ridx.to_u64()].name)
+            secure_println(mut h.chat.app.console, "   Current: $nm")
+        } else {
+            secure_println(mut h.chat.app.console, "   Err: no recipient selected")
+        }
+        return
+    }
+
+    // else if (strcmp(command, "advert") == 0): createSelfAdvert + sendZeroHop
+    if cmd == "advert" {
+        let pkt: Option<meshblood.core.Packet> = SecureChatRole.create_self_advert(mut h, mut m, mut d)
+        match pkt {
+            .Some(p) => {
+                meshblood.core.Mesh.send_zero_hop(mut m, mut h.chat, mut d, move p, 0u32)
+                secure_println(mut h.chat.app.console, "   (advert sent, zero hop).")
+            },
+            .None => {
+                secure_println(mut h.chat.app.console, "   ERR: unable to send")
+            }
+        }
+        return
+    }
+
+    // else if (strcmp(command, "reset path") == 0): resetPathTo + saveContacts
+    if cmd == "reset path" {
+        let ridx: i64 = h.chat.app.recipient_idx
+        if ridx >= 0i64 && ridx < h.chat.num_contacts {
+            meshblood.core.BaseChatMesh.reset_path_to(mut h.chat, ridx.to_u64())
+            let _ = SecureChatRole.save_contacts(mut h)
+            secure_println(mut h.chat.app.console, "   Done.")
+        }
+        return
+    }
+
+    // else if (memcmp(command, "card", 4) == 0): print the biz card packet hex
+    if cmd.starts_with("card") {
+        let nm: str = secure_chat_text(h.chat.app.prefs.node_name)
+        secure_println(mut h.chat.app.console, "Hello $nm")
+        let pkt: Option<meshblood.core.Packet> = SecureChatRole.create_self_advert(mut h, mut m, mut d)
+        match pkt {
+            .Some(p) => {
+                let out: [u8; 256] = [0u8; 256]
+                let len: u8 = p.write_to(mut out)
+                h.pkt_free(move p)
+                let hex: str = meshblood.core.to_hex(out[0u64..len.to_u64()])
+                secure_println(mut h.chat.app.console, "Your MeshCore biz card:")
+                secure_println(mut h.chat.app.console, "meshcore://$hex")
+                secure_println(mut h.chat.app.console, "")
+            },
+            .None => {
+                secure_println(mut h.chat.app.console, "  Error")
+            }
+        }
+        return
+    }
+
+    // else if (memcmp(command, "import ", 7) == 0): importCard(&command[7])
+    if cmd.starts_with("import ") {
+        let rest: str = cmd[7u64..cmd.len()].clone()
+        SecureChatRole.import_card(mut h, mut m, mut d, rest)
+        return
+    }
+
+    // else if (memcmp(command, "set ", 4) == 0)
+    if cmd.starts_with("set ") {
+        let config: str = cmd[4u64..cmd.len()].clone()
+        if config.starts_with("af ") {
+            let v: f64 = secure_atof(config[3u64..config.len()].clone())
+            h.chat.app.prefs.airtime_factor = v.to_f32()
+            h.chat.app.save_prefs()
+            secure_println(mut h.chat.app.console, "  OK")
+            return
+        }
+        if config.starts_with("name ") {
+            let value: str = secure_c_str(cmd[9u64..cmd.len()].clone())
+            meshblood.core.str_helper_strncpy(mut h.chat.app.prefs.node_name, value)
+            h.chat.app.save_prefs()
+            secure_println(mut h.chat.app.console, "  OK")
+            return
+        }
+        if config.starts_with("lat ") {
+            let v: f64 = secure_atof(config[4u64..config.len()].clone())
+            h.chat.app.prefs.node_lat = v
+            h.chat.app.save_prefs()
+            secure_println(mut h.chat.app.console, "  OK")
+            return
+        }
+        if config.starts_with("lon ") {
+            let v: f64 = secure_atof(config[4u64..config.len()].clone())
+            h.chat.app.prefs.node_lon = v
+            h.chat.app.save_prefs()
+            secure_println(mut h.chat.app.console, "  OK")
+            return
+        }
+        if config.starts_with("tx ") {
+            let v: i64 = secure_atoi_prefix(config[3u64..config.len()].clone())
+            h.chat.app.prefs.tx_power_dbm = v.to_i8()
+            h.chat.app.save_prefs()
+            secure_println(mut h.chat.app.console, "  OK - reboot to apply")
+            return
+        }
+        if config.starts_with("freq ") {
+            let v: f64 = secure_atof(config[5u64..config.len()].clone())
+            h.chat.app.prefs.freq = v.to_f32()
+            h.chat.app.save_prefs()
+            secure_println(mut h.chat.app.console, "  OK - reboot to apply")
+            return
+        }
+        secure_println(mut h.chat.app.console, "  ERROR: unknown config: $config")
+        return
+    }
+
+    // else if (memcmp(command, "ver", 3) == 0)
+    if cmd.starts_with("ver") {
+        secure_println(mut h.chat.app.console, SECURE_CHAT_FIRMWARE_VER_TEXT)
+        return
+    }
+
+    // else if (memcmp(command, "help", 4) == 0)
+    if cmd.starts_with("help") {
+        secure_println(mut h.chat.app.console, "Commands:")
+        secure_println(mut h.chat.app.console, "   set {name|lat|lon|freq|tx|af} {value}")
+        secure_println(mut h.chat.app.console, "   card")
+        secure_println(mut h.chat.app.console, "   import {biz card}")
+        secure_println(mut h.chat.app.console, "   clock")
+        secure_println(mut h.chat.app.console, "   time <epoch-seconds>")
+        secure_println(mut h.chat.app.console, "   list {n}")
+        secure_println(mut h.chat.app.console, "   to <recipient name or prefix>")
+        secure_println(mut h.chat.app.console, "   to")
+        secure_println(mut h.chat.app.console, "   send <text>")
+        secure_println(mut h.chat.app.console, "   advert")
+        secure_println(mut h.chat.app.console, "   reset path")
+        secure_println(mut h.chat.app.console, "   public <text>")
+        return
+    }
+
+    // else
+    secure_println(mut h.chat.app.console, "   ERROR: unknown command: $cmd")
+}
+
+// The serial part of MyMesh::loop (main.cpp 529-559) with BaseChatMesh::loop's role
+// half (check_loop/flush). The driver runs Dispatcher.r#loop first (Mesh::loop), then
+// this: pending sends are flushed (slice 12b hooks queue intents), the text timeout
+// check runs (BaseChatMesh::loop order), then the serial line is assembled:
+//  - len = strlen(command) each pass, defensive clamp at sizeof(command);
+//  - bytes are consumed while available and len < sizeof(command)-1;
+//  - '\n' is not stored, every byte is echoed through Serial.print(c);
+//  - a full buffer (len == 521) gets '\r' at [520] and NUL at [521] (the 521st byte
+//    is dropped and the line is handled with 520 characters);
+//  - a trailing '\r' terminates the line, is replaced by NUL, handleCommand runs and
+//    command[0] is reset.
+pub fn SecureChatRole.poll_console<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher) {
+    let len: u64 = secure_c_len_bytes(h.chat.app.cmd_buf[0u64..SECURE_CHAT_COMMAND_CAPACITY])
+    let n: u64 = len
+    if n >= SECURE_CHAT_COMMAND_CAPACITY {
+        h.chat.app.cmd_buf[0u64] = 0u8
+        n = 0u64
+    }
+    while h.chat.app.console.available() > 0u64 && n < SECURE_CHAT_COMMAND_CAPACITY - 1u64 {
+        let c: u8 = h.chat.app.console.read()
+        if c != 10u8 {
+            h.chat.app.cmd_buf[n] = c
+            n += 1u64
+            h.chat.app.cmd_buf[n] = 0u8
+        }
+        h.chat.app.console.write_byte(c)
+    }
+    if n == SECURE_CHAT_COMMAND_CAPACITY - 1u64 {
+        h.chat.app.cmd_buf[SECURE_CHAT_COMMAND_CAPACITY - 2u64] = 13u8
+        h.chat.app.cmd_buf[SECURE_CHAT_COMMAND_CAPACITY - 1u64] = 0u8
+    }
+    if n > 0u64 && h.chat.app.cmd_buf[n - 1u64] == 13u8 {
+        h.chat.app.cmd_buf[n - 1u64] = 0u8
+        let line: str = (std.text.from_utf8_slice(h.chat.app.cmd_buf[0u64..n - 1u64]) ?? "").clone()
+        SecureChatRole.handle_command(mut h, mut m, mut d, line)
+        h.chat.app.cmd_buf[0u64] = 0u8
+    }
+}
+
+// Save /contacts when a callback asked for it (onDiscoveredContact,
+// onContactPathUpdated). Called by the role hooks right after BaseChatMesh returns
+// and once at the end of the loop pass.
+priv fn secure_flush_contacts<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>) {
+    if h.chat.app.contacts_dirty {
+        let _ = SecureChatRole.save_contacts(mut h)
+        h.chat.app.contacts_dirty = false
+    }
+}
+
+// The role half of MyMesh::loop: flush the pending BaseChatMesh sends, run the
+// text-send timeout check, assemble the serial command line, then save dirty
+// contacts. The driver calls SecureChatNode.r#loop (Dispatcher loop first).
+pub fn SecureChatRole.r#loop<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher) {
+    SecureChatRole.sync(mut h)
+    meshblood.core.BaseChatMesh.flush_pending(mut h.chat, mut m, mut d)
+    meshblood.core.BaseChatMesh.check_loop(mut h.chat)
+    SecureChatRole.poll_console(mut h, mut m, mut d)
+    secure_flush_contacts(mut h)
+}
+
+// Stage the sender/peer contact for callbacks whose ChatMeshApp signature only
+// carries the index (onMessageRecv reads from.name; onContactPathUpdated reads
+// contact.name and the new out_path_len). Mirrors slice 18's companion staging.
+priv fn secure_stage_contact<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
+    mut h: SecureChatRole<G, C, M, A, F, K, Q>, peer: i64) -> i64 {
+    if peer < 0i64 || peer >= meshblood.core.MAX_SEARCH_RESULTS.to_i64() { return -1i64 }
+    let idx: i64 = h.chat.matching_peer_indexes[peer.to_u64()]
+    if idx < 0i64 || idx >= h.chat.num_contacts { return -1i64 }
+    let c: meshblood.core.ContactInfo = h.chat.contacts[idx.to_u64()]
+    h.chat.app.callback_contact = c
+    idx
+}
+
+// ── MeshHooks: MyMesh overrides allowPacketForward (true) and delegates the rest to
+// BaseChatMesh, like the upstream class. ───────────────────────────────────────
+
+impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole> meshblood.core.MeshHooks for SecureChatRole<G, C, M, A, F, K, Q> {
+    // bool MyMesh::allowPacketForward(const mesh::Packet*) { return true; }
+    fn allow_packet_forward(h: Self, pkt: meshblood.core.Packet) -> bool { true }
+
+    // BaseChatMesh inherits the Mesh::getRetransmitDelay default body.
+    fn get_retransmit_delay(mut h: Self, pkt: meshblood.core.Packet) -> u32 {
+        h.chat.get_retransmit_delay(pkt)
+    }
+
+    // Mesh::getDirectRetransmitDelay default 0.
+    fn get_direct_retransmit_delay(mut h: Self, pkt: meshblood.core.Packet) -> u32 {
+        h.chat.get_direct_retransmit_delay(pkt)
+    }
+
+    // Mesh::getExtraAckTransmitCount default 0.
+    fn get_extra_ack_transmit_count(h: Self) -> u8 {
+        h.chat.get_extra_ack_transmit_count()
+    }
+
+    fn filter_recv_flood_packet(mut h: Self, pkt: meshblood.core.Packet) -> bool {
+        h.chat.filter_recv_flood_packet(pkt)
+    }
+
+    fn search_peers_by_hash(mut h: Self, hash: [u8]) -> i64 {
+        h.chat.search_peers_by_hash(hash)
+    }
+
+    fn get_peer_shared_secret(mut h: Self, mut dest_secret: [u8], peer_idx: i64) {
+        h.chat.get_peer_shared_secret(mut dest_secret, peer_idx)
+    }
+
+    // BaseChatMesh::onPeerDataRecv. The sender contact is staged for onMessageRecv.
+    fn on_peer_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8]) {
+        let _ = secure_stage_contact(mut h, sender_idx)
+        h.chat.on_peer_data_recv(mut pkt, typ, sender_idx, secret, data)
+        h.chat.app.callback_contact = meshblood.core.ContactInfo.new()
+    }
+
+    fn on_trace_recv(mut h: Self, mut pkt: meshblood.core.Packet, tag: u32, auth_code: u32, flags: u8, path_snrs: [u8], path_hashes: [u8], path_len: u8) {}
+
+    // BaseChatMesh::onPeerPathRecv. callback_path_len carries the path length the
+    // base helper stores (Packet.copy_path returns path_len for a valid encoding).
+    fn on_peer_path_recv(mut h: Self, mut pkt: meshblood.core.Packet, sender_idx: i64, secret: [u8], path: [u8], path_len: u8, extra_type: u8, extra: [u8]) -> bool {
+        let _ = secure_stage_contact(mut h, sender_idx)
+        h.chat.app.callback_path_len = path_len
+        let ok: bool = h.chat.on_peer_path_recv(mut pkt, sender_idx, secret, path, path_len, extra_type, extra)
+        h.chat.app.callback_contact = meshblood.core.ContactInfo.new()
+        h.chat.app.callback_path_len = 0u8
+        secure_flush_contacts(mut h)
+        ok
+    }
+
+    // BaseChatMesh::onAdvertRecv: the callbacks mark contacts_dirty, so the file is
+    // rewritten as soon as the base call returns (upstream saveContacts inside
+    // onDiscoveredContact) and the parsed table is left as BaseChatMesh wrote it.
+    fn on_advert_recv(mut h: Self, mut pkt: meshblood.core.Packet, id: meshblood.core.Identity, timestamp: u32, app_data: [u8]) {
+        h.chat.on_advert_recv(mut pkt, id, timestamp, app_data)
+        secure_flush_contacts(mut h)
+    }
+
+    // Mesh/BaseChatMesh defaults: empty.
+    fn on_anon_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, secret: [u8], sender: meshblood.core.Identity, data: [u8]) {}
+    fn on_path_recv(mut h: Self, mut pkt: meshblood.core.Packet, sender: meshblood.core.Identity, path: [u8], path_len: u8, extra_type: u8, extra: [u8]) {}
+    fn on_control_data_recv(mut h: Self, mut pkt: meshblood.core.Packet) {}
+    fn on_raw_data_recv(mut h: Self, mut pkt: meshblood.core.Packet) {}
+
+    fn search_channels_by_hash(mut h: Self, hash: [u8], mut channels: [meshblood.core.GroupChannel], max_matches: i64) -> i64 {
+        h.chat.search_channels_by_hash(hash, mut channels, max_matches)
+    }
+
+    fn on_group_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, typ: u8, channel: meshblood.core.GroupChannel, data: [u8]) {
+        h.chat.on_group_data_recv(mut pkt, typ, channel, data)
+    }
+
+    // BaseChatMesh::onAckRecv: processAck runs (and prints the round trip); the
+    // upstream return-NULL keeps txt_send_timeout running.
+    fn on_ack_recv(mut h: Self, mut pkt: meshblood.core.Packet, ack_crc: u32) {
+        h.chat.on_ack_recv(mut pkt, ack_crc)
+    }
+}
+
+// ── HostServices (the role owns rng/clock/manager through BaseChatMesh) ──────
+
+impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole> meshblood.core.HostServices for SecureChatRole<G, C, M, A, F, K, Q> {
+    fn now_ms(mut s: Self) -> u64 { s.chat.now_ms() }
+    fn rng_next_int(mut s: Self, min: u32, max: u32) -> u32 { s.chat.rng_next_int(min, max) }
+    fn rng_random(mut s: Self, mut dest: [u8]) { s.chat.rng_random(mut dest) }
+    fn pkt_alloc(mut s: Self) -> Option<meshblood.core.Packet> { s.chat.pkt_alloc() }
+    fn pkt_free(mut s: Self, move pkt: meshblood.core.Packet) { s.chat.pkt_free(move pkt) }
+    fn pkt_queue_outbound(mut s: Self, move pkt: meshblood.core.Packet, priority: u8, scheduled_for: u64) { s.chat.pkt_queue_outbound(move pkt, priority, scheduled_for) }
+    fn pkt_next_outbound(mut s: Self, now: u64) -> Option<meshblood.core.Packet> { s.chat.pkt_next_outbound(now) }
+    fn pkt_outbound_count(mut s: Self, now: u64) -> i64 { s.chat.pkt_outbound_count(now) }
+    fn pkt_queue_inbound(mut s: Self, move pkt: meshblood.core.Packet, scheduled_for: u64) { s.chat.pkt_queue_inbound(move pkt, scheduled_for) }
+    fn pkt_next_inbound(mut s: Self, now: u64) -> Option<meshblood.core.Packet> { s.chat.pkt_next_inbound(now) }
+}
+
+// ── Driver: DispatcherHost (Mesh::virtual overrides) + Mesh sibling ──────────
+
+pub struct SecureChatHost<G: meshblood.core.Rng + Discard, C: meshblood.core.MillisecondClock + Discard, M: meshblood.core.PacketManager + Discard, A: meshblood.core.AirtimeEstimator + Discard, F: meshblood.core.FileStore + Discard, K: SecureChatClock + Discard, Q: SecureChatConsole + Discard, T: meshblood.core.MeshTables> {
+    pub role: SecureChatRole<G, C, M, A, F, K, Q>,
+    pub mesh: meshblood.core.Mesh<T>
+}
+
+impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables> meshblood.core.DispatcherHost for SecureChatHost<G, C, M, A, F, K, Q, T> {
+    fn on_recv_packet(mut h: Self, mut d: meshblood.core.Dispatcher, mut pkt: meshblood.core.Packet) -> u32 {
+        meshblood.core.Mesh.on_recv_packet(mut h.mesh, mut h.role, mut d, mut pkt)
+    }
+
+    // Upstream Mesh does not log packets (empty defaults).
+    fn log_rx_raw(mut h: Self, snr: f32, rssi: f32, raw: [u8], len: i64) {}
+    fn log_rx(mut h: Self, pkt: meshblood.core.Packet, len: i64, score: f32) {}
+    fn log_tx(mut h: Self, pkt: meshblood.core.Packet, len: i64) {}
+    fn log_tx_fail(mut h: Self, pkt: meshblood.core.Packet, len: i64) {}
+
+    // float MyMesh::getAirtimeBudgetFactor() const { return _prefs.airtime_factor; }
+    fn get_airtime_budget_factor(h: Self) -> f32 {
+        h.role.chat.app.prefs.airtime_factor
+    }
+
+    // int MyMesh::calcRxDelay(float score, uint32_t air_time) const { return 0; }
+    fn calc_rx_delay(h: Self, score: f32, air_time: u32) -> i64 { 0i64 }
+
+    // Mesh::getCADFailRetryDelay: _rng->nextInt(1, 4) * 120 (not overridden).
+    fn get_cad_fail_retry_delay(mut h: Self) -> u32 {
+        h.role.rng_next_int(1u32, 4u32) * 120u32
+    }
+
+    fn get_cad_fail_max_duration(h: Self) -> u32 { meshblood.core.default_cad_fail_max_duration() }
+    fn get_interference_threshold(h: Self) -> i64 { meshblood.core.default_interference_threshold() }
+    fn get_cad_enabled(h: Self) -> bool { meshblood.core.default_cad_enabled() }
+    fn get_agc_reset_interval(h: Self) -> u32 { meshblood.core.default_agc_reset_interval() }
+    fn get_duty_cycle_window_ms(h: Self) -> u64 { meshblood.core.default_duty_cycle_window_ms() }
+}
+
+impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables> meshblood.core.HostServices for SecureChatHost<G, C, M, A, F, K, Q, T> {
+    fn now_ms(mut s: Self) -> u64 { s.role.now_ms() }
+    fn rng_next_int(mut s: Self, min: u32, max: u32) -> u32 { s.role.rng_next_int(min, max) }
+    fn rng_random(mut s: Self, mut dest: [u8]) { s.role.rng_random(mut dest) }
+    fn pkt_alloc(mut s: Self) -> Option<meshblood.core.Packet> { s.role.pkt_alloc() }
+    fn pkt_free(mut s: Self, move pkt: meshblood.core.Packet) { s.role.pkt_free(move pkt) }
+    fn pkt_queue_outbound(mut s: Self, move pkt: meshblood.core.Packet, priority: u8, scheduled_for: u64) { s.role.pkt_queue_outbound(move pkt, priority, scheduled_for) }
+    fn pkt_next_outbound(mut s: Self, now: u64) -> Option<meshblood.core.Packet> { s.role.pkt_next_outbound(now) }
+    fn pkt_outbound_count(mut s: Self, now: u64) -> i64 { s.role.pkt_outbound_count(now) }
+    fn pkt_queue_inbound(mut s: Self, move pkt: meshblood.core.Packet, scheduled_for: u64) { s.role.pkt_queue_inbound(move pkt, scheduled_for) }
+    fn pkt_next_inbound(mut s: Self, now: u64) -> Option<meshblood.core.Packet> { s.role.pkt_next_inbound(now) }
+}
+
+// ── SecureChatNode: role + Mesh + Dispatcher + Radio, the main.cpp driver ─────
+
+pub struct SecureChatNode<G: meshblood.core.Rng + Discard, C: meshblood.core.MillisecondClock + Discard, M: meshblood.core.PacketManager + Discard, A: meshblood.core.AirtimeEstimator + Discard, F: meshblood.core.FileStore + Discard, K: SecureChatClock + Discard, Q: SecureChatConsole + Discard, T: meshblood.core.MeshTables + Discard, R: meshblood.core.Radio + Discard> {
+    pub host: SecureChatHost<G, C, M, A, F, K, Q, T>,
+    pub d: meshblood.core.Dispatcher,
+    pub radio: R
+}
+
+pub fn SecureChatNode.new<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(
+    move role: SecureChatRole<G, C, M, A, F, K, Q>, move tables: T, move radio: R) -> SecureChatNode<G, C, M, A, F, K, Q, T, R> {
+    let m = meshblood.core.Mesh.new(move tables)
+    m.self_id = role.chat.self_id.clone()
+    let host = SecureChatHost { role: role, mesh: m }
+    SecureChatNode { host: host, d: meshblood.core.Dispatcher.new(0u64), radio: radio }
+}
+
+// Upstream order: Dispatcher.begin (Mesh::begin) then MyMesh::begin (identity,
+// prefs, contacts, Public channel). The node keeps mesh.self_id on the role identity
+// so Mesh routing and advert verification see the generated key.
+pub fn SecureChatNode.begin<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(
+    mut n: SecureChatNode<G, C, M, A, F, K, Q, T, R>) {
+    meshblood.core.Dispatcher.begin(mut n.d, mut n.host, mut n.radio)
+    SecureChatRole.begin(mut n.host.role)
+    let id: meshblood.core.LocalIdentity = n.host.role.chat.self_id.clone()
+    n.host.mesh.self_id = id
+    SecureChatNode.sync(mut n)
+}
+
+pub fn SecureChatNode.sync<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(
+    mut n: SecureChatNode<G, C, M, A, F, K, Q, T, R>) {
+    SecureChatRole.sync(mut n.host.role)
+    let id: meshblood.core.LocalIdentity = n.host.role.chat.self_id.clone()
+    n.host.mesh.self_id = id
+}
+
+// main.cpp loop(): the_mesh.loop() (Dispatcher loop + BaseChatMesh loop) then the
+// serial command handling. rtc_clock.tick() and the external watchdog stay in the M5
+// driver after this call.
+pub fn SecureChatNode.r#loop<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(
+    mut n: SecureChatNode<G, C, M, A, F, K, Q, T, R>) {
+    SecureChatNode.sync(mut n)
+    meshblood.core.Dispatcher.r#loop(mut n.d, mut n.host, mut n.radio)
+    SecureChatRole.r#loop(mut n.host.role, mut n.host.mesh, mut n.d)
+}
+
+// Driver convenience for the console line path (poll_console calls the same
+// handler). Useful to feed a complete command from an M5 shell binding.
+pub fn SecureChatNode.handle_command<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(
+    mut n: SecureChatNode<G, C, M, A, F, K, Q, T, R>, command: str) {
+    SecureChatRole.handle_command(mut n.host.role, mut n.host.mesh, mut n.d, command)
+}

@@ -737,6 +737,8 @@ pub struct SensorMesh<F: meshblood.core.FileStore + SensorFileOps + Discard, B: 
     pub identity_dir: str,
     pub default_flood_scope_name: str,
     pub advert_on_boot: bool,
+    pub display_class: bool,
+    pub has_external_watchdog: bool,
     pub app: P,
     pub pending_sends: Vec<SensorSend>,
     pub pending_ops: Vec<u8>,
@@ -837,6 +839,8 @@ pub fn SensorMesh.new_with_options<F: meshblood.core.FileStore + SensorFileOps, 
         identity_dir: identity_dir.clone(),
         default_flood_scope_name: default_flood_scope_name.clone(),
         advert_on_boot: true,   // platformio.ini: ENABLE_ADVERT_ON_BOOT=1
+        display_class: false,
+        has_external_watchdog: false,
         app: app,
         pending_sends: [],
         pending_ops: [],
@@ -3227,4 +3231,28 @@ impl<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.cor
     fn pkt_next_inbound(mut s: Self, now: u64) -> Option<meshblood.core.Packet> {
         s.mgr.get_next_inbound(now)
     }
+}
+
+// examples/simple_sensor/main.cpp: loop after the serial CLI pass.
+pub trait SensorAppPlatform {
+    fn board_loop(mut p: Self);
+    fn sensors_loop(mut p: Self);
+    fn ui_loop(mut p: Self);
+    fn rtc_tick(mut p: Self);
+    fn watchdog_loop(mut p: Self);
+}
+
+// M5: first drain and echo the SensorConsole.read prefix, dispatch any command
+// with sender timestamp zero and write SensorConsole.format_reply.
+pub fn SensorMesh.app_step<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats, P: SensorApp, T: meshblood.core.MeshTables, R: SensorAppPlatform + meshblood.core.Radio>(
+    mut n: meshblood.core.MeshNode<SensorMesh<F, B, S, K, G, C, M, A, D, P>, T, R>) {
+    n.radio.board_loop()
+    SensorMesh.sync_radio(mut n.host.role, n.radio)
+    meshblood.core.MeshNode.r#loop(mut n)
+    let _ = SensorMesh.r#loop(mut n.host.role, mut n.host.mesh, mut n.d)
+    SensorMesh.flush(mut n.host.role, mut n.host.mesh, mut n.d)
+    n.radio.sensors_loop()
+    if n.host.role.display_class { n.radio.ui_loop() }
+    n.radio.rtc_tick()
+    if n.host.role.has_external_watchdog { n.radio.watchdog_loop() }
 }

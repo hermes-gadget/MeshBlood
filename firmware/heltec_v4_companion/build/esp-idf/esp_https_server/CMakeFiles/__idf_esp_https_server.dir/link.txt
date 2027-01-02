@@ -1,2 +1,0 @@
-llvm-ar qc libesp_https_server.a CMakeFiles/__idf_esp_https_server.dir/src/https_server.c.obj
-llvm-ranlib libesp_https_server.a

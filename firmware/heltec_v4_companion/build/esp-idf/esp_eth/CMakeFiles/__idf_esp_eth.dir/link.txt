@@ -1,2 +1,0 @@
-llvm-ar qc libesp_eth.a CMakeFiles/__idf_esp_eth.dir/src/esp_eth.c.obj CMakeFiles/__idf_esp_eth.dir/src/phy/esp_eth_phy_802_3.c.obj CMakeFiles/__idf_esp_eth.dir/src/esp_eth_netif_glue.c.obj
-llvm-ranlib libesp_eth.a

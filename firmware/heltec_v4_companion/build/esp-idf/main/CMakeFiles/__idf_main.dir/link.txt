@@ -1,2 +1,0 @@
-llvm-ar qc libmain.a CMakeFiles/__idf_main.dir/main.c.obj
-llvm-ranlib libmain.a

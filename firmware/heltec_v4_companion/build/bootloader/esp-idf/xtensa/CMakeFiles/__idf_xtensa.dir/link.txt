@@ -1,2 +1,0 @@
-llvm-ar qc libxtensa.a CMakeFiles/__idf_xtensa.dir/eri.c.obj CMakeFiles/__idf_xtensa.dir/xt_trax.c.obj
-llvm-ranlib libxtensa.a

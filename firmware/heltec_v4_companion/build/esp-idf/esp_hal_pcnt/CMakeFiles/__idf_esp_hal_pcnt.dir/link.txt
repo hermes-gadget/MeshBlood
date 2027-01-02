@@ -1,2 +1,0 @@
-llvm-ar qc libesp_hal_pcnt.a CMakeFiles/__idf_esp_hal_pcnt.dir/pcnt_hal.c.obj CMakeFiles/__idf_esp_hal_pcnt.dir/esp32s3/pcnt_periph.c.obj
-llvm-ranlib libesp_hal_pcnt.a

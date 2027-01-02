@@ -1,2 +1,0 @@
-llvm-ar qc libesp_hal_clock.a CMakeFiles/__idf_esp_hal_clock.dir/esp32s3/clk_tree_hal.c.obj
-llvm-ranlib libesp_hal_clock.a

@@ -1,2 +1,0 @@
-llvm-ar qc libesp_ringbuf.a CMakeFiles/__idf_esp_ringbuf.dir/ringbuf.c.obj
-llvm-ranlib libesp_ringbuf.a

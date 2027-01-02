@@ -1,2 +1,0 @@
-llvm-ar qc libprotobuf-c.a "CMakeFiles/__idf_protobuf-c.dir/protobuf-c/protobuf-c/protobuf-c.c.obj"
-llvm-ranlib libprotobuf-c.a

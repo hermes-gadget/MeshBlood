@@ -1,2 +1,0 @@
-llvm-ar qc libhttp_parser.a CMakeFiles/__idf_http_parser.dir/http_parser.c.obj
-llvm-ranlib libhttp_parser.a

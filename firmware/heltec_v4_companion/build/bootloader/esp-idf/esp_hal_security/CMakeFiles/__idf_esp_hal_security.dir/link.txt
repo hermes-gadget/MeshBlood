@@ -1,2 +1,0 @@
-llvm-ar qc libesp_hal_security.a CMakeFiles/__idf_esp_hal_security.dir/mpu_hal.c.obj
-llvm-ranlib libesp_hal_security.a

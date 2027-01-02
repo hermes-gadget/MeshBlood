@@ -1,2 +1,0 @@
-llvm-ar qc libesp_event.a CMakeFiles/__idf_esp_event.dir/default_event_loop.c.obj CMakeFiles/__idf_esp_event.dir/esp_event.c.obj CMakeFiles/__idf_esp_event.dir/esp_event_private.c.obj
-llvm-ranlib libesp_event.a

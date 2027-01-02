@@ -1,2 +1,0 @@
-llvm-ar qc libmicro-ecc.a "CMakeFiles/__idf_micro-ecc.dir/uECC_verify_antifault.c.obj"
-llvm-ranlib libmicro-ecc.a

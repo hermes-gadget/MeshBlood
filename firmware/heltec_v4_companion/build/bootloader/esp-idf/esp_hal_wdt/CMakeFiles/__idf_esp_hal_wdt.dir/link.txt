@@ -1,2 +1,0 @@
-llvm-ar qc libesp_hal_wdt.a CMakeFiles/__idf_esp_hal_wdt.dir/esp32s3/mwdt_periph.c.obj CMakeFiles/__idf_esp_hal_wdt.dir/rom_patch.c.obj CMakeFiles/__idf_esp_hal_wdt.dir/xt_wdt_hal.c.obj
-llvm-ranlib libesp_hal_wdt.a

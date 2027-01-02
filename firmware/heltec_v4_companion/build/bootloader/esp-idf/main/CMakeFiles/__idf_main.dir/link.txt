@@ -1,2 +1,0 @@
-llvm-ar qc libmain.a CMakeFiles/__idf_main.dir/bootloader_start.c.obj
-llvm-ranlib libmain.a

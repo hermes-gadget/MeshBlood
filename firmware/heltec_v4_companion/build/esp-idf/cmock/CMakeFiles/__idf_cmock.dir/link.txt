@@ -1,2 +1,0 @@
-llvm-ar qc libcmock.a CMakeFiles/__idf_cmock.dir/CMock/src/cmock.c.obj
-llvm-ranlib libcmock.a

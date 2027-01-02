@@ -15,6 +15,12 @@ pub const COMPANION_CONTACT_LIMIT: u64 = COMPANION_MAX_CONTACTS
 pub const COMPANION_CHANNEL_LIMIT: u64 = 40u64
 
 pub trait DataStoreHost {
+    // A failed image read latches the corresponding save barrier. Only a
+    // complete restore (including any staged edits) may release it.
+    fn contacts_pending(h: Self) -> bool;
+    fn channels_pending(h: Self) -> bool;
+    fn restore_contact_image(mut h: Self, move source: Option<Vec<u8>>) -> Option<u64>;
+    fn restore_channel_image(mut h: Self, move source: Option<Vec<u8>>) -> Option<u64>;
     fn contact_capacity(h: Self) -> u64;
     fn on_contact_loaded(mut h: Self, contact: meshblood.core.ContactInfo) -> bool;
     fn get_contact_for_save(h: Self, idx: u32, mut contact: meshblood.core.ContactInfo) -> bool;
@@ -95,11 +101,16 @@ pub fn CompanionDataStore.load_main_identity<F: meshblood.core.FileStore>(s: Com
     meshblood.core.LocalIdentity.read_from_stream(mut id, mut stream)
 }
 
+pub fn companion_offline_identity_pending<F: meshblood.core.FileStore + CompanionFileOps>(fs: F) -> bool {
+    !fs.secondary_available() && fs.exists("/_main.id.pending")
+}
+
 // Before a new root identity can commit, retire any replayable source.
 // Never delete an uncopied identity: require the same full image on primary.
 priv fn companion_retire_identity<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F) -> bool {
     // A subsequent boot without ExtraFS cannot retire a known stale copy.
-    if !fs.secondary_available() { return !fs.exists("/_main.id.pending") }
+    if companion_offline_identity_pending(fs) { return false }
+    if !fs.secondary_available() { return true }
     if !fs.secondary_exists("/_main.id") { return true }
     let .Some(old) = companion_root_image(mut fs, "/_main.id", 128u64, true) else { return false }
     let .Some(saved) = companion_root_image(mut fs, "/_main.id", 128u64, false) else { return false }
@@ -296,22 +307,26 @@ pub fn companion_channel_image_from_file<F: meshblood.core.FileStore + Companion
     companion_table_image(mut fs, COMPANION_CHANNEL_FILE)
 }
 
-pub fn CompanionDataStore.load_contacts<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, mut host: H) -> u64 {
-    let .Some(bytes) = companion_contact_image_from_file(mut fs) else { return 0u64 }
-    companion_read_contacts(mut host, bytes.view_of())
+// Some counts accepted source records, excluding staged additions. Missing
+// and empty files yield Some(0); None must not authorize a replacement.
+pub fn CompanionDataStore.load_contacts<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, mut host: H) -> Option<u64> {
+    let source = companion_contact_image_from_file(mut fs)
+    host.restore_contact_image(move source)
 }
 
-pub fn CompanionDataStore.load_channels<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, mut host: H) -> u64 {
-    let .Some(bytes) = companion_channel_image_from_file(mut fs) else { return 0u64 }
-    companion_read_channels(mut host, bytes.view_of())
+pub fn CompanionDataStore.load_channels<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, mut host: H) -> Option<u64> {
+    let source = companion_channel_image_from_file(mut fs)
+    host.restore_channel_image(move source)
 }
 
 pub fn CompanionDataStore.save_contacts<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, host: H, keep: |meshblood.core.ContactInfo| -> bool) -> bool {
+    if host.contacts_pending() { return false }
     let bytes = companion_contacts_image(host, keep)
     companion_write_data(mut fs, COMPANION_CONTACT_FILE, bytes.view_of())
 }
 
 pub fn CompanionDataStore.save_channels<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, host: H) -> bool {
+    if host.channels_pending() { return false }
     let bytes = companion_channels_image(host)
     companion_write_data(mut fs, COMPANION_CHANNEL_FILE, bytes.view_of())
 }

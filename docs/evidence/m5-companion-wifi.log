@@ -1,0 +1,86 @@
+M5 Heltec V4 companion Wi-Fi firmware (env heltec_v4_companion_wifi)
+Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (KCT8103L FEM), /dev/ttyACM0 on
+hermes-portable. RF transmit refused for the LoRa path (DeviceRadio allowlist empty).
+
+Provenance:
+  MeshBlood: branch m5-heltec-companion-wip at 246ba31 + this slice's working tree
+  compiler/std store: /tmp/blood-m5h2, /tmp/stdstore-m5h2 (Blood-ESP32 main 1c8f0842b)
+  app: firmware/heltec_v4_companion_wifi/build/meshblood_companion_wifi.bin
+       2,860,368 bytes  MD5 35611327271e885aca4b3efc5ffd9c95
+       (repo default build: build_wifi_ssid "myssid" / build_wifi_pwd "mypwd" placeholders,
+        matching the upstream heltec_v4_companion_radio_wifi -D WIFI_SSID/WIFI_PWD defaults;
+        the lab SSID/password used on the bench board live only in the device's NVS prefs
+        (set with CLI `set wifi.ssid` / `set wifi.pwd` over the TCP link) - not in the repo.)
+
+What this adds (Blood):
+  - src/platform/serial_wifi.blood: upstream helpers/wifi/SerialWifiInterface state
+    machine (enable/disable, 4-deep send queue, '>' prefixed TX frames, '<' RX frames,
+    header parse, oversize/other-type skip, RX buffer) implementing BaseSerialInterface
+    + CompanionSerialEndpoint, plus the shadow/live serial_wifi_service (bind TCP
+    server, accept replacing old client, flush head TX frame, read socket bytes,
+    -1 drops connected) and serial_wifi_service_multi over MultiSerialInterface.
+  - HeltecV4Platform (src/platform/heltec_v4.blood): wifi_req/ssid/pwd buffers, 8-slot
+    event queue, wifi_link, wifi_ip_buf; CompanionPlatform wifi_* now record the
+    start/disconnect/reconnect request, pop events, report link and IP text;
+    heltec_v4_wifi_service performs the request with the shim, drains the shim event
+    ring and sets wifi_link when got-IP AND the address is readable.
+  - src/platform/companion_wifi_firmware.blood: entry meshblood_firmware_wifi_run
+    (ffi symbol added in package.blood). Companion role with
+    MultiSerialInterface<SerialWifiInterface>; features.wifi_interface=true;
+    companion_begin_multi attaches the Wi-Fi endpoint (port 5000 from mdns_tcp_port);
+    loop pumps the radio (as the USB shell), heltec_v4_wifi_service, the TCP IP copy,
+    serial_wifi_service_multi, CompanionNode.app_step, fs flush. Markers: MB:WIFI
+    began/port, MB:WIFI up ip=, MB:WIFI down, MB:TCP client connected/gone.
+  - DeviceAbi: wifi_start/disconnect/reconnect/take_event/got_ip/ip and
+    tcp_listen/poll_client/read/write. All seven shims gain the ESP-IDF Wi-Fi station +
+    lwIP non-blocking TCP server/client block (events 1=STA_DISCONNECTED, 2=GOT_IP);
+    new firmware/heltec_v4_companion_wifi project (project meshblood_companion_wifi).
+
+Hardware evidence (serial + TCP from the controller):
+  boot (repo-default placeholder build, prefs from NVS):
+    MeshBlood Heltec V4 companion wifi boot (RX on, TX off)
+    MB:RADIO OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 errs=0 ptype=1
+    MB:WIFI began=1 port=5000 feature=1
+    MB:BATT raw=245 mv=4279
+    MB:RX-READY in_rx=1 noise=-70
+    wifi:connected with <lab SSID>, ... ; esp_netif_handlers: sta ip: 192.168.1.214 ...
+    MB:WIFI up ip=192.168.1.214
+  TCP from the controller to 192.168.1.214:5000 (Wi-Fi STA on the lab LAN, routed):
+    frame '<' + len + [22, 3] (CMD_DEVICE_QUERY)  ->  '>' frame len=82
+      RESP_CODE_DEVICE_INFO (13) with the companion info block (build date "3 Dec 2026",
+      "Heltec V4.3 OLED", firmware "v1.19.0")
+    frame '<' + len + [66] + "get name"  -> RESP_CODE_CLI_REPLY "> MB-RPT"
+    frame '<' + len + [66] + "get radio" -> RESP_CODE_CLI_REPLY "> 915.0,250,10,5"
+  serial during the probe: MB:TCP client connected ... MB:TCP client gone
+  Prefs path: CLI frames sent over TCP before the clean rebuild:
+    "set wifi.ssid <lab SSID>" -> "> wifi.ssid is now <lab SSID> (set wifi.pwd too, then reboot)"
+    "set wifi.pwd <lab pwd>"   -> reply ok (value not recorded)
+    "get wifi.ssid" -> "> <lab SSID>" ; "get wifi.enabled" -> "> 1"
+    After flashing the repo-default build (placeholder build flags), the board joined
+    using the saved prefs and answered on TCP (the run above).
+  Reconnect path: one boot showed the first join attempt not authenticated; the role's
+    wifi_needs_reconnect path retried after 10 s (platform wifi_reconnect) and the board
+    then connected (wifi:connected at ~11.9 s) and served TCP - the retry loop works.
+  Observation: the first bootstrapped run right after esptool write_flash did not reach
+    the AP within ~30 s; a DTR/RTS reset then joined in ~2.7 s (sta ip 192.168.1.214) and
+    served TCP - the same first-boot-after-flash behaviour was seen on earlier builds.
+    Not diagnosed; a reset after flashing is part of the capture procedure.
+
+Defect found while bringing this up (same class as Blood-ESP32 issue #17):
+  Calling DeviceAbi.wifi_ip(buf, 20) from a helper `needs` function (platform module)
+  returned the length but the local [u8; 20] stayed zero, so the platform buffer was
+  never filled; the identical call + buffer assignment in the entry shell works
+  (verified with MB:WIFI up ip=192.168.1.214). The IP copy therefore lives in the
+  entry shell. Exact failing half (extern @ptr out write from a needs callee) is noted
+  for Blood-ESP32 follow-up.
+
+Host tests: tests/unit/serial_wifi_tests.blood (5 tests: state/new/begin port, enable
+clears + send-queue 4 deep + MAX_FRAME_SIZE refusal, RX frame parse with partials/junk
+frame type/oversize/invalid header, TX-pending defers RX + disconnect, platform wifi
+start/disconnect/reconnect request, event queue order, link and IP text).
+Unit suite 812/812; lint 0 on the new files.
+
+Not covered: mDNS advertisement (ENABLE_ESP_MDNS build flag; the IDF mDNS component is
+not wired - discovery by service name is absent), BLE transport, companion display UI,
+second TCP client hand-over timing beyond the accept-replaces-client path, Wi-Fi
+coexistence with LoRa RX under load.

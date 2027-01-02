@@ -19,6 +19,9 @@
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "esp_now.h"
+#include "lwip/sockets.h"
+#include <fcntl.h>
+#include <errno.h>
 #include "esp_adc/adc_oneshot.h"
 #include "driver/temperature_sensor.h"
 #include "freertos/FreeRTOS.h"
@@ -194,6 +197,181 @@ int32_t mb_i2c_write(const uint8_t *data, uint32_t len)
         err = i2c_master_transmit(s_i2c_dev, data, len, 100);
     }
     return (int32_t)err;
+}
+
+// Wi-Fi station + TCP server for the companion Wi-Fi transport (SerialWifiInterface).
+// Events are queued as 1 = STA disconnected, 2 = STA got IP; mb_tcp_* expose one
+// non-blocking listening socket and one current client.
+#define MB_WIFI_EV_RING 8
+static bool s_wifi_started = false;
+static esp_netif_t *s_wifi_netif = NULL;
+static volatile uint8_t s_wifi_ev[MB_WIFI_EV_RING];
+static volatile uint16_t s_wifi_ev_head = 0;
+static volatile uint16_t s_wifi_ev_tail = 0;
+static volatile bool s_wifi_got_ip_flag = false;
+static int s_tcp_listen_fd = -1;
+static int s_tcp_client_fd = -1;
+
+static void mb_wifi_push_event(uint8_t ev)
+{
+    uint16_t next = (uint16_t)((s_wifi_ev_head + 1u) % MB_WIFI_EV_RING);
+    if (next == s_wifi_ev_tail) return;
+    s_wifi_ev[s_wifi_ev_head] = ev;
+    s_wifi_ev_head = next;
+}
+
+static void mb_wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    (void)data;
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        s_wifi_got_ip_flag = false;
+        mb_wifi_push_event(1u);
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        s_wifi_got_ip_flag = true;
+        mb_wifi_push_event(2u);
+    }
+}
+
+int32_t mb_wifi_start(const char *ssid, const char *pwd)
+{
+    if (!s_wifi_started) {
+        esp_err_t err = esp_netif_init();
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return (int32_t)err;
+        err = esp_event_loop_create_default();
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return (int32_t)err;
+        s_wifi_netif = esp_netif_create_default_wifi_sta();
+        if (!s_wifi_netif) return -2;
+        wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+        err = esp_wifi_init(&cfg);
+        if (err != ESP_OK) return (int32_t)err;
+        esp_wifi_set_storage(WIFI_STORAGE_RAM);
+        esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, mb_wifi_event_handler, NULL);
+        esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, mb_wifi_event_handler, NULL);
+        err = esp_wifi_set_mode(WIFI_MODE_STA);
+        if (err != ESP_OK) return (int32_t)err;
+        err = esp_wifi_start();
+        if (err != ESP_OK) return (int32_t)err;
+        s_wifi_started = true;
+    }
+    wifi_config_t wc;
+    memset(&wc, 0, sizeof(wc));
+    size_t sl = strlen(ssid);
+    if (sl > sizeof(wc.sta.ssid)) sl = sizeof(wc.sta.ssid);
+    memcpy(wc.sta.ssid, ssid, sl);
+    size_t pl = strlen(pwd);
+    if (pl > sizeof(wc.sta.password)) pl = sizeof(wc.sta.password);
+    memcpy(wc.sta.password, pwd, pl);
+    wc.sta.threshold.authmode = pl > 0 ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &wc);
+    if (err != ESP_OK) return (int32_t)err;
+    s_wifi_got_ip_flag = false;
+    return (int32_t)esp_wifi_connect();
+}
+
+int32_t mb_wifi_disconnect(void)
+{
+    if (!s_wifi_started) return 0;
+    return (int32_t)esp_wifi_disconnect();
+}
+
+int32_t mb_wifi_reconnect(void)
+{
+    if (!s_wifi_started) return -1;
+    esp_wifi_disconnect();
+    return (int32_t)esp_wifi_connect();
+}
+
+int32_t mb_wifi_take_event(void)
+{
+    if (s_wifi_ev_tail == s_wifi_ev_head) return 0;
+    uint8_t ev = s_wifi_ev[s_wifi_ev_tail];
+    s_wifi_ev_tail = (uint16_t)((s_wifi_ev_tail + 1u) % MB_WIFI_EV_RING);
+    return (int32_t)ev;
+}
+
+int32_t mb_wifi_got_ip(void)
+{
+    return s_wifi_got_ip_flag ? 1 : 0;
+}
+
+int32_t mb_wifi_ip(uint8_t *out, uint32_t cap)
+{
+    if (!s_wifi_netif) return -1;
+    esp_netif_ip_info_t info;
+    memset(&info, 0, sizeof(info));
+    if (esp_netif_get_ip_info(s_wifi_netif, &info) != ESP_OK) return -1;
+    if (info.ip.addr == 0) return -1;
+    char buf[20];
+    snprintf(buf, sizeof(buf), IPSTR, IP2STR(&info.ip));
+    size_t n = strlen(buf);
+    if (n + 1u > cap) return -1;
+    memcpy(out, buf, n + 1u);
+    return (int32_t)n;
+}
+
+int32_t mb_tcp_listen(uint32_t port)
+{
+    if (s_tcp_listen_fd >= 0) return 0;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    int on = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    sa.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) { close(fd); return -2; }
+    if (listen(fd, 1) != 0) { close(fd); return -3; }
+    int fl = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    s_tcp_listen_fd = fd;
+    return 0;
+}
+
+int32_t mb_tcp_poll_client(void)
+{
+    if (s_tcp_listen_fd < 0) return 0;
+    struct sockaddr_in ca;
+    socklen_t clen = sizeof(ca);
+    int c = accept(s_tcp_listen_fd, (struct sockaddr *)&ca, &clen);
+    if (c < 0) return 0;
+    if (s_tcp_client_fd >= 0) {
+        close(s_tcp_client_fd);
+        s_tcp_client_fd = -1;
+    }
+    int fl = fcntl(c, F_GETFL, 0);
+    fcntl(c, F_SETFL, fl | O_NONBLOCK);
+    s_tcp_client_fd = c;
+    return 1;
+}
+
+int32_t mb_tcp_read(uint8_t *out, uint32_t cap)
+{
+    if (s_tcp_client_fd < 0) return -1;
+    int n = recv(s_tcp_client_fd, out, cap, 0);
+    if (n > 0) return n;
+    if (n == 0) {
+        close(s_tcp_client_fd);
+        s_tcp_client_fd = -1;
+        return -1;
+    }
+    if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+    close(s_tcp_client_fd);
+    s_tcp_client_fd = -1;
+    return -1;
+}
+
+int32_t mb_tcp_write(const uint8_t *data, uint32_t len)
+{
+    if (s_tcp_client_fd < 0) return -1;
+    int n = send(s_tcp_client_fd, data, len, 0);
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+        return -1;
+    }
+    return n;
 }
 
 int32_t mb_board_init(void)

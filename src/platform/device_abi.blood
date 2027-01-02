@@ -38,5 +38,15 @@ extern service DeviceAbi {
     fn espnow_end() -> i32 = "mb_espnow_end";
     fn espnow_send(@ptr data: [u8], len: u32) -> i32 = "mb_espnow_send";
     fn espnow_recv(@ptr out: [u8], cap: u32) -> i32 = "mb_espnow_recv";
+    fn wifi_start(@ptr ssid: [u8], @ptr pwd: [u8]) -> i32 = "mb_wifi_start";
+    fn wifi_disconnect() -> i32 = "mb_wifi_disconnect";
+    fn wifi_reconnect() -> i32 = "mb_wifi_reconnect";
+    fn wifi_take_event() -> i32 = "mb_wifi_take_event";
+    fn wifi_got_ip() -> i32 = "mb_wifi_got_ip";
+    fn wifi_ip(@ptr out: [u8], cap: u32) -> i32 = "mb_wifi_ip";
+    fn tcp_listen(port: u32) -> i32 = "mb_tcp_listen";
+    fn tcp_poll_client() -> i32 = "mb_tcp_poll_client";
+    fn tcp_read(@ptr out: [u8], cap: u32) -> i32 = "mb_tcp_read";
+    fn tcp_write(@ptr data: [u8], len: u32) -> i32 = "mb_tcp_write";
     fn reboot() = "mb_reboot"
 }

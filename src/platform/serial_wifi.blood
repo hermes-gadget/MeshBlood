@@ -1,0 +1,191 @@
+namespace meshblood.platform;
+
+// Upstream helpers/wifi/SerialWifiInterface.{h,cpp}: TCP frame transport for the
+// companion radio (heltec_v4_companion_radio_wifi). Pure state machine here;
+// the socket side (lwIP TCP server, accept, recv/send) is the DeviceAbi
+// tcp_* transport driven by serial_wifi_service in the shell (shadow/live
+// pattern, same as DeviceSerial).
+//
+// Frame wire format is upstream's serial framing: 3-byte header
+// ('<' for app->radio, '>' for radio->app, uint16 little-endian payload
+// length) followed by the payload. Queues hold FRAME_QUEUE_SIZE (4) frames.
+
+pub const SWIFI_FRAME_QUEUE_SIZE: u64 = 4u64
+pub const SWIFI_RX_CAP: u64 = 8192u64
+
+pub struct SerialWifiInterface {
+    pub enabled: bool,
+    /// deviceConnected in upstream: a client is attached (from the shim socket).
+    pub connected: bool,
+    pub port: u16,
+    /// listen_requested once begin(port) ran; the shim bind is retried by service.
+    pub listening: bool,
+    pub hdr_type: u8,
+    pub hdr_len: u16,
+    pub rx: Vec<u8>,
+    pub send_q: Vec<Vec<u8>>
+}
+
+pub fn SerialWifiInterface.new() -> SerialWifiInterface {
+    SerialWifiInterface {
+        enabled: false, connected: false, port: 0u16, listening: false,
+        hdr_type: 0u8, hdr_len: 0u16, rx: [], send_q: []
+    }
+}
+
+priv fn swi_clear_buffers(mut w: SerialWifiInterface) {
+    w.hdr_type = 0u8
+    w.hdr_len = 0u16
+    w.rx = []
+    w.send_q = []
+}
+
+priv fn swi_drop_front(mut w: SerialWifiInterface, n: u64) {
+    let i: u64 = 0u64
+    while i < n {
+        let _ = w.rx.try_remove(0u64)
+        i += 1u64
+    }
+}
+
+impl meshblood.core.CompanionSerialEndpoint for SerialWifiInterface {
+    // SerialWifiInterface::begin(port): main.cpp hands TCP_PORT; the server bind
+    // is performed by serial_wifi_service once the interface is armed.
+    fn begin(mut p: Self, setup: meshblood.core.CompanionInterfaceSetup) {
+        p.port = setup.tcp_port
+    }
+}
+
+impl meshblood.core.BaseSerialInterface for SerialWifiInterface {
+    // enable(): clears both queues; checkRecvFrame does not test _isEnabled.
+    fn enable(mut w: Self) {
+        if w.enabled { return }
+        w.enabled = true
+        swi_clear_buffers(mut w)
+    }
+
+    fn disable(mut w: Self) { w.enabled = false }
+
+    fn is_enabled(w: Self) -> bool { w.enabled }
+
+    fn is_connected(w: Self) -> bool { w.connected }
+
+    fn r#loop(mut w: Self) { let _ = w }
+
+    fn is_write_busy(w: Self) -> bool {
+        let _ = w
+        false
+    }
+
+    // writeFrame(): refuses frames over MAX_FRAME_SIZE, only queues while a
+    // client is attached, and reports 0 when the 4-deep send queue is full.
+    fn write_frame(mut w: Self, src: [u8], len: u64) -> u64 {
+        if len > meshblood.core.MAX_FRAME_SIZE { return 0u64 }
+        if w.connected && len > 0u64 {
+            if w.send_q.len() >= SWIFI_FRAME_QUEUE_SIZE { return 0u64 }
+            let f: Vec<u8> = []
+            let i: u64 = 0u64
+            while i < len {
+                f.push(src[i])
+                i += 1u64
+            }
+            w.send_q.push(move f)
+            return len
+        }
+        0u64
+    }
+
+    // checkRecvFrame(): upstream order - TX queue first (returns 0 while a queued
+    // frame is still pending, since serial_wifi_service owns the socket write),
+    // then header parse, oversize skip, unexpected-type skip, payload read.
+    fn check_recv_frame(mut w: Self, mut dest: [u8]) -> u64 {
+        if !w.connected { return 0u64 }
+        if w.send_q.len() > 0u64 { return 0u64 }
+        if w.hdr_type == 0u8 || w.hdr_len == 0u16 {
+            if w.rx.len() < 3u64 { return 0u64 }
+            w.hdr_type = w.rx[0u64]
+            w.hdr_len = w.rx[1u64].to_u16() | (w.rx[2u64].to_u16() << 8u16)
+            swi_drop_front(mut w, 3u64)
+        }
+        if w.hdr_type == 0u8 || w.hdr_len == 0u16 { return 0u64 }
+        let payload_len: u64 = w.hdr_len.to_u64()
+        if payload_len > w.rx.len() { return 0u64 }
+        let typ: u8 = w.hdr_type
+        w.hdr_type = 0u8
+        w.hdr_len = 0u16
+        if payload_len > meshblood.core.MAX_FRAME_SIZE {
+            swi_drop_front(mut w, payload_len)
+            return 0u64
+        }
+        if typ != 60u8 {
+            swi_drop_front(mut w, payload_len)
+            return 0u64
+        }
+        let i: u64 = 0u64
+        while i < payload_len {
+            dest[i] = w.rx[i]
+            i += 1u64
+        }
+        swi_drop_front(mut w, payload_len)
+        payload_len
+    }
+}
+
+// Shadow/live service pass (shell): bind the TCP server once, accept a new
+// client (replacing any old one), flush the head queued frame as an upstream
+// '>' frame, and append received socket bytes to the frame buffer. A closed
+// socket (tcp_read returns -1) drops the connected flag.
+pub fn serial_wifi_service(mut w: SerialWifiInterface) needs { DeviceAbi } {
+    if w.port != 0u16 && !w.listening {
+        if DeviceAbi.tcp_listen(w.port.to_u32()) == 0i32 {
+            w.listening = true
+        }
+    }
+    if w.listening {
+        if DeviceAbi.tcp_poll_client() == 1i32 {
+            w.connected = true
+            w.hdr_type = 0u8
+            w.hdr_len = 0u16
+        }
+    }
+    if !w.connected { return }
+    if w.send_q.len() > 0u64 {
+        let f: Vec<u8> = w.send_q[0u64].clone()
+        let pkt: Vec<u8> = []
+        pkt.push(62u8)                       // '>'
+        pkt.push((f.len() & 0xFFu64).to_u8())
+        pkt.push(((f.len() >> 8u64) & 0xFFu64).to_u8())
+        let i: u64 = 0u64
+        while i < f.len() {
+            pkt.push(f[i])
+            i += 1u64
+        }
+        let _ = DeviceAbi.tcp_write(pkt.view_of(), pkt.len().to_u32())
+        let _ = w.send_q.try_remove(0u64)
+    }
+    let tmp: [u8; 256] = [0u8; 256]
+    while w.rx.len() < SWIFI_RX_CAP {
+        let n: i32 = DeviceAbi.tcp_read(tmp, 256u32)
+        if n < 0i32 {
+            w.connected = false
+            break
+        }
+        if n == 0i32 { break }
+        let k: u64 = n.to_u64()
+        let i: u64 = 0u64
+        while i < k {
+            w.rx.push(tmp[i])
+            i += 1u64
+        }
+    }
+}
+
+// Service every SerialWifiInterface held by the companion MultiSerialInterface
+// (the Wi-Fi build registers one endpoint; loop kept general like upstream).
+pub fn serial_wifi_service_multi(mut m: meshblood.core.MultiSerialInterface<SerialWifiInterface>) needs { DeviceAbi } {
+    let i: u64 = 0u64
+    while i < m.entries.len() {
+        serial_wifi_service(mut m.entries[i].instance)
+        i += 1u64
+    }
+}

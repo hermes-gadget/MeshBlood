@@ -30,7 +30,17 @@ pub struct HeltecV4Platform {
     /// Pending LoRa FEM RX gain request for the firmware shell to drive.
     pub lna_request: Option<bool>,
     /// Pending `set radio.rxgain` (SX126x RX boosted gain) request.
-    pub rx_boost_request: Option<bool>
+    pub rx_boost_request: Option<bool>,
+    /// Wi-Fi station state for the companion Wi-Fi transport (main.cpp WiFi
+    /// join/reconnect + link events + local IP), pumped by heltec_v4_wifi_service.
+    /// wifi_req: 0 none, 1 start(ssid,pwd), 2 disconnect, 3 reconnect.
+    pub wifi_req: u8,
+    pub wifi_req_ssid: [u8; 33],
+    pub wifi_req_pwd: [u8; 64],
+    pub wifi_ev: [u8; 8],
+    pub wifi_ev_count: u64,
+    pub wifi_link: bool,
+    pub wifi_ip_buf: [u8; 20]
 }
 
 pub fn HeltecV4Platform.new() -> HeltecV4Platform {
@@ -39,7 +49,9 @@ pub fn HeltecV4Platform.new() -> HeltecV4Platform {
         dynamic_prefs: "", applied: meshblood.core.RadioPrefs.new(), tx_dbm: 0i8,
         seeds: [[0u8; 32]; 16], draws: 0u64, battery: 0u16, now_ms: 0u32, reboot_requested: false, rescue_out: [],
         fem_kct: false, lna_can_control: false, lna_enabled: false, lna_request: Option.None,
-        rx_boost_request: Option.None
+        rx_boost_request: Option.None,
+        wifi_req: 0u8, wifi_req_ssid: [0u8; 33], wifi_req_pwd: [0u8; 64],
+        wifi_ev: [0u8; 8], wifi_ev_count: 0u64, wifi_link: false, wifi_ip_buf: [0u8; 20]
     }
 }
 
@@ -49,6 +61,84 @@ pub fn heltec_v4_batt_mv(adc_mult: f32, raw: u32) -> u16 {
     let mv: f64 = adc_mult.to_f64() * (3.3f64 / 1024.0f64) * raw.to_f64() * 1000.0f64
     mv.to_i64().to_u16()
 }
+
+// main.cpp WiFi.join: record the STA start request with the NUL-terminated
+// ssid/password the shim needs (sources are the NodePrefs buffers or build flags).
+pub fn heltec_v4_wifi_set_request(mut p: HeltecV4Platform, req: u8, ssid: str, pwd: str) {
+    let sn: u64 = std.num.min(ssid.len(), 32u64)
+    let i: u64 = 0u64
+    while i < 33u64 {
+        p.wifi_req_ssid[i] = if i < sn { ssid.byte(i) } else { 0u8 }
+        i += 1u64
+    }
+    let pn: u64 = std.num.min(pwd.len(), 63u64)
+    let j: u64 = 0u64
+    while j < 64u64 {
+        p.wifi_req_pwd[j] = if j < pn { pwd.byte(j) } else { 0u8 }
+        j += 1u64
+    }
+    p.wifi_req = req
+}
+
+// Event queue for platform.wifi_next_event (COMPANION_WIFI_DISCONNECTED / GOT_IP).
+pub fn heltec_v4_wifi_push_event(mut p: HeltecV4Platform, ev: u8) {
+    if p.wifi_ev_count < 8u64 {
+        p.wifi_ev[p.wifi_ev_count] = ev
+        p.wifi_ev_count += 1u64
+    }
+}
+
+pub fn heltec_v4_wifi_pop_event(mut p: HeltecV4Platform) -> u8 {
+    if p.wifi_ev_count == 0u64 { return meshblood.core.COMPANION_WIFI_NO_EVENT }
+    let ev: u8 = p.wifi_ev[0u64]
+    let i: u64 = 1u64
+    while i < p.wifi_ev_count {
+        p.wifi_ev[i - 1u64] = p.wifi_ev[i]
+        i += 1u64
+    }
+    p.wifi_ev_count -= 1u64
+    ev
+}
+
+pub fn heltec_v4_wifi_ip_text(p: HeltecV4Platform) -> str {
+    let n: u64 = 0u64
+    while n < 20u64 && p.wifi_ip_buf[n] != 0u8 {
+        n += 1u64
+    }
+    if n == 0u64 { return "" }
+    std.text.from_utf8_slice(p.wifi_ip_buf[0u64..n]) ?? ""
+}
+
+// Shadow/live Wi-Fi service pass (shell): perform the pending start/disconnect/
+// reconnect with the ESP-IDF shim, drain its link event ring into the platform
+// event queue, and sync the link flag and dotted-quad IP.
+pub fn heltec_v4_wifi_service(mut p: HeltecV4Platform) needs { DeviceAbi } {
+    if p.wifi_req == 1u8 {
+        let _ = DeviceAbi.wifi_start(p.wifi_req_ssid, p.wifi_req_pwd)
+        p.wifi_req = 0u8
+    } else if p.wifi_req == 2u8 {
+        let _ = DeviceAbi.wifi_disconnect()
+        p.wifi_req = 0u8
+    } else if p.wifi_req == 3u8 {
+        let _ = DeviceAbi.wifi_reconnect()
+        p.wifi_req = 0u8
+    }
+    let i: u8 = 0u8
+    while i < 8u8 {
+        let ev: i32 = DeviceAbi.wifi_take_event()
+        if ev == 0i32 { break }
+        heltec_v4_wifi_push_event(mut p, ev.to_u8())
+        i += 1u8
+    }
+    // Got-IP is reported only when the address is readable too (the events and the
+    // netif address can land a pass apart), so wifi_ip() is never empty while up.
+    // The address text itself is copied into wifi_ip_buf by the shell
+    // (heltec_v4_wifi_fill_ip), which is where the shim write lands reliably.
+    let ipb: [u8; 20] = [0u8; 20]
+    let ip_ret: i32 = DeviceAbi.wifi_ip(ipb, 20u32)
+    p.wifi_link = DeviceAbi.wifi_got_ip() == 1i32 && ip_ret > 0i32
+}
+
 
 impl meshblood.core.CompanionPlatform for HeltecV4Platform {
     fn radio_build(p: Self) -> meshblood.core.CompanionRadioBuild {
@@ -113,16 +203,18 @@ impl meshblood.core.CompanionPlatform for HeltecV4Platform {
     fn board_sleep(mut p: Self, seconds: u32) { let _ = seconds }
     fn display_ready(p: Self) -> bool { p.display_ok }
     fn wifi_now_ms(p: Self) -> u32 { p.now_ms }
-    fn wifi_start(mut p: Self, ssid: str, pwd: str) { let _ = ssid
-        let _ = pwd }
-    fn wifi_next_event(mut p: Self) -> u8 { meshblood.core.COMPANION_WIFI_NO_EVENT }
-    fn wifi_disconnect(mut p: Self) {}
-    fn wifi_reconnect(mut p: Self) {}
-    fn wifi_begin_no_block(mut p: Self, ssid: str, pwd: str) { let _ = ssid
-        let _ = pwd }
+    fn wifi_start(mut p: Self, ssid: str, pwd: str) {
+        heltec_v4_wifi_set_request(mut p, 1u8, ssid, pwd)
+    }
+    fn wifi_next_event(mut p: Self) -> u8 { heltec_v4_wifi_pop_event(mut p) }
+    fn wifi_disconnect(mut p: Self) { p.wifi_req = 2u8 }
+    fn wifi_reconnect(mut p: Self) { p.wifi_req = 3u8 }
+    fn wifi_begin_no_block(mut p: Self, ssid: str, pwd: str) {
+        heltec_v4_wifi_set_request(mut p, 1u8, ssid, pwd)
+    }
     fn wifi_set_timeout(mut p: Self, ms: u32) { let _ = ms }
-    fn wifi_connected(mut p: Self) -> bool { false }
-    fn wifi_ip(p: Self) -> str { "" }
+    fn wifi_connected(mut p: Self) -> bool { p.wifi_link }
+    fn wifi_ip(p: Self) -> str { heltec_v4_wifi_ip_text(p) }
     // HeltecV4Board::handleCommand: LoRa FEM RX gain (LNA control).
     fn cli_variant(mut p: Self, command: str, sender_timestamp: u32, mut prefs: meshblood.core.NodePrefs) -> Option<str> {
         let _ = sender_timestamp

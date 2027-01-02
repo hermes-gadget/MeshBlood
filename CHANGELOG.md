@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.0.77 — 2027-01-02 (M5 slice 12: Heltec V4 companion Wi-Fi firmware)
+
+- **SerialWifiInterface** `src/platform/serial_wifi.blood`: upstream TCP frame transport
+  (enable/disable, 4-deep send queue, `'>'` TX frames, `'<'` RX frames with header parse,
+  oversize and foreign-frame skip, MAX_FRAME_SIZE refusal), `CompanionSerialEndpoint`
+  begin(port), the shadow/live `serial_wifi_service` (bind, accept-replaces-client, flush
+  one queued frame, read socket, `-1` drops connected) and `serial_wifi_service_multi`.
+- **HeltecV4Platform Wi-Fi**: start/disconnect/reconnect request buffers, 8-slot link
+  event queue (`wifi_next_event`), `wifi_link`, `wifi_ip_buf` and `heltec_v4_wifi_service`
+  (performs the request, drains the shim event ring, sets the link only when got-IP and
+  the address is readable).
+- **Companion Wi-Fi shell** `src/platform/companion_wifi_firmware.blood`, entry
+  `meshblood_firmware_wifi_run` (ffi symbol added): companion role over
+  `MultiSerialInterface<SerialWifiInterface>`, `features.wifi_interface=true`,
+  `companion_begin_multi` with the Wi-Fi endpoint (port 5000), shell loop with the radio
+  pump, Wi-Fi/TCP services, `MB:WIFI`/`MB:TCP` markers.
+- **DeviceAbi / shims**: `wifi_start`/`wifi_disconnect`/`wifi_reconnect`/`wifi_take_event`/
+  `wifi_got_ip`/`wifi_ip` and `tcp_listen`/`tcp_poll_client`/`tcp_read`/`tcp_write`; all
+  seven shims gain the ESP-IDF Wi-Fi STA + lwIP non-blocking TCP server/client block. New
+  project `firmware/heltec_v4_companion_wifi` (`meshblood_companion_wifi`).
+- **Device evidence** `docs/evidence/m5-companion-wifi.log`: repo-default build
+  (2,860,368 B MD5 35611327271e885aca4b3efc5ffd9c95) joins via saved prefs, gets
+  192.168.1.214, serves TCP:5000 from the controller: CMD_DEVICE_QUERY ->
+  RESP_CODE_DEVICE_INFO (82 B: "3 Dec 2026", "Heltec V4.3 OLED", "v1.19.0"); CLI frames
+  `get name` -> `> MB-RPT`, `get radio` -> `> 915.0,250,10,5`; `set wifi.ssid`/`set
+  wifi.pwd` stored in prefs and used after reflash; retry path observed (first join
+  fails, 10 s retry connects). Bench credentials live only in the device NVS.
+- **Tests**: `tests/unit/serial_wifi_tests.blood` +5 -> unit suite **812/812**; lint 0.
+- Notes: mDNS advertisement not implemented (ENABLE_ESP_MDNS flag; no IDF mDNS component
+  in the pinned toolchain), no BLE transport, no companion display UI. Calling
+  `DeviceAbi.wifi_ip` (an `@ptr out` extern) from a helper `needs` function left the
+  output array zero on target; the IP copy was moved into the entry shell (noted for
+  Blood-ESP32 follow-up).
+
 ## 0.0.76 — 2027-01-02 (M5 slice 11: Heltec V4 ESP-NOW bridge repeater)
 
 - **ESP-NOW bridge** `src/platform/espnow_bridge.blood`: BridgeBase Fletcher-16 and the

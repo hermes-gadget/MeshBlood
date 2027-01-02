@@ -1,0 +1,135 @@
+// Host tests for the Heltec V4 companion Wi-Fi transport helpers:
+// src/platform/serial_wifi.blood (SerialWifiInterface framing/queue state) and
+// the HeltecV4Platform wifi request/event/link bridge in src/platform/heltec_v4.blood.
+namespace meshblood.tests;
+
+priv fn swi_push_bytes(mut w: meshblood.platform.SerialWifiInterface, data: [u8]) {
+    let i: u64 = 0u64
+    while i < data.len() {
+        w.rx.push(data[i])
+        i += 1u64
+    }
+}
+
+priv fn swi_push_repeat(mut w: meshblood.platform.SerialWifiInterface, b: u8, n: u64) {
+    let i: u64 = 0u64
+    while i < n {
+        w.rx.push(b)
+        i += 1u64
+    }
+}
+
+test "wifi serial: new state and endpoint begin stores the TCP port" {
+    let w: meshblood.platform.SerialWifiInterface = meshblood.platform.SerialWifiInterface.new()
+    assert !w.enabled && !w.connected && w.port == 0u16 && w.send_q.len() == 0u64 && w.rx.len() == 0u64
+    meshblood.platform.SerialWifiInterface.begin(mut w, meshblood.core.CompanionInterfaceSetup {
+        kind: meshblood.core.INTERFACE_WIFI, name_prefix: "", name: "", pin: 0u32, tcp_port: 5000u16
+    })
+    assert w.port == 5000u16
+}
+
+test "wifi serial: enable clears buffers, write_frame only queues while connected with room" {
+    let w: meshblood.platform.SerialWifiInterface = meshblood.platform.SerialWifiInterface.new()
+    let f: [u8; 3] = [1u8, 2u8, 3u8]
+    assert meshblood.platform.SerialWifiInterface.write_frame(mut w, f, 3u64) == 0u64   // not connected
+    meshblood.platform.SerialWifiInterface.enable(mut w)
+    assert w.enabled
+    let big: [u8; 177] = [0u8; 177]
+    w.connected = true
+    assert meshblood.platform.SerialWifiInterface.write_frame(mut w, big, 177u64) == 0u64   // > MAX_FRAME_SIZE
+    assert meshblood.platform.SerialWifiInterface.write_frame(mut w, f, 0u64) == 0u64      // empty
+    assert meshblood.platform.SerialWifiInterface.write_frame(mut w, f, 3u64) == 3u64
+    assert meshblood.platform.SerialWifiInterface.write_frame(mut w, f, 3u64) == 3u64
+    assert meshblood.platform.SerialWifiInterface.write_frame(mut w, f, 3u64) == 3u64
+    assert meshblood.platform.SerialWifiInterface.write_frame(mut w, f, 3u64) == 3u64
+    assert meshblood.platform.SerialWifiInterface.write_frame(mut w, f, 3u64) == 0u64    // 4-deep queue full
+    assert w.send_q.len() == 4u64
+    // disable/enable round trip clears the queue and header
+    meshblood.platform.SerialWifiInterface.disable(mut w)
+    assert !w.enabled
+    meshblood.platform.SerialWifiInterface.enable(mut w)
+    assert w.enabled && w.send_q.len() == 0u64 && w.hdr_type == 0u8 && w.hdr_len == 0u16
+}
+
+test "wifi serial: receive parses upstream '<' frames, waits for partials, skips junk" {
+    let w: meshblood.platform.SerialWifiInterface = meshblood.platform.SerialWifiInterface.new()
+    meshblood.platform.SerialWifiInterface.enable(mut w)
+    w.connected = true
+    let dest: [u8; 176] = [0u8; 176]
+    // partial header (2 of 3 bytes): nothing yet
+    let p2: [u8; 2] = [60u8, 3u8]
+    swi_push_bytes(mut w, p2)
+    assert meshblood.platform.SerialWifiInterface.check_recv_frame(mut w, mut dest) == 0u64
+    // completing the header consumes it but the payload is still missing
+    let c1: [u8; 1] = [0u8]
+    swi_push_bytes(mut w, c1)
+    assert meshblood.platform.SerialWifiInterface.check_recv_frame(mut w, mut dest) == 0u64
+    assert w.hdr_type == 60u8 && w.hdr_len == 3u16
+    let pay: [u8; 3] = [10u8, 20u8, 30u8]
+    swi_push_bytes(mut w, pay)
+    assert meshblood.platform.SerialWifiInterface.check_recv_frame(mut w, mut dest) == 3u64
+    assert dest[0u64] == 10u8 && dest[1u64] == 20u8 && dest[2u64] == 30u8
+    assert meshblood.platform.SerialWifiInterface.check_recv_frame(mut w, mut dest) == 0u64
+    // unexpected frame type (not '<') is skipped whole; next valid frame still reads
+    let junk: [u8; 6] = [88u8, 3u8, 0u8, 1u8, 2u8, 3u8]
+    swi_push_bytes(mut w, junk)
+    swi_push_bytes(mut w, [60u8, 2u8, 0u8, 7u8, 8u8])
+    assert meshblood.platform.SerialWifiInterface.check_recv_frame(mut w, mut dest) == 0u64
+    assert meshblood.platform.SerialWifiInterface.check_recv_frame(mut w, mut dest) == 2u64
+    assert dest[0u64] == 7u8 && dest[1u64] == 8u8
+    // oversized frame (200 > MAX_FRAME_SIZE) is skipped once fully buffered
+    swi_push_bytes(mut w, [60u8, 200u8, 0u8])
+    swi_push_repeat(mut w, 0u8, 200u64)
+    assert meshblood.platform.SerialWifiInterface.check_recv_frame(mut w, mut dest) == 0u64
+    // invalid header (length 0) is consumed and ignored
+    swi_push_bytes(mut w, [60u8, 0u8, 0u8])
+    assert meshblood.platform.SerialWifiInterface.check_recv_frame(mut w, mut dest) == 0u64
+    // an invalid header (length 0) is consumed: the next valid frame still parses
+    assert w.hdr_len == 0u16 && w.rx.len() == 0u64
+    swi_push_bytes(mut w, [60u8, 1u8, 0u8, 5u8])
+    assert meshblood.platform.SerialWifiInterface.check_recv_frame(mut w, mut dest) == 1u64 && dest[0u64] == 5u8
+}
+
+test "wifi serial: a pending TX frame defers RX parsing; disconnect stops both" {
+    let w: meshblood.platform.SerialWifiInterface = meshblood.platform.SerialWifiInterface.new()
+    meshblood.platform.SerialWifiInterface.enable(mut w)
+    w.connected = true
+    let f: [u8; 3] = [1u8, 2u8, 3u8]
+    let _ = meshblood.platform.SerialWifiInterface.write_frame(mut w, f, 3u64)
+    swi_push_bytes(mut w, [60u8, 1u8, 0u8, 9u8])
+    let dest: [u8; 176] = [0u8; 176]
+    assert meshblood.platform.SerialWifiInterface.check_recv_frame(mut w, mut dest) == 0u64
+    // once the service popped the TX frame, RX parses
+    let _ = w.send_q.try_remove(0u64)
+    assert meshblood.platform.SerialWifiInterface.check_recv_frame(mut w, mut dest) == 1u64 && dest[0u64] == 9u8
+    w.connected = false
+    swi_push_bytes(mut w, [60u8, 1u8, 0u8, 9u8])
+    assert meshblood.platform.SerialWifiInterface.check_recv_frame(mut w, mut dest) == 0u64
+}
+
+test "platform wifi: start request, event queue order, link and IP text" {
+    let p: meshblood.platform.HeltecV4Platform = meshblood.platform.HeltecV4Platform.new()
+    assert !meshblood.core.CompanionPlatform.wifi_connected(mut p)
+    assert meshblood.core.CompanionPlatform.wifi_ip(p) == ""
+    assert meshblood.core.CompanionPlatform.wifi_next_event(mut p) == meshblood.core.COMPANION_WIFI_NO_EVENT
+    meshblood.core.CompanionPlatform.wifi_start(mut p, "myssid", "mypwd")
+    assert p.wifi_req == 1u8
+    assert p.wifi_req_ssid[0u64] == 109u8 && p.wifi_req_ssid[5u64] == 100u8 && p.wifi_req_ssid[6u64] == 0u8
+    assert p.wifi_req_pwd[0u64] == 109u8 && p.wifi_req_pwd[5u64] == 0u8
+    meshblood.core.CompanionPlatform.wifi_disconnect(mut p)
+    assert p.wifi_req == 2u8
+    meshblood.core.CompanionPlatform.wifi_reconnect(mut p)
+    assert p.wifi_req == 3u8
+    meshblood.platform.heltec_v4_wifi_push_event(mut p, meshblood.core.COMPANION_WIFI_DISCONNECTED)
+    meshblood.platform.heltec_v4_wifi_push_event(mut p, meshblood.core.COMPANION_WIFI_GOT_IP)
+    assert meshblood.core.CompanionPlatform.wifi_next_event(mut p) == meshblood.core.COMPANION_WIFI_DISCONNECTED
+    assert meshblood.core.CompanionPlatform.wifi_next_event(mut p) == meshblood.core.COMPANION_WIFI_GOT_IP
+    assert meshblood.core.CompanionPlatform.wifi_next_event(mut p) == meshblood.core.COMPANION_WIFI_NO_EVENT
+    assert meshblood.core.CompanionPlatform.wifi_now_ms(p) == 0u32
+    p.wifi_link = true
+    assert meshblood.core.CompanionPlatform.wifi_connected(mut p)
+    let ip: [u8; 12] = [49u8, 57u8, 50u8, 46u8, 49u8, 54u8, 56u8, 46u8, 49u8, 46u8, 50u8, 48u8]  // "192.168.1.20"
+    for i in 0u64..12u64 { p.wifi_ip_buf[i] = ip[i] }
+    p.wifi_ip_buf[12u64] = 0u8
+    assert meshblood.core.CompanionPlatform.wifi_ip(p) == "192.168.1.20"
+}

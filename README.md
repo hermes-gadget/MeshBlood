@@ -36,7 +36,7 @@ work has translated every example role (`src/roles/`: companion_radio, simple_re
   (`RepeaterConsole`/`RoomConsole`), the companion feature-gated buzzer/Wi-Fi/UI commands,
   identity import/export and BLE/Wi-Fi/mDNS startup policy, and the KISS application loop
   (`KissModem.app_step`) are host-tested.
-531 Blood tests (host), 20 packet + 29 identity + 22 crypto + 41 advert + 20 text-format golden
+537 Blood tests (host), 20 packet + 29 identity + 22 crypto + 41 advert + 20 text-format golden
 vector lines and C++ oracle harnesses linking unmodified upstream sources. Astra M2 review 2
 passed at `a585379` and M3 review 2 passed at `41d702a` (both host-only); the M3 gate
 evidence summary is [docs/gates/M3.md](docs/gates/M3.md).

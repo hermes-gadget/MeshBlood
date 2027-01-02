@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.0.43 — 2027-01-02 (M4 review 4 fixes: ESP32/RP2040 Wi-Fi retry policies, BLE display_ready gating, ledger build_flags re-extraction)
+
+- **companion Wi-Fi retry variants**: `CompanionFeatures.wifi_rp2040` selects ESP32
+  (event-driven: `wifi_next_event` disconnected/got-ip events, 10 s default interval, timestamp 0,
+  `wifi_disconnect()`+`wifi_reconnect()`, post-call timestamp) or RP2040 (polled link state with
+  upstream link-change condition, 30 s default, post-join initial timestamp, 5 s timeout,
+  `wifi_begin_no_block`, post-call timestamp). Strict `>` thresholds, wrapping arithmetic,
+  `wifi_retry_interval_ms: Option<u32>` override, `wifi_boot_plan` credentials, blank-SSID +
+  enabled-pref quirk implemented and tested. New `CompanionPlatform` seams: `display_ready`,
+  `wifi_now_ms`, `wifi_next_event`, `wifi_disconnect`, `wifi_reconnect`, `wifi_begin_no_block`,
+  `wifi_set_timeout` (mocks updated; clock-advancing join/reconnect tests).
+- **BLE random PIN**: `companion_ble_setup` requires `display_class && platform.display_ready()
+  && ble_pin_code == 123456`; failed display init → static code, no RNG draw; begin-level tests.
+- **Ledger**: `build_flags` for every `ROLE-*` entry and `HELP-0074` re-extracted from all
+  identifiers in `#if`/`#ifdef`/`#ifndef`/`#elif` expressions (`#elif` included), adding compound
+  operands previously missed.
+- Tests: 537/537 (193 role tests: companion 67, repeater 40, room 25, kiss 22, sensor 18 + sensor
+  app 5, secure chat 16); lint 0. Docs: gate review-4 section + provenance note, contract update
+  (review 4), ASTRA-SIGNOFFS review 3/4 rows, `poll_rescue` driver-API wording, sensor entry
+  wording fix.
+
 ## 0.0.42 — 2027-01-02 (M4 review 3 fixes: companion identity import/export + startup/Wi-Fi/BLE/mDNS policy, KISS application loop, ledger build_flags)
 
 - **companion identity**: `CompanionFeatures.private_key_import` / `private_key_export` (default

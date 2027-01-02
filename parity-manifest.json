@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-02T01:01:00Z",
+  "generated_at": "2027-01-02T01:16:48Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-02T01:01:00Z"
+    "latest_observed_checked_at": "2027-01-02T01:16:48Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree; destination/notes say whether any code is translated and what is still missing",
@@ -5883,7 +5883,9 @@
       "roles": [],
       "platforms": [],
       "build_flags": [
-        "ETHERNET_ENABLED"
+        "ETHERNET_CLI_BANNER",
+        "ETHERNET_ENABLED",
+        "ETHERNET_TCP_PORT"
       ],
       "tests": [
         "repeater console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
@@ -9660,18 +9662,23 @@
         "EXTRAFS",
         "NRF52_PLATFORM",
         "QSPIFLASH",
-        "RP2040_PLATFORM"
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM"
       ],
       "tests": [
         "companion: ADC CLI reports the effective board value and exact set replies",
         "companion: BLE setup prefers saved PIN and name and skips RNG",
         "companion: CLI reflects correlation prefix and persists a new name",
+        "companion: ESP32 retries only on events past 10s and timestamps after reconnect",
+        "companion: ESP32 retry interval survives 32-bit millis rollover",
         "companion: MeshNode can use the real role hook for raw control",
+        "companion: RP2040 enabled with blank SSID skips startup but polls and retries",
+        "companion: RP2040 polls link changes and waits strictly past 30s after association",
+        "companion: RP2040 retry interval override survives millis rollover",
         "companion: WiFi CLI truncates, persists and clears credentials",
         "companion: WiFi CLI uses atoi and reports platform status and IP",
-        "companion: WiFi loop detects link changes and retries strictly past the interval",
-        "companion: WiFi retry interval survives 32-bit millis rollover",
         "companion: WiFi startup uses the persisted SSID and empty saved password as a pair",
+        "companion: a build without DISPLAY_CLASS keeps the static BLE PIN even if ready",
         "companion: a rescue poll dispatches only once for two CR-terminated inputs",
         "companion: advert includes location only when configured",
         "companion: begin attaches restored custom prefs including FEM fallback after radio setup",
@@ -9679,14 +9686,15 @@
         "companion: begin leaves flood scope empty without a build default",
         "companion: begin loads 100 contacts3 records and device query preserves the roster",
         "companion: begin loads a saved flood scope over the build default",
+        "companion: begin loads saved BLE PIN regardless of display initialization",
         "companion: binary tuning changes survive a prefs reload",
+        "companion: blank ESP32, disabled RP2040 and no interface skip WiFi",
         "companion: buzzer CLI replies and persists quiet mode when enabled",
         "companion: channels2 restores a 16-byte PSK and recomputes its hash",
         "companion: clearing WiFi credentials exposes the build SSID and starts the build pair",
         "companion: contacts3 uses exact offsets and skips transient entries",
         "companion: default scope and forced unscoped retain selected hash width",
         "companion: direct radio message queues a v3 frame and sends multipart ACK first",
-        "companion: disabled WiFi, missing credentials and builds without WiFi never start or poll",
         "companion: display BLE startup draws the upstream default PIN from the role RNG",
         "companion: display CLI reports and persists UI prefs",
         "companion: display GPS action skips spaces and accepts the upstream prefixes",
@@ -9694,6 +9702,7 @@
         "companion: dual-interface pass handles both inputs but rescue suspends framing",
         "companion: export disabled writes only the disabled code",
         "companion: export returns the 64-byte expanded private key by default",
+        "companion: failed display initialization keeps the static BLE PIN without drawing RNG",
         "companion: flood and direct retransmit use different inclusive bounds",
         "companion: full rescue poll echoes the overwritten byte and leaves the suffix unread",
         "companion: identity save failure returns file IO error and leaves live state alone",
@@ -9726,10 +9735,10 @@
         "companion: v14 device query runs through the serial poll"
       ],
       "evidence": [
-        "docs/evidence/m4-review3-fixes.log"
+        "docs/evidence/m4-review4-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "2eda549a728885bcccfac90f9273a6a662af0996",
+      "last_verified_commit": "61772156415c1c3d6682b392dd9cab77fa4b78bb",
       "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 45 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections and the build-default flood scope startup policy; main.cpp hardware bring-up stays M5.",
       "upstream_blob": "06c56a7a4448947e9ba9ee7fa5d9bc4bbbf0c5ae"
     },
@@ -9749,18 +9758,23 @@
       "roles": [],
       "platforms": [],
       "build_flags": [
-        "NRF52_PLATFORM"
+        "NRF52_PLATFORM",
+        "STM32_PLATFORM"
       ],
       "tests": [
         "companion: ADC CLI reports the effective board value and exact set replies",
         "companion: BLE setup prefers saved PIN and name and skips RNG",
         "companion: CLI reflects correlation prefix and persists a new name",
+        "companion: ESP32 retries only on events past 10s and timestamps after reconnect",
+        "companion: ESP32 retry interval survives 32-bit millis rollover",
         "companion: MeshNode can use the real role hook for raw control",
+        "companion: RP2040 enabled with blank SSID skips startup but polls and retries",
+        "companion: RP2040 polls link changes and waits strictly past 30s after association",
+        "companion: RP2040 retry interval override survives millis rollover",
         "companion: WiFi CLI truncates, persists and clears credentials",
         "companion: WiFi CLI uses atoi and reports platform status and IP",
-        "companion: WiFi loop detects link changes and retries strictly past the interval",
-        "companion: WiFi retry interval survives 32-bit millis rollover",
         "companion: WiFi startup uses the persisted SSID and empty saved password as a pair",
+        "companion: a build without DISPLAY_CLASS keeps the static BLE PIN even if ready",
         "companion: a rescue poll dispatches only once for two CR-terminated inputs",
         "companion: advert includes location only when configured",
         "companion: begin attaches restored custom prefs including FEM fallback after radio setup",
@@ -9768,14 +9782,15 @@
         "companion: begin leaves flood scope empty without a build default",
         "companion: begin loads 100 contacts3 records and device query preserves the roster",
         "companion: begin loads a saved flood scope over the build default",
+        "companion: begin loads saved BLE PIN regardless of display initialization",
         "companion: binary tuning changes survive a prefs reload",
+        "companion: blank ESP32, disabled RP2040 and no interface skip WiFi",
         "companion: buzzer CLI replies and persists quiet mode when enabled",
         "companion: channels2 restores a 16-byte PSK and recomputes its hash",
         "companion: clearing WiFi credentials exposes the build SSID and starts the build pair",
         "companion: contacts3 uses exact offsets and skips transient entries",
         "companion: default scope and forced unscoped retain selected hash width",
         "companion: direct radio message queues a v3 frame and sends multipart ACK first",
-        "companion: disabled WiFi, missing credentials and builds without WiFi never start or poll",
         "companion: display BLE startup draws the upstream default PIN from the role RNG",
         "companion: display CLI reports and persists UI prefs",
         "companion: display GPS action skips spaces and accepts the upstream prefixes",
@@ -9783,6 +9798,7 @@
         "companion: dual-interface pass handles both inputs but rescue suspends framing",
         "companion: export disabled writes only the disabled code",
         "companion: export returns the 64-byte expanded private key by default",
+        "companion: failed display initialization keeps the static BLE PIN without drawing RNG",
         "companion: flood and direct retransmit use different inclusive bounds",
         "companion: full rescue poll echoes the overwritten byte and leaves the suffix unread",
         "companion: identity save failure returns file IO error and leaves live state alone",
@@ -9815,10 +9831,10 @@
         "companion: v14 device query runs through the serial poll"
       ],
       "evidence": [
-        "docs/evidence/m4-review3-fixes.log"
+        "docs/evidence/m4-review4-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "2eda549a728885bcccfac90f9273a6a662af0996",
+      "last_verified_commit": "61772156415c1c3d6682b392dd9cab77fa4b78bb",
       "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 45 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections and the build-default flood scope startup policy; main.cpp hardware bring-up stays M5.",
       "upstream_blob": "b2100fed5e9c637379920d8f3c5a7aaee69dca8d"
     },
@@ -9844,23 +9860,30 @@
         "DISPLAY_CLASS",
         "ENABLE_PRIVATE_KEY_EXPORT",
         "ENABLE_PRIVATE_KEY_IMPORT",
+        "ENABLE_USB_INTERFACE",
         "ENABLE_WIFI_INTERFACE",
         "ENV_INCLUDE_GPS",
         "PIN_BUZZER",
         "RADIO_FEM_TXGAIN",
+        "RP2040_PLATFORM",
         "SX126X_RX_BOOSTED_GAIN",
-        "USE_SX1262"
+        "USE_SX1262",
+        "USE_SX1268"
       ],
       "tests": [
         "companion: ADC CLI reports the effective board value and exact set replies",
         "companion: BLE setup prefers saved PIN and name and skips RNG",
         "companion: CLI reflects correlation prefix and persists a new name",
+        "companion: ESP32 retries only on events past 10s and timestamps after reconnect",
+        "companion: ESP32 retry interval survives 32-bit millis rollover",
         "companion: MeshNode can use the real role hook for raw control",
+        "companion: RP2040 enabled with blank SSID skips startup but polls and retries",
+        "companion: RP2040 polls link changes and waits strictly past 30s after association",
+        "companion: RP2040 retry interval override survives millis rollover",
         "companion: WiFi CLI truncates, persists and clears credentials",
         "companion: WiFi CLI uses atoi and reports platform status and IP",
-        "companion: WiFi loop detects link changes and retries strictly past the interval",
-        "companion: WiFi retry interval survives 32-bit millis rollover",
         "companion: WiFi startup uses the persisted SSID and empty saved password as a pair",
+        "companion: a build without DISPLAY_CLASS keeps the static BLE PIN even if ready",
         "companion: a rescue poll dispatches only once for two CR-terminated inputs",
         "companion: advert includes location only when configured",
         "companion: begin attaches restored custom prefs including FEM fallback after radio setup",
@@ -9868,14 +9891,15 @@
         "companion: begin leaves flood scope empty without a build default",
         "companion: begin loads 100 contacts3 records and device query preserves the roster",
         "companion: begin loads a saved flood scope over the build default",
+        "companion: begin loads saved BLE PIN regardless of display initialization",
         "companion: binary tuning changes survive a prefs reload",
+        "companion: blank ESP32, disabled RP2040 and no interface skip WiFi",
         "companion: buzzer CLI replies and persists quiet mode when enabled",
         "companion: channels2 restores a 16-byte PSK and recomputes its hash",
         "companion: clearing WiFi credentials exposes the build SSID and starts the build pair",
         "companion: contacts3 uses exact offsets and skips transient entries",
         "companion: default scope and forced unscoped retain selected hash width",
         "companion: direct radio message queues a v3 frame and sends multipart ACK first",
-        "companion: disabled WiFi, missing credentials and builds without WiFi never start or poll",
         "companion: display BLE startup draws the upstream default PIN from the role RNG",
         "companion: display CLI reports and persists UI prefs",
         "companion: display GPS action skips spaces and accepts the upstream prefixes",
@@ -9883,6 +9907,7 @@
         "companion: dual-interface pass handles both inputs but rescue suspends framing",
         "companion: export disabled writes only the disabled code",
         "companion: export returns the 64-byte expanded private key by default",
+        "companion: failed display initialization keeps the static BLE PIN without drawing RNG",
         "companion: flood and direct retransmit use different inclusive bounds",
         "companion: full rescue poll echoes the overwritten byte and leaves the suffix unread",
         "companion: identity save failure returns file IO error and leaves live state alone",
@@ -9915,11 +9940,11 @@
         "companion: v14 device query runs through the serial poll"
       ],
       "evidence": [
-        "docs/evidence/m4-review3-fixes.log"
+        "docs/evidence/m4-review4-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "2eda549a728885bcccfac90f9273a6a662af0996",
-      "notes": "Core companion MyMesh role host-tested (61 tests): ChatMeshApp + MeshHooks/HostServices, 100-contact capacity (device query advertises 50), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5).",
+      "last_verified_commit": "61772156415c1c3d6682b392dd9cab77fa4b78bb",
+      "notes": "Core companion MyMesh role host-tested (67 tests): ChatMeshApp + MeshHooks/HostServices, 100-contact capacity (device query advertises 50), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5).",
       "upstream_blob": "2ca0c97c5fb7d1fa0c0956380a481b845735b845"
     },
     {
@@ -9938,19 +9963,37 @@
       "roles": [],
       "platforms": [],
       "build_flags": [
+        "BLE_NAME_PREFIX",
         "ENV_INCLUDE_GPS",
-        "NRF52_PLATFORM"
+        "ESP32",
+        "FIRMWARE_BUILD_DATE",
+        "FIRMWARE_VERSION",
+        "LORA_BW",
+        "LORA_CR",
+        "LORA_FREQ",
+        "LORA_SF",
+        "LORA_TX_POWER",
+        "MAX_CONTACTS",
+        "MAX_LORA_TX_POWER",
+        "NRF52_PLATFORM",
+        "OFFLINE_QUEUE_SIZE",
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM"
       ],
       "tests": [
         "companion: ADC CLI reports the effective board value and exact set replies",
         "companion: BLE setup prefers saved PIN and name and skips RNG",
         "companion: CLI reflects correlation prefix and persists a new name",
+        "companion: ESP32 retries only on events past 10s and timestamps after reconnect",
+        "companion: ESP32 retry interval survives 32-bit millis rollover",
         "companion: MeshNode can use the real role hook for raw control",
+        "companion: RP2040 enabled with blank SSID skips startup but polls and retries",
+        "companion: RP2040 polls link changes and waits strictly past 30s after association",
+        "companion: RP2040 retry interval override survives millis rollover",
         "companion: WiFi CLI truncates, persists and clears credentials",
         "companion: WiFi CLI uses atoi and reports platform status and IP",
-        "companion: WiFi loop detects link changes and retries strictly past the interval",
-        "companion: WiFi retry interval survives 32-bit millis rollover",
         "companion: WiFi startup uses the persisted SSID and empty saved password as a pair",
+        "companion: a build without DISPLAY_CLASS keeps the static BLE PIN even if ready",
         "companion: a rescue poll dispatches only once for two CR-terminated inputs",
         "companion: advert includes location only when configured",
         "companion: begin attaches restored custom prefs including FEM fallback after radio setup",
@@ -9958,14 +10001,15 @@
         "companion: begin leaves flood scope empty without a build default",
         "companion: begin loads 100 contacts3 records and device query preserves the roster",
         "companion: begin loads a saved flood scope over the build default",
+        "companion: begin loads saved BLE PIN regardless of display initialization",
         "companion: binary tuning changes survive a prefs reload",
+        "companion: blank ESP32, disabled RP2040 and no interface skip WiFi",
         "companion: buzzer CLI replies and persists quiet mode when enabled",
         "companion: channels2 restores a 16-byte PSK and recomputes its hash",
         "companion: clearing WiFi credentials exposes the build SSID and starts the build pair",
         "companion: contacts3 uses exact offsets and skips transient entries",
         "companion: default scope and forced unscoped retain selected hash width",
         "companion: direct radio message queues a v3 frame and sends multipart ACK first",
-        "companion: disabled WiFi, missing credentials and builds without WiFi never start or poll",
         "companion: display BLE startup draws the upstream default PIN from the role RNG",
         "companion: display CLI reports and persists UI prefs",
         "companion: display GPS action skips spaces and accepts the upstream prefixes",
@@ -9973,6 +10017,7 @@
         "companion: dual-interface pass handles both inputs but rescue suspends framing",
         "companion: export disabled writes only the disabled code",
         "companion: export returns the 64-byte expanded private key by default",
+        "companion: failed display initialization keeps the static BLE PIN without drawing RNG",
         "companion: flood and direct retransmit use different inclusive bounds",
         "companion: full rescue poll echoes the overwritten byte and leaves the suffix unread",
         "companion: identity save failure returns file IO error and leaves live state alone",
@@ -10005,11 +10050,11 @@
         "companion: v14 device query runs through the serial poll"
       ],
       "evidence": [
-        "docs/evidence/m4-review3-fixes.log"
+        "docs/evidence/m4-review4-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "2eda549a728885bcccfac90f9273a6a662af0996",
-      "notes": "Core companion MyMesh role host-tested (61 tests): ChatMeshApp + MeshHooks/HostServices, 100-contact capacity (device query advertises 50), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5).",
+      "last_verified_commit": "61772156415c1c3d6682b392dd9cab77fa4b78bb",
+      "notes": "Core companion MyMesh role host-tested (67 tests): ChatMeshApp + MeshHooks/HostServices, 100-contact capacity (device query advertises 50), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5).",
       "upstream_blob": "28694b8c1ea124d9b318b4fa1b8707c881d502b5"
     },
     {
@@ -10023,7 +10068,7 @@
       "status": "inventoried",
       "requirement": null,
       "behaviour": null,
-      "destination": "src/roles/companion_mesh.blood (startup/connection policy, CompanionBleSetup/WifiStartPlan, companion_ble_setup, companion_wifi_start_plan, companion_wifi_loop, companion_mdns_plan, build config fields)",
+      "destination": "src/roles/companion_mesh.blood (startup/connection policy: companion_ble_setup, companion_wifi_start_plan, companion_wifi_loop, companion_mdns_name/plan, CompanionBuild fields, CompanionPlatform wifi seams)",
       "symbols": [],
       "roles": [],
       "platforms": [],
@@ -10031,6 +10076,7 @@
         "BLE_PIN_CODE",
         "DISPLAY_CLASS",
         "EINK_REFRESH_LOOP",
+        "ENABLE_ESP_MDNS",
         "ENABLE_USB_INTERFACE",
         "ENABLE_WIFI_INTERFACE",
         "ENV_INCLUDE_GPS",
@@ -10043,18 +10089,28 @@
         "QSPIFLASH",
         "RP2040_PLATFORM",
         "SERIAL_RX",
-        "ST7789"
+        "ST7789",
+        "STM32_PLATFORM",
+        "TCP_PORT",
+        "WIFI_PWD",
+        "WIFI_RETRY_INTERVAL",
+        "WIFI_RETRY_TIMEOUT",
+        "WIFI_SSID"
       ],
       "tests": [
         "companion: ADC CLI reports the effective board value and exact set replies",
         "companion: BLE setup prefers saved PIN and name and skips RNG",
         "companion: CLI reflects correlation prefix and persists a new name",
+        "companion: ESP32 retries only on events past 10s and timestamps after reconnect",
+        "companion: ESP32 retry interval survives 32-bit millis rollover",
         "companion: MeshNode can use the real role hook for raw control",
+        "companion: RP2040 enabled with blank SSID skips startup but polls and retries",
+        "companion: RP2040 polls link changes and waits strictly past 30s after association",
+        "companion: RP2040 retry interval override survives millis rollover",
         "companion: WiFi CLI truncates, persists and clears credentials",
         "companion: WiFi CLI uses atoi and reports platform status and IP",
-        "companion: WiFi loop detects link changes and retries strictly past the interval",
-        "companion: WiFi retry interval survives 32-bit millis rollover",
         "companion: WiFi startup uses the persisted SSID and empty saved password as a pair",
+        "companion: a build without DISPLAY_CLASS keeps the static BLE PIN even if ready",
         "companion: a rescue poll dispatches only once for two CR-terminated inputs",
         "companion: advert includes location only when configured",
         "companion: begin attaches restored custom prefs including FEM fallback after radio setup",
@@ -10062,14 +10118,15 @@
         "companion: begin leaves flood scope empty without a build default",
         "companion: begin loads 100 contacts3 records and device query preserves the roster",
         "companion: begin loads a saved flood scope over the build default",
+        "companion: begin loads saved BLE PIN regardless of display initialization",
         "companion: binary tuning changes survive a prefs reload",
+        "companion: blank ESP32, disabled RP2040 and no interface skip WiFi",
         "companion: buzzer CLI replies and persists quiet mode when enabled",
         "companion: channels2 restores a 16-byte PSK and recomputes its hash",
         "companion: clearing WiFi credentials exposes the build SSID and starts the build pair",
         "companion: contacts3 uses exact offsets and skips transient entries",
         "companion: default scope and forced unscoped retain selected hash width",
         "companion: direct radio message queues a v3 frame and sends multipart ACK first",
-        "companion: disabled WiFi, missing credentials and builds without WiFi never start or poll",
         "companion: display BLE startup draws the upstream default PIN from the role RNG",
         "companion: display CLI reports and persists UI prefs",
         "companion: display GPS action skips spaces and accepts the upstream prefixes",
@@ -10077,6 +10134,7 @@
         "companion: dual-interface pass handles both inputs but rescue suspends framing",
         "companion: export disabled writes only the disabled code",
         "companion: export returns the 64-byte expanded private key by default",
+        "companion: failed display initialization keeps the static BLE PIN without drawing RNG",
         "companion: flood and direct retransmit use different inclusive bounds",
         "companion: full rescue poll echoes the overwritten byte and leaves the suffix unread",
         "companion: identity save failure returns file IO error and leaves live state alone",
@@ -10109,11 +10167,11 @@
         "companion: v14 device query runs through the serial poll"
       ],
       "evidence": [
-        "docs/evidence/m4-review3-fixes.log"
+        "docs/evidence/m4-review4-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "2eda549a728885bcccfac90f9273a6a662af0996",
-      "notes": "Host-testable application policy of examples/companion_radio/main.cpp translated and tested: build-default Wi-Fi SSID/PWD fallback + effective get wifi.ssid; BLE PIN selection (stored pin, static code, display+123456 random pin) and BLE name prefix/override; Wi-Fi start plan (saved else build pair, enabled && ssid) with CompanionPlatform.wifi_start/wifi_reconnect seams; link-state tracking and interval retry with rollover; mDNS name sanitisation/cap + TXT metadata plan (feature-gated has_esp_mdns). Remaining main.cpp content is hardware bring-up (board/radio/file mounts, display, interface drivers, watchdog) = M5/M6.",
+      "last_verified_commit": "61772156415c1c3d6682b392dd9cab77fa4b78bb",
+      "notes": "Host-testable application policy of examples/companion_radio/main.cpp translated and tested: build-default Wi-Fi SSID/PWD fallback + effective get wifi.ssid; BLE PIN selection (stored pin, static code, random 100000..999999 only when display_class && display_ready() && code 123456) and BLE name prefix/override; Wi-Fi start plan (saved else build pair, enabled && ssid) with variant policies - ESP32 event-driven (wifi_next_event disconnected/got-ip, 10s default, initial timestamp 0, wifi_disconnect+wifi_reconnect, post-call clock sample) vs RP2040 polled (30s default, post-join initial anchor, 5s timeout, wifi_begin_no_block, link-change condition, blank-SSID enabled-pref quirk); mDNS name sanitisation/cap + TXT metadata plan (feature-gated has_esp_mdns). Remaining main.cpp content is hardware bring-up and physical driver implementations behind the CompanionPlatform seams = M5/M6.",
       "upstream_blob": "57a33c175692128496ab3e903266d2f73fe62796"
     },
     {
@@ -10232,10 +10290,14 @@
       "roles": [],
       "platforms": [],
       "build_flags": [
+        "ARDUINO_USB_CDC_ON_BOOT",
         "ARDUINO_USB_MODE",
         "ESP32",
         "KISS_UART_RX",
-        "NRF52_PLATFORM"
+        "KISS_UART_TX",
+        "NRF52_PLATFORM",
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM"
       ],
       "tests": [
         "kiss_modem: AGC interval control and idle resets",
@@ -10285,16 +10347,32 @@
       "roles": [],
       "platforms": [],
       "build_flags": [
+        "ADMIN_PASSWORD",
+        "ADVERT_LAT",
+        "ADVERT_LON",
+        "ADVERT_NAME",
         "DEFAULT_FLOOD_SCOPE_NAME",
         "ENV_INCLUDE_GPS",
+        "ESP32",
+        "LORA_BW",
+        "LORA_CR",
+        "LORA_FREQ",
+        "LORA_SF",
+        "LORA_TX_POWER",
         "MAX_NEIGHBOURS",
         "MESH_DEBUG",
         "MESH_PACKET_LOGGING",
         "NRF52_PLATFORM",
         "RP2040_PLATFORM",
+        "SENSOR_READ_INTERVAL_SECS",
+        "SERVER_RESPONSE_DELAY",
+        "STM32_PLATFORM",
         "SX126X_RX_BOOSTED_GAIN",
+        "TELEM_SUBSCRIBE_MAX_SECS",
+        "TXT_ACK_DELAY",
         "USE_LR2021",
         "USE_SX1262",
+        "USE_SX1268",
         "WITH_BRIDGE",
         "WITH_ESPNOW_BRIDGE",
         "WITH_RS232_BRIDGE"
@@ -10366,8 +10444,13 @@
       "platforms": [],
       "build_flags": [
         "ENV_INCLUDE_GPS",
+        "ESP32",
+        "FIRMWARE_BUILD_DATE",
+        "FIRMWARE_VERSION",
         "MAX_NEIGHBOURS",
         "NRF52_PLATFORM",
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM",
         "USE_LR2021",
         "WITH_BRIDGE",
         "WITH_ESPNOW_BRIDGE",
@@ -10509,11 +10592,15 @@
       "build_flags": [
         "DISPLAY_CLASS",
         "ENABLE_ADVERT_ON_BOOT",
+        "ESP32",
         "ETHERNET_ENABLED",
         "HAS_EXTERNAL_WATCHDOG",
         "MESH_DEBUG",
         "NRF52_PLATFORM",
-        "PIN_USER_BTN"
+        "PIN_USER_BTN",
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM",
+        "_SEEED_SENSECAP_SOLAR_H_"
       ],
       "tests": [
         "repeater console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
@@ -10583,13 +10670,16 @@
       "build_flags": [
         "DEFAULT_FLOOD_SCOPE_NAME",
         "ENV_INCLUDE_GPS",
+        "ESP32",
         "MESH_DEBUG",
         "MESH_PACKET_LOGGING",
         "NRF52_PLATFORM",
         "ROOM_PASSWORD",
         "RP2040_PLATFORM",
+        "STM32_PLATFORM",
         "SX126X_RX_BOOSTED_GAIN",
-        "USE_SX1262"
+        "USE_SX1262",
+        "USE_SX1268"
       ],
       "tests": [
         "room console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
@@ -10642,8 +10732,25 @@
       "roles": [],
       "platforms": [],
       "build_flags": [
+        "ADMIN_PASSWORD",
+        "ADVERT_LAT",
+        "ADVERT_LON",
+        "ADVERT_NAME",
         "ENV_INCLUDE_GPS",
-        "NRF52_PLATFORM"
+        "ESP32",
+        "FIRMWARE_BUILD_DATE",
+        "FIRMWARE_VERSION",
+        "LORA_BW",
+        "LORA_CR",
+        "LORA_FREQ",
+        "LORA_SF",
+        "LORA_TX_POWER",
+        "MAX_UNSYNCED_POSTS",
+        "NRF52_PLATFORM",
+        "RP2040_PLATFORM",
+        "SERVER_RESPONSE_DELAY",
+        "STM32_PLATFORM",
+        "TXT_ACK_DELAY"
       ],
       "tests": [
         "room console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
@@ -10698,9 +10805,12 @@
       "build_flags": [
         "DISPLAY_CLASS",
         "ENABLE_ADVERT_ON_BOOT",
+        "ESP32",
         "ETHERNET_ENABLED",
         "HAS_EXTERNAL_WATCHDOG",
-        "NRF52_PLATFORM"
+        "NRF52_PLATFORM",
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM"
       ],
       "tests": [
         "room console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
@@ -10754,7 +10864,14 @@
       "platforms": [],
       "build_flags": [
         "ENABLE_ADVERT_ON_BOOT",
+        "ESP32",
         "HAS_EXTERNAL_WATCHDOG",
+        "LORA_BW",
+        "LORA_CR",
+        "LORA_FREQ",
+        "LORA_SF",
+        "LORA_TX_POWER",
+        "MAX_CONTACTS",
         "NRF52_PLATFORM",
         "RP2040_PLATFORM"
       ],
@@ -10800,10 +10917,25 @@
       "roles": [],
       "platforms": [],
       "build_flags": [
+        "ADMIN_PASSWORD",
+        "ADVERT_LAT",
+        "ADVERT_LON",
+        "ADVERT_NAME",
         "DEFAULT_FLOOD_SCOPE_NAME",
         "ENV_INCLUDE_GPS",
+        "ESP32",
+        "LORA_BW",
+        "LORA_CR",
+        "LORA_FREQ",
+        "LORA_SF",
+        "LORA_TX_POWER",
         "MESH_DEBUG",
-        "NRF52_PLATFORM"
+        "NRF52_PLATFORM",
+        "RP2040_PLATFORM",
+        "SENSOR_READ_INTERVAL_SECS",
+        "SERVER_RESPONSE_DELAY",
+        "STM32_PLATFORM",
+        "TXT_ACK_DELAY"
       ],
       "tests": [
         "sensor: REQ GET_ACCESS_LIST returns admin-only 6-byte prefixes",
@@ -10855,7 +10987,12 @@
       "platforms": [],
       "build_flags": [
         "ENV_INCLUDE_GPS",
-        "NRF52_PLATFORM"
+        "ESP32",
+        "FIRMWARE_BUILD_DATE",
+        "FIRMWARE_VERSION",
+        "NRF52_PLATFORM",
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM"
       ],
       "tests": [
         "sensor: REQ GET_ACCESS_LIST returns admin-only 6-byte prefixes",
@@ -11010,8 +11147,11 @@
       "build_flags": [
         "DISPLAY_CLASS",
         "ENABLE_ADVERT_ON_BOOT",
+        "ESP32",
         "HAS_EXTERNAL_WATCHDOG",
-        "NRF52_PLATFORM"
+        "NRF52_PLATFORM",
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM"
       ],
       "tests": [
         "sensor app: a critical poll arms both; recovery cancels before an expired retry",

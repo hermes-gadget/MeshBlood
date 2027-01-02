@@ -111,6 +111,14 @@ is only 4-byte aligned) the M5 Heltec V4 companion firmware builds at `--opt s` 
 21.1.3 and runs the companion role over USB Serial/JTAG on the board (MeshBlood `12c5ace`,
 `firmware/heltec_v4_companion/README.md`, [docs/evidence/m5-usb-device-info.log](evidence/m5-usb-device-info.log)).
 
+Update — 2027-01-02 (pin `9a22c500a`): Blood-ESP32 PR #18 (merged as `9a22c500a`, now the pinned
+revision) fixes the Xtensa movemask lowering — the Espressif LLVM Xtensa backend miscompiled the
+wide bool-vector lane bitcast, so `str.find` with a one-byte needle and `std.bytes.find_byte`
+returned no match on 16+-byte haystacks (issue #17). The M5 evidence binaries are built with a
+compiler from that revision; a compiler rebuilt from the pin with a clean std store reproduces the
+repeater staticlib byte-for-byte (`docs/evidence/m5-final-pass.log`). `docs/evidence/m5-xtensa-find-fix.log`
+records the before/after device probe.
+
 The boot record, logs and checksums are in Blood-ESP32 `docs/esp32s3-boot.md`. This page is about
 toolchain capability only; the Blood core translation started in M2 and is recorded in
 [docs/core-translation.md](core-translation.md).

@@ -26,17 +26,17 @@ The following are requirements for the lab firmware and test harnesses:
 - The refusal validated offline, after cold boot, after reset, after configuration restore and
   after any role change.
 
-**Status (M5, companion USB, KISS modem, terminal chat, repeater, room server and sensor
-firmware on the lab Heltec V4):**
-MeshBlood's Heltec V4 companion, KISS modem, terminal chat, repeater, room server and sensor
-builds implement the transmit-off default:
+**Status (M5 — nine Heltec V4 shells on the lab board: companion USB, companion Wi-Fi,
+companion BLE, KISS modem, terminal chat, repeater, ESP-NOW bridge repeater, room server and
+sensor):** MeshBlood's Heltec V4 builds implement the transmit-off default:
 `DeviceRadio.start_send_raw` returns false for every call, no SX1262 TX register or PA path is
 programmed (role TX power preferences are stored only), and the boot banners report
 `(RX on, TX off)`. The behaviour is covered by host tests (`tests/unit/heltec_v4_tests.blood`,
 `sx1262_tests.blood`, `kiss_platform_tests.blood`, `chat_platform_tests.blood`, `repeater_platform_tests.blood`, `room_platform_tests.blood`, `sensor_platform_tests.blood`) and by the board boot logs in
 `docs/evidence/m5-radio-bringup.log`, `m5-board-peripherals.log`, `m5-radio-apply.log`,
-`m5-kiss-modem.log`, `m5-terminal-chat.log`, `m5-repeater.log`, `m5-room.log` and `m5-sensor.log` (cold boot, DTR/RTS reset, saved-preference
-restore, a KISS TX attempt that ends in `HW_RESP_TX_DONE 0x00`, the terminal chat boot advert
+`m5-kiss-modem.log`, `m5-terminal-chat.log`, `m5-repeater.log`, `m5-room.log`, `m5-sensor.log`,
+`m5-espnow-bridge.log`, `m5-companion-wifi.log`, `m5-companion-ble.log`, `m5-companion-ui.log`
+and `m5-final-pass.log` (cold boot, DTR/RTS reset, saved-preference restore, a KISS TX attempt that ends in `HW_RESP_TX_DONE 0x00`, the terminal chat boot advert
 the repeater `advert` command, the room server `room.post`/advert path and the sensor boot
 advert (stats-core `queue_len` 1) queued with transmit refused). The fix-point: every firmware release must keep
 `start_send_raw` false until a profile is added to the allowlist below.

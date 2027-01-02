@@ -61,9 +61,10 @@ trees, and `examples/` holds the six roles: `companion_radio`, `simple_repeater`
   was run with this binary; a local study copy of the v0.0.25 tree on a private Forge branch (not an
   upstream commit) was read alongside it. Neither is an upstream baseline for pinning.
 
-MeshBlood pins **Blood-ESP32** commit `1c8f0842b858e2b8fbf0542ab03b2a0f414a173e` (Phase D/E
+MeshBlood pins **Blood-ESP32** commit `9a22c500a835eb2f7356d9dc763f4317aa6bb03b` (Phase D/E
 compiler `ecd949451`, Phase F `frame-pointer=none`, heap/trap evidence, a record-validated
-cold-boot log, review-2/3 fixes and the tag-3 heap alignment fix; a development pin, not a release).
+cold-boot log, review-2/3 fixes, the tag-3 heap alignment fix and the Xtensa movemask lowering
+fix PR #18; a development pin, not a release).
 
 ## Toolchain (to pin in M1)
 
@@ -71,7 +72,7 @@ cold-boot log, review-2/3 fixes and the tag-3 heap alignment fix; a development 
 | --- | --- | --- |
 | ESP-IDF | v6.1.1 (clang toolchain) | used by Blood-ESP32 for the first boot demos |
 | Espressif LLVM/Clang | esp-21.1.3_20260408 (ESP-IDF v6.1.1 tool) | used by Blood-ESP32 as `BLOOD_CC` |
-| Blood-ESP32 | `1c8f0842b858e2b8fbf0542ab03b2a0f414a173e` (development pin, not a release) |
+| Blood-ESP32 | `9a22c500a835eb2f7356d9dc763f4317aa6bb03b` (development pin, not a release) |
 | Blood (upstream baseline) | `f7d9eb3e638c7ec3cf9be08106c6a36b1f4e230d` (`dev`) | pinned |
 | Probe compiler (build host) | `blood 0.0.25` | used for the M1 probe only |
 
@@ -107,7 +108,9 @@ MeshBlood is a fresh standalone repository, not a fork. This fork is not modifie
 
 ## Sync state
 
-- Last sync check: 2027-01-01 — initial baseline recorded; upstream `main` equals the pin.
+- Last sync check: 2027-01-02 — Blood-ESP32 `main` moved to `9a22c500a` (PR #18, Xtensa movemask
+  lowering) and is pinned; MeshCore `main` equals its pin; upstream Blood `dev` has newer heads
+  (observed only, the pin stays at `f7d9eb3e`).
 - Sync procedure is specified in the execution brief §11 and will be documented in
   `docs/maintenance.md` in M8.
 
@@ -117,7 +120,7 @@ MeshBlood is a fresh standalone repository, not a fork. This fork is not modifie
 public heads of MeshCore `main`, Blood `dev` and Blood-ESP32 `main` through the GitHub API and
 exits non-zero when a newer head is observed. It never fetches into the tree or moves a pin.
 
-Latest run (2027-01-01): all three pins were found in this file and compared; MeshCore `main`
+Latest run (2027-01-02): all three pins were found in this file and compared; MeshCore `main`
 equals its pin, Blood-ESP32 `main` equals its pin, and upstream Blood `dev` has newer heads
 (a new commit lands every few minutes — observed only, the pin stays at `f7d9eb3e`). Re-run the
 command to see the current heads.

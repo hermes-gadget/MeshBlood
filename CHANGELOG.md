@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.0.81 — 2027-01-02 (M5 final pass: pin Blood-ESP32 9a22c500a, SSD1306 flush self-heal)
+
+- Blood-ESP32 pin bumped `1c8f0842b` -> `9a22c500a835eb2f7356d9dc763f4317aa6bb03b`: PR #18
+  ("compiler/llvm/simd: scalar Xtensa Movemask lowering (fixes #17)", the squash merge of the
+  branch the M5 slices built as `1c8f0842b` + PR #18). UPSTREAM.md prose + toolchain table row
+  and docs/toolchain-feasibility.md updated. A compiler built from the pinned commit with the
+  0.0.29 bootstrap differs from `/tmp/blood-m5h3` only in the embedded linker-version string
+  (21 bytes at one offset); with its own std store it runs tests/unit 864/864 and reproduces
+  `firmware/heltec_v4_repeater/main/libmeshblood.a` byte-for-byte
+  (md5 555f3922d0e21f256a01487364c130fa).
+- `Ssd1306`: `ssd1306_bus_service` re-dirties the frame when `flush_errors > 0`, so a data
+  chunk that failed even after the 5 ms retry is re-sent in full on the next loop pass
+  instead of leaving a 16-pixel strip stale. Trigger: the M5 final pass saw one splash chunk
+  fail all retries (`oled_errs=1`) in one pre-self-heal Wi-Fi companion boot; 13 further
+  Wi-Fi companion boots and the companion USB/BLE boots then showed `oled_errs=0`.
+- `docs/evidence/m5-final-pass.log`: all nine Heltec V4 shells rebuilt at this revision and
+  re-flashed — binaries with md5/size, boot markers, and the USB / TCP / KISS / console
+  probes for the companion USB, companion Wi-Fi, companion BLE, KISS modem, terminal chat,
+  repeater, room server, sensor and ESP-NOW bridge repeater shells (boot I2C timeout counts
+  0-5 per boot, every frame `oled_errs=0`).
+- README updated for M4/M5 status, layout, 864 host tests and the Blood-ESP32 pin;
+  docs/platform-support.md (final-pass evidence, self-heal note, 864/864 host row),
+  docs/core-translation.md (I2C retry wording + M5 final pass section),
+  docs/legacy-rf-test-policy.md (nine shells) updated.
+- Tests: tests/unit 864/864 (fresh run); `blood check` ok; lint clean on `ssd1306.blood`;
+  ledger unchanged (988 entries, 929 inventoried, 59 host verified).
+
 ## 0.0.80 — 2027-01-02 (M5: companion display UI, companion RTC binding)
 
 - New `src/core/display_text.blood`: DisplayDriver base-body helpers as free functions

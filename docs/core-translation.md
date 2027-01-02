@@ -6449,7 +6449,27 @@ Adaptations and deviations (authoritative):
   a driver timeout; `ssd1306_bus_flush` retries a failed chunk once (5 ms) and counts failures
   in `Ssd1306.flush_errors` (`oled_errs=` in the marker); the C shim already resets the bus and
   retries, and its transmit timeout was raised 100 -> 500 ms. Upstream Adafruit ignores Wire
-  errors, which loses a 16-pixel strip; evidence logs show 0 unrecovered chunks.
+  errors, which loses a 16-pixel strip. The M5 final pass saw one boot (pre-self-heal binary)
+  where one splash chunk stayed failed after the retries (`oled_errs=1`), so
+  `ssd1306_bus_service` now re-dirties the frame when `flush_errors > 0`: the next loop pass
+  re-sends the whole buffer instead of keeping the strip stale until the next render
+  (`docs/evidence/m5-final-pass.log`; every frame in the final pass shows `oled_errs=0`).
 - Verified host suite: 864 tests (companion_ui 44, heltec_v4 10); `blood check` ok; device
   evidence `docs/evidence/m5-companion-ui.log` (three final binaries, frame hashes equal the host
   renderer, dynamic BLE PIN pairing, saved PIN, Wi-Fi join and TCP query with the UI live).
+
+## M5 final pass — all nine shells rebuilt and re-flashed at one revision
+
+After the companion UI slice every shared module was frozen and the whole chain was rebuilt
+from the pin: Blood-ESP32 `9a22c500a` (PR #18, Xtensa movemask lowering, squash of the branch
+carried as `1c8f0842b` + PR #18 during the earlier slices) with a compiler built from that
+commit, the nine staticlibs and nine ESP-IDF apps, then each app flashed in turn and probed
+(`docs/evidence/m5-final-pass.log`: binaries and md5s, boot markers, USB/TCP/KISS/console
+probes for the companion, KISS modem, terminal chat, repeater, room server, sensor and
+ESP-NOW bridge repeater shells). 864/864 host tests pass with both the slice compiler and a
+compiler rebuilt from the pinned commit, and the repeater staticlib is byte-identical between
+them. Scope limits of the pass are stated in the log: intermittent boot I2C timeouts (all
+recovered), the shared `/prefs.json` being per role family (wifi prefs are re-written over the
+BLE companion CLI before the Wi-Fi boot), and the paths not exercised on the board (physical
+button, deep sleep, RF transmit, mDNS, GPS/sensor drivers, TFT/R8 displays, expansion-kit
+sensor bus).

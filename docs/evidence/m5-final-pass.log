@@ -1,0 +1,310 @@
+M5 final pass — all nine Heltec V4 shells rebuilt and re-flashed at the M5 revision
+Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (V4.3 OLED, KCT8103L FEM, ESP32-S3,
+16 MB flash, 2 MB PSRAM; MAC 44:1b:f6:6a:d0:04), /dev/ttyACM0 on hermes-portable.
+RF transmit refused throughout; no RF was radiated (allowlist empty, see
+docs/legacy-rf-test-policy.md).
+
+Provenance:
+  MeshBlood: branch m5-heltec-companion-wip at 778b2ac + this slice's working tree
+    (src/platform/ssd1306.blood flush self-heal; UPSTREAM.md pin bump; docs).
+  Compiler: /tmp/blood-m5h3 — blood 0.0.29 (store vintage #2fd8df65), sha256
+    4587da9012e690f4d3582fa805408f4669e0786e7f49ad400c82814068f29787, built from the
+    Blood-ESP32 PR #18 tree, merged as the pin 9a22c500a835eb2f7356d9dc763f4317aa6bb03b.
+    Rebuild check from the pinned commit: a compiler built from 9a22c500a with the 0.0.29
+    bootstrap (/tmp/blood-pin-default, sha256
+    cb8cc296ad8bac01d23fc42e2c448ce7fbe7c7d797c98f460b3a9df20ffc7401) differs from
+    /tmp/blood-m5h3 only in the embedded linker-version string (Ubuntu LLD 18.1.3 vs
+    Espressif LLD 21.1.3; 21 bytes at one offset). With its own std store
+    (/tmp/stdstore-pin) it runs tests/unit 864/864 and reproduces
+    firmware/heltec_v4_repeater/main/libmeshblood.a byte-for-byte (md5
+    555f3922d0e21f256a01487364c130fa).
+  std store: /tmp/stdstore-m5h3.
+  staticlib: BLOOD_STD_STORE=/tmp/stdstore-m5h3 BLOOD_CC=<esp-clang 21.1.3>/bin/clang \
+    /tmp/blood-m5h3 build --target esp32s3 --opt s --emit staticlib -o firmware/<proj>/main/libmeshblood.a
+  IDF: ESP-IDF v6.1.1, IDF_TOOLCHAIN=clang, idf.py build -- -j2 (one project at a time under
+    /home/ben/meshblood-work/heavy.lock).
+  flash: /home/ben/et/bin/esptool --no-stub write_flash 0x10000 <app>.bin (bootloader and
+    partition table from the stock 16 MB backup unchanged; NVS carries the saved prefs).
+  boot capture: python3 /tmp/cap_m5.py <seconds> <log> (DTR/RTS reset via USB-Serial/JTAG).
+
+Apps (final binaries, flashed in this pass):
+  heltec_v4_companion              meshblood_companion.bin      2,235,920 B  md5 d3e75e2c3f6f6e00566c8ed662c5170c
+  heltec_v4_companion_wifi         meshblood_companion_wifi.bin 2,924,608 B  md5 0e8933f51c35099efa986b9af2882cab
+  heltec_v4_companion_ble          meshblood_companion_ble.bin  3,187,440 B  md5 56023dd8a63478dfba91f2ddab576cab
+  heltec_v4_kiss_modem             meshblood_kiss_modem.bin     1,554,032 B  md5 643e1141007b32dfb0d07d7fa1b2b13f
+  heltec_v4_terminal_chat          meshblood_terminal_chat.bin  1,905,472 B  md5 61471683f9500207771faa9423b41d25
+  heltec_v4_repeater               meshblood_repeater.bin       2,871,952 B  md5 1c524aba0eefc368e403a2724d3dc093
+  heltec_v4_room                   meshblood_room.bin           2,184,576 B  md5 8c1f63fd2a3f94873449c13214b9db47
+  heltec_v4_sensor                 meshblood_sensor.bin         2,195,296 B  md5 11d1a37067853b8d2ea8f2b8bd70af74
+  heltec_v4_repeater_bridge_espnow meshblood_espnow_repeater.bin 2,871,952 B  md5 489dafbbc958fffd34ac68d8a2f02d3f
+
+Per-shell boot markers and probes (logs /home/ben/ev/m5-final/<name>_boot.log on hermes-portable):
+
+1) heltec_v4_companion (USB, examples/companion_radio)
+     MB:RADIO OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 errs=0 ptype=1 ver=SX1261 V
+     MB:RADIO CFG sf=10 bw=250000 cr=5 freq=915000000 rxgain=1
+     MB:BATT raw=245 mv=4279
+     MB:UI frame fb=5772169415026604999 batt=4279 rtc=1800001557 conn=1 ip= pin=0 name=MeshBlood oled_errs=0
+     MB:RX-READY in_rx=1 noise=0 raw=140
+     MB:UI frame fb=4795777612825138017 batt=4279 rtc=1800001560 conn=1 ip= pin=0 name=MeshBlood oled_errs=0
+   USB frame probe (/tmp/proto_probe.py 16 01 = CMD_DEVICE_QUERY):
+     sent: 3c02001601
+     got : 3e52000d0eaf280000000033204465632032303236000048656c7465632056342e33204f4c454400000000000000000000000000000000000000000000000076312e31392e30000000000000000000000000000000
+     ascii: >R....(....3 Dec 2026..Heltec V4.3 OLED........................v1.19.0...............
+
+2) heltec_v4_companion_wifi (TCP :5000)
+     MB:RADIO OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 errs=0 ptype=1
+     MB:WIFI began=1 port=5000 feature=1
+     MB:BATT raw=245 mv=4279
+     E (1354) i2c.master: I2C transaction timeout detected
+     E (1389) i2c.master: I2C transaction timeout detected
+     E (1437) i2c.master: I2C transaction timeout detected
+     E (1496) i2c.master: I2C transaction timeout detected
+     MB:UI frame fb=5772169415026604999 batt=4279 rtc=1800000251 conn=0 ip= pin=0 name=MeshBlood oled_errs=0
+     I (1892) wifi:new:<6,0>, old:<1,0>, ap:<255,255>, sta:<6,0>, prof:1, snd_ch_cfg:0x0
+     I (1927) wifi:connected with GrahamIOT, aid = 5, channel 6, BW20, bssid = a6:2a:6f:d6:3b:02
+     E (2646) i2c.master: I2C bus is still busy but software timeout detected
+     MB:RX-READY in_rx=1 noise=-71
+     MB:WIFI up ip=192.168.1.214
+     MB:UI frame fb=18402065205969091137 batt=4279 rtc=1800000255 conn=0 ip=192.168.1.214 pin=0 name=MeshBlood oled_errs=0
+   Saved wifi prefs were written over the BLE companion CLI (set wifi.ssid / set wifi.pwd,
+   i.e. the same BLE -> Wi-Fi prefs handoff as m5-companion-ui.log) before this boot: the
+   non-companion shells rewrite /prefs.json in their own role format, which drops the
+   companion-only wifi/comp/ui sections, so the Wi-Fi companion alone has no saved SSID.
+   TCP DEVICE_INFO from the VM 192.168.2.5 to 192.168.1.214:5000:
+     sent: 3c02001601
+     got : 3e52000d0eaf283279060033204465632032303236000048656c7465632056342e33204f4c454400000000000000000000000000000000000000000000000076312e31392e30000000000000000000000000000000
+     ascii: >R....(2y..3 Dec 2026..Heltec V4.3 OLED........................v1.19.0...............
+   TCP connect/drop capture (companion_wifi_tcp.log):
+     MB:UI frame fb=5772169415026604999 batt=4279 rtc=1800000283 conn=0 ip= pin=0 name=MeshBlood oled_errs=0
+     MB:WIFI up ip=192.168.1.214
+     MB:TCP client connected
+     MB:UI frame fb=1010156750000814692 batt=4279 rtc=1800000287 conn=1 ip=192.168.1.214 pin=0 name=MeshBlood oled_errs=0
+     MB:TCP client gone
+     MB:UI frame fb=18402065205969091137 batt=4279 rtc=1800000292 conn=0 ip=192.168.1.214 pin=0 name=MeshBlood oled_errs=0
+
+3) heltec_v4_companion_ble (NimBLE peripheral + Wi-Fi endpoint)
+     MB:RADIO OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 errs=0 ptype=1
+     MB:BLE began=1 pin=367885 prefix=MeshCore- name=MeshBlood
+     MB:BATT raw=245 mv=4279
+     MB:BLE init rc=0 heap=36464 dma=28740
+     E (2525) i2c.master: I2C transaction timeout detected
+     MB:UI frame fb=5772169415026604999 batt=4279 rtc=1800001587 conn=0 ip= pin=367885 name=MeshBlood oled_errs=0
+     MB:RX-READY in_rx=1 noise=0
+     E (4172) i2c.master: I2C bus is still busy but software timeout detected
+     E (6271) i2c.master: I2C transaction timeout detected
+   (dynamic per-boot PIN pairing, bond and the saved ble.pin handoff are evidenced in
+   m5-companion-ui.log; this pass re-flashed the same binary and captured the boot markers)
+
+4) heltec_v4_kiss_modem (KISS TNC, USB)
+     MB:KISS OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 id=ok idp=160
+     MB:BATT raw=245 mv=4279 mcu_c10=339
+     MB:KISS RX-READY in_rx=1 noise=-90 rx=0
+   KISS probe (kiss_probe2.py; opens the port with DTR/RTS deasserted so the chip is not reset):
+     GET_VERSION          -> c006910200c0
+     GET_BATTERY          -> c00693b710c04d423a4b4953532052582d524541445920696e5f72783d31206e6f6973653d2d39302072783d300a
+     GET_MCU_TEMP         -> c006945301c0
+     GET_DEVICE_NAME      -> c0069648656c7465632056342e33204f4c4544c0
+     GET_CAPABILITIES     -> c0069b0b000000c0
+     GET_STATS            -> c00692000000000000000000000000c0
+     GET_IDENTITY         -> c00681a01600542171659edbdd1558cfd4296a037c021029b6c353e94d92fa0f19aa0102c0
+     GET_RADIO            -> c0068b00000000000000000000c0
+     GET_RX_BOOSTED_GAIN  -> c006a101c0
+     GET_FEM_STATE        -> c0069f0100c0
+     SET_RADIO            -> c006f0c04d423a4b495353204346472073663d392062773d3132353030302063723d3520667265713d3931353530303036310a
+     marker               -> []
+     GET_RADIO after      -> c0068be06b913648e801000905c0
+     TX attempt           -> c006f800c0
+     SET_RADIO restore    -> c006f0c04d423a4b495353204346472073663d31302062773d3235303030302063723d3520667265713d3931353030303030300a
+     marker               -> []
+     GET_RADIO restore    -> c0068bdbdcca893690d003000a05c0
+   (frame decode: 06 91 02 00 = protocol version 2; 06 93 b7 10 = 4279 mV; 06 94 53 01 =
+    339 = 33.9 C; 06 96 "Heltec V4.3 OLED"; 06 9b 0b000000 = AGC reset | FEM RX gain |
+    RX boosted gain; 06 81 + 32-byte pubkey a016..0102; SET_RADIO 915.5/125/SF9/CR5 ->
+    915500061 Hz rounded by the role, MB:KISS CFG; data frame -> 06 f8 00 = HW_RESP_TX_DONE
+    0 (start_send_raw refused); restore -> MB:KISS CFG sf=10 bw=250000 freq=915000000)
+
+5) heltec_v4_terminal_chat (USB console, RTC, boot advert)
+     MB:CHAT OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 rtc=1772323200 idp=160
+     MB:BATT raw=245 mv=4279
+     MB:CHAT RX-READY in_rx=1 noise=-90 mcu_c10=359
+   console probe (chat_probe.py):
+     ==== HELP ====
+     helpCommands:
+        set {name|lat|lon|freq|tx|af} {value}
+        card
+        import {biz card}
+        clock
+        time <epoch-seconds>
+        list {n}
+        to <recipient name or prefix>
+        to
+        send <text>
+        advert
+        reset path
+        public <text>
+     
+     ==== VER ====
+     verv2 (build: 4 Feb 2025)
+     
+     ==== TIME ====
+     time 1800000000   (OK - clock set!)
+     
+
+6) heltec_v4_repeater (USB console + SSD1306 server UI)
+     MB:REPEATER OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 id=ok idp=160 rtc=1800000002 reset=Unknown reset reason (11) oled=ok bkind=0
+     E (2243) i2c.master: I2C bus is still busy but software timeout detected
+     MB:OLED w=128 h=64 fb=6575351860994147116
+     MB:BATT raw=245 mv=4279
+     MB:REPEATER RX-READY in_rx=1 noise=-71 rx=0 mcu_c10=359
+   console probe (repeater_probe.py):
+     ==== help ====
+     help
+       -> Unknown command
+     ==== get radio.fem.rxgain ====
+     get radio.fem.rxgain
+       -> > on
+     ==== set radio.fem.rxgain off ====
+     set radio.fem.rxgain off
+       -> OK - LoRa FEM RX gain off
+     ==== get radio.fem.rxgain ====
+     get radio.fem.rxgain
+       -> > off
+     ==== set radio.fem.rxgain on ====
+     set radio.fem.rxgain on
+       -> OK - LoRa FEM RX gain on
+     ==== get radio.fem.rxgain ====
+     get radio.fem.rxgain
+       -> > on
+     ==== stats-radio ====
+     stats-radio
+       -> {"noise_floor":-86,"last_rssi":0,"last_snr":0.00,"tx_air_secs":0,"rx_air_secs":0}
+     ==== stats-core ====
+     stats-core
+       -> {"battery_mv":4279,"uptime_secs":12,"errors":0,"queue_len":1}
+
+7) heltec_v4_room (room server, USB console + SSD1306 server UI)
+     MB:ROOM OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 id=ok idp=160 rtc=1800000017 reset=Unknown reset reason (11) oled=ok
+     E (2172) i2c.master: I2C transaction timeout detected
+     MB:OLED w=128 h=64 fb=18001357333477728376
+     MB:BATT raw=244 mv=4261
+     E (3008) i2c.master: I2C transaction timeout detected
+     E (3022) i2c.master: I2C transaction timeout detected
+     MB:ROOM RX-READY in_rx=1 rx=0 mcu_c10=359
+   console probe (room_probe.py):
+     ==== get role ====
+     get role  -> > room_server
+     ==== get name ====
+     get name  -> > MeshBlood
+     ==== get public.key ====
+     get public.key  -> > A01600542171659EDB1558CFD4296A037C021029B6C353E94D92FA0F19AA0102
+     ==== get radio ====
+     get radio  -> > 915.0,250,10,5
+     ==== get guest.password ====
+     get guest.password  -> >
+     ==== get acl ====
+     get aclACL:
+     ==== room.post hello from the lab ====
+     room.post hello from the lab  -> OK
+     ==== setperm abc 3 ====
+     setperm abc 3  -> Err - bad pubkey
+     ==== stats-core ====
+     stats-core  -> {"battery_mv":4279,"uptime_secs":13,"errors":0,"queue_len":1}
+     ==== stats-radio ====
+     stats-radio  -> {"noise_floor":-69,"last_rssi":0,"last_snr":0.00,"tx_air_secs":0,"rx_air_secs":0}
+
+8) heltec_v4_sensor (sensor role, USB console + SSD1306 server UI)
+     MB:SENSOR OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 lna=1 id=ok idp=160 rtc=1800000034 reset=Unknown reset reason (11) oled=ok
+     E (2055) i2c.master: I2C transaction timeout detected
+     MB:OLED w=128 h=64 fb=1190892865488981398
+     MB:BATT raw=245 mv=4279
+     MB:SENSOR RX-READY in_rx=1 rx=0 mcu_c10=359
+     MB:OLED main fb=8171971109610271242
+   console probe (sensor_probe.py):
+     ==== get role ====
+     get role  -> > sensor
+     ==== get name ====
+     get name  -> > MeshBlood
+     ==== get public.key ====
+     get public.key  -> > A01600542171659EDB1558CFD4296A037C021029B6C353E94D92FA0F19AA0102
+     ==== get radio ====
+     get radio  -> > 915.0,250,10,5
+     ==== magic ====
+     magic  -> **Magic now done**
+     ==== get acl ====
+     get aclACL:
+     ==== stats-core ====
+     stats-core  -> {"battery_mv":4279,"uptime_secs":11,"errors":0,"queue_len":1}
+     ==== stats-radio ====
+     stats-radio  -> {"noise_floor":-70,"last_rssi":0,"last_snr":0.00,"tx_air_secs":0,"rx_air_secs":0}
+
+9) heltec_v4_repeater_bridge_espnow (repeater + ESP-NOW bridge, SSD1306 server UI)
+     MB:REPEATER OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 id=ok idp=160 rtc=1800000049 reset=Unknown reset reason (11) oled=ok bkind=3
+     MB:BRIDGE espnow running
+     MB:OLED w=128 h=64 fb=6575351860994147116
+     MB:BATT raw=244 mv=4261
+     MB:REPEATER RX-READY in_rx=1 noise=-71 rx=0 mcu_c10=379
+   console probe (espnow_probe.py):
+     ==== get bridge.type ====
+     get bridge.type
+       -> > espnow
+     ==== get bridge.enabled ====
+     get bridge.enabled
+       -> > on
+     ==== get bridge.delay ====
+     get bridge.delay
+       -> > 500
+     ==== get bridge.channel ====
+     get bridge.channel
+       -> > 1
+     ==== get bridge.secret ====
+     get bridge.secret
+       -> > LVSITANOS
+     ==== get bridge.source ====
+     get bridge.source
+       -> > logTx
+     ==== set bridge.delay 650 ====
+     set bridge.delay 650
+       -> OK
+     ==== get bridge.delay ====
+     get bridge.delay
+       -> > 650
+     ==== set bridge.delay 500 ====
+     set bridge.delay 500
+       -> OK
+     ==== get bridge.delay ====
+     get bridge.delay
+       -> > 500
+     ==== set bridge.channel 1 ====
+     set bridge.channel 1
+       -> OK
+     ==== get bridge.channel ====
+     get bridge.channel
+       -> > 1
+
+Host checks (same working tree):
+  BLOOD_STD_STORE=/tmp/stdstore-m5h3 /tmp/blood-m5h3 check  -> ok: check
+  BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-m5h3 /tmp/blood-m5h3 test tests/unit
+    -> ok listed=0 picked=864 executed=864 passed=864 failed=0 skipped=0 refused=0
+  python3 tools/check_ledger.py --tree-root /home/ben/meshblood-work/meshcore-upstream
+    -> ledger check ok: 988 entries, 128411 lines, statuses {'inventoried': 929, 'host verified': 59}
+
+Observations and limits of this pass:
+  - I2C driver timeouts at boot are still intermittent: 0-5 'i2c.master' lines per boot in
+    this pass (companion_wifi 5, companion_ble 3, room 3, repeater 1, sensor 1, others 0);
+    every frame in every capture has oled_errs=0. In the previous build (before the
+    ssd1306_bus_service self-heal) one Wi-Fi companion boot left one splash chunk
+    unrecovered (oled_errs=1); 13 further Wi-Fi companion boots (plus the companion USB
+    and BLE boots) then showed oled_errs=0. With the self-heal a frame
+    whose chunk failed after the 5 ms retry stays dirty and is re-sent in full on the next
+    loop pass, so a failed strip is repaired instead of staying stale until the next render.
+  - A KISS probe that opened /dev/ttyACM0 with DTR asserted reset the chip into the ROM
+    download loader mid-probe (garbled replies); the probe above deasserts DTR/RTS first.
+    This is a host-side serial detail, not firmware behaviour.
+  - /prefs.json is shared by every shell on the board but each role family serialises its
+    own section set; flashing and running a non-companion role after the companion leaves a
+    prefs file without the companion wifi/comp/ui sections. The Wi-Fi join above therefore
+    rewrites the wifi prefs over BLE first (the upstream BLE -> Wi-Fi handoff).
+  - Not exercised on the board in this pass: physical GPIO0 presses, hibernate /
+    low-battery deep sleep, RF transmit or receive of real mesh traffic, mDNS, GPS/sensor
+    drivers, TFT / R8 display variants and the expansion-kit sensor bus.

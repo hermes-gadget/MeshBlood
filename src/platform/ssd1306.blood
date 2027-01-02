@@ -348,6 +348,9 @@ pub fn ssd1306_bus_service(mut d: Ssd1306) needs { DeviceAbi } {
     if d.dirty {
         d.dirty = false
         ssd1306_bus_flush(mut d)
+        // A chunk that failed even after the retries re-dirties the frame so the next
+        // pass re-sends the whole buffer instead of leaving a stale 16-pixel strip.
+        d.dirty = d.flush_errors > 0u32
     }
 }
 

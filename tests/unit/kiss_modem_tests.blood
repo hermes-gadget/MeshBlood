@@ -1490,6 +1490,18 @@ test "kiss_modem: reserved identity candidates retry up to ten times and save th
     assert(k.self_id.pub_key[0u64] == 0x00u8 || k.self_id.pub_key[0u64] == 0xFFu8)
     assert kmod_bytes_eq(k.self_id.pub_key, saved_pub)
     assert k.fs.exists("/identity/_main.id")
+    // The persisted file must contain the eleventh candidate, not the tenth/earlier one.
+    let buf: [u8; 128] = [0u8; 128]
+    let n: u64 = k.fs.read_file("/identity/_main.id", mut buf)
+    assert n >= 96u64
+    let fs2: KissTestFs = KissTestFs.new()
+    assert fs2.write_file("/identity/_main.id", buf[0u64..n])
+    let seq2: KissSeqRng = KissSeqRng.new([0u32; 11], 0u64)
+    let k2 = meshblood.core.KissModem.new(move kmod_identity(), move seq2, move KissTestClock.new(1000u64),
+        move KissTestSerial.new(), move KissTestRadio.new(), move KissTestBoard.new(), move KissTestSensors.new(), move fs2)
+    assert meshblood.core.KissModem.load_or_create_identity(mut k2)
+    assert kmod_bytes_eq(k2.self_id.pub_key, saved_pub)
+    assert(k2.rng.idx == 0u64)
 }
 
 test "kiss_modem: reserved identity candidates stop at the first valid draw" {
@@ -1503,7 +1515,7 @@ test "kiss_modem: reserved identity candidates stop at the first valid draw" {
             seeds[reserved] = cand
             reserved += 1u64
         } else if !got_valid {
-            seeds[4u64] = cand
+            seeds[3u64] = cand
             got_valid = true
         }
         cand += 1u32
@@ -1515,7 +1527,7 @@ test "kiss_modem: reserved identity candidates stop at the first valid draw" {
     assert meshblood.core.KissModem.load_or_create_identity(mut k)
     assert(k.rng.idx == 4u64)
     assert(k.self_id.pub_key[0u64] != 0x00u8 && k.self_id.pub_key[0u64] != 0xFFu8)
-    assert kmod_bytes_eq(k.self_id.pub_key, meshblood.core.LocalIdentity.from_seed(kiss_seed_u32(seeds[4u64])).pub_key)
+    assert kmod_bytes_eq(k.self_id.pub_key, meshblood.core.LocalIdentity.from_seed(kiss_seed_u32(seeds[3u64])).pub_key)
 }
 
 test "kiss_modem: identity is created and persisted across roles" {

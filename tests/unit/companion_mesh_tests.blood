@@ -6,11 +6,12 @@ priv struct CompanionTestFs {
     files: Vec<CompanionTestFile>,
     extra: Vec<CompanionTestFile>,
     format_ok: bool,
+    identity_writes: u64,
     fail_identity_write: bool
 }
 
 priv fn CompanionTestFs.new() -> CompanionTestFs {
-    CompanionTestFs { files: [], extra: [], format_ok: true, fail_identity_write: false }
+    CompanionTestFs { files: [], extra: [], format_ok: true, identity_writes: 0u64, fail_identity_write: false }
 }
 
 priv fn comp_fs_put(mut files: Vec<CompanionTestFile>, path: str, data: [u8]) {
@@ -79,7 +80,10 @@ impl meshblood.core.FileStore for CompanionTestFs {
         0u64
     }
     fn write_file(mut s: Self, path: str, data: [u8]) -> bool {
-        if s.fail_identity_write && path == "/identity/_main.id" { return false }
+        if path == "/identity/_main.id" {
+            s.identity_writes += 1u64
+            if s.fail_identity_write { return false }
+        }
         comp_fs_put(mut s.files, path, data)
         true
     }
@@ -190,6 +194,10 @@ priv struct CompanionTestSetting {
 }
 
 priv struct CompanionTestPlatform {
+    candidates: Vec<meshblood.core.LocalIdentity>,
+    draws: u64,
+    build: meshblood.core.CompanionRadioBuild,
+    gains: [u8; 3],
     settings: Vec<CompanionTestSetting>,
     gps_available: bool,
     guard_available: bool,
@@ -220,6 +228,16 @@ priv struct CompanionTestPlatform {
     reboots: u32
 }
 impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
+    fn radio_build(p: Self) -> meshblood.core.CompanionRadioBuild { p.build }
+    fn radio_new_identity(mut p: Self) -> meshblood.core.LocalIdentity {
+        let i: u64 = p.draws
+        p.draws += 1u64
+        if i < p.candidates.len() { return p.candidates[i].clone() }
+        // Preserve the synthetic identity expected by the other boot fixtures.
+        let id = meshblood.core.LocalIdentity.new()
+        id.pub_key[0u64] = 66u8
+        id
+    }
     fn manufacturer(p: Self) -> str { "Synthetic" }
     fn max_tx_power(p: Self) -> i8 { 20i8 }
     fn get_epoch(mut p: Self) -> u32 {
@@ -235,7 +253,10 @@ impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
     fn set_epoch(mut p: Self, epoch: u32) { p.now = epoch }
     fn set_location(mut p: Self, lat: f64, lon: f64) { p.lat = lat
         p.lon = lon }
-    fn radio_params_changed(mut p: Self, prefs: meshblood.core.RadioPrefs) { p.tx = prefs.tx_power_dbm }
+    fn radio_params_changed(mut p: Self, prefs: meshblood.core.RadioPrefs) {
+        p.tx = prefs.tx_power_dbm
+        p.gains = [prefs.rx_boosted_gain, prefs.radio_fem_rxgain, prefs.radio_fem_txgain]
+    }
     fn attach_dynamic_prefs(mut p: Self, prefs: str) -> bool {
         p.dynamic_prefs = prefs.clone()
         p.dynamic_prefs_tx = p.tx
@@ -375,18 +396,19 @@ impl meshblood.core.CommonCliCallbacks for CompanionTestPlatform {
 
 priv fn comp_fixture() -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, CompanionTestSerial, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
     let s = comp_serial()
-    comp_with_serial(move s)
+    comp_with_serial(move s, meshblood.core.CompanionRadioBuild.new())
 }
 
 priv fn comp_multi_fixture() -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, meshblood.core.MultiSerialInterface<CompanionTestSerial>, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
     let s: meshblood.core.MultiSerialInterface<CompanionTestSerial> = meshblood.core.MultiSerialInterface.new()
-    comp_with_serial(move s)
+    comp_with_serial(move s, meshblood.core.CompanionRadioBuild.new())
 }
 
-priv fn comp_with_serial<Q: meshblood.core.BaseSerialInterface>(move serial: Q) -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, Q, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
+priv fn comp_with_serial<Q: meshblood.core.BaseSerialInterface>(move serial: Q, build: meshblood.core.CompanionRadioBuild) -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, Q, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
     let fs = CompanionTestFs.new()
     let listener = CompanionTestListener { messages: 0u64, queue_size: 0i64, controls: 0u64, confirms: 0u64 }
     let platform = CompanionTestPlatform {
+        candidates: [], draws: 0u64, build: build, gains: [255u8; 3],
         settings: [], gps_available: false, guard_available: false, gps_trace: "",
         now: 100u32, lat: 0.0f64, lon: 0.0f64, tx: 0i8, permissions: 0u8,
         adc_default: 2.5f32, adc_effective: 2.5f32, dynamic_prefs: "", dynamic_prefs_tx: 0i8,
@@ -538,6 +560,76 @@ test "companion: timezone CLI uses two decimals only for odd quarter hours" {
     }
     assert n.host.role.chat.app.handle_cli("set tz.offset -13", 0u32) == "Error, must be from -12 to +14"
     assert n.host.role.chat.app.handle_cli("get tz.offset", 0u32) == "> -0.0"
+}
+
+priv fn comp_check_radio_build(build: meshblood.core.CompanionRadioBuild, boosted: u8, txgain: u8) {
+    let serial = comp_serial()
+    let n = comp_with_serial(move serial, build)
+    let r = n.host.role.chat.app.prefs.get_radio()
+    assert r.rx_boosted_gain == boosted
+    assert r.radio_fem_rxgain == 1u8 && r.radio_fem_txgain == txgain
+    n.begin("Synthetic")
+    assert comp_eq(n.host.role.chat.app.platform.gains, [boosted, 1u8, txgain])
+    assert n.host.role.chat.app.platform.dynamic_prefs.contains("fem_rxgain:\"1\"")
+    assert n.host.role.chat.app.platform.dynamic_prefs.contains("fem_txgain:\"$txgain\"")
+}
+
+test "companion: boosted RX defaults on only for SX1262 and SX1268" {
+    let build = meshblood.core.CompanionRadioBuild.new()
+    comp_check_radio_build(build, 0u8, 0u8)
+    build.use_sx1262 = true
+    comp_check_radio_build(build, 1u8, 0u8)
+    build.use_sx1262 = false
+    build.use_sx1268 = true
+    comp_check_radio_build(build, 1u8, 0u8)
+}
+
+test "companion: explicit SX126x zero disables boost and FEM TX override is independent" {
+    let build = meshblood.core.CompanionRadioBuild.new()
+    build.radio_fem_txgain = Option.Some(7u8)
+    build.sx126x_rx_boosted_gain = Option.Some(1u8)
+    comp_check_radio_build(build, 0u8, 7u8)
+    build.use_sx1262 = true
+    comp_check_radio_build(build, 1u8, 7u8)
+    build.sx126x_rx_boosted_gain = Option.Some(0u8)
+    comp_check_radio_build(build, 0u8, 7u8)
+}
+
+test "companion: saved radio gains override build values before both platform snapshots" {
+    let build = meshblood.core.CompanionRadioBuild.new()
+    build.use_sx1262 = true
+    build.radio_fem_txgain = Option.Some(7u8)
+    let serial = comp_serial()
+    let n = comp_with_serial(move serial, build)
+    let prefs = meshblood.core.companion_default_prefs()
+    let r = prefs.get_radio()
+    r.rx_boosted_gain = 0u8
+    r.radio_fem_rxgain = 0u8
+    r.radio_fem_txgain = 3u8
+    prefs.set_radio(r)
+    assert meshblood.core.CompanionDataStore.save_prefs(mut n.host.role.chat.app.fs, mut prefs)
+    n.begin("Synthetic")
+    let effective = n.host.role.chat.app.prefs.get_radio()
+    assert effective.rx_boosted_gain == 0u8
+    assert effective.radio_fem_rxgain == 0u8 && effective.radio_fem_txgain == 3u8
+    assert comp_eq(n.host.role.chat.app.platform.gains, [0u8, 0u8, 3u8])
+    assert n.host.role.chat.app.platform.dynamic_prefs.contains("fem_rxgain:\"0\"")
+    assert n.host.role.chat.app.platform.dynamic_prefs.contains("fem_txgain:\"3\"")
+}
+
+test "companion: legacy prefs override boost only when byte 92 is present" {
+    let build = meshblood.core.CompanionRadioBuild.new()
+    build.use_sx1268 = true
+    build.radio_fem_txgain = Option.Some(7u8)
+    let raw: [u8; 93] = [0u8; 93]
+    for size in 92u64..94u64 {
+        let serial = comp_serial()
+        let n = comp_with_serial(move serial, build)
+        assert n.host.role.chat.app.fs.write_file("/new_prefs", raw[0u64..size])
+        n.begin("Synthetic")
+        let boosted: u8 = if size == 92u64 { 1u8 } else { 0u8 }
+        assert comp_eq(n.host.role.chat.app.platform.gains, [boosted, 1u8, 7u8])
+    }
 }
 
 test "companion: begin attaches restored custom prefs including FEM fallback after radio setup" {
@@ -1246,6 +1338,54 @@ priv fn comp_import_frame(id: meshblood.core.LocalIdentity) -> [u8; 65] {
 
 priv fn comp_identity_eq(a: meshblood.core.LocalIdentity, b: meshblood.core.LocalIdentity) -> bool {
     comp_eq(a.pub_key, b.pub_key) && comp_eq(a.prv_key, b.prv_key)
+}
+
+// Distinct markers catch saving an earlier candidate with the same prefix.
+priv fn comp_candidate(prefix: u8, marker: u8) -> meshblood.core.LocalIdentity {
+    let id = meshblood.core.LocalIdentity.new()
+    id.pub_key[0u64] = prefix
+    id.pub_key[1u64] = marker
+    id.prv_key[0u64] = marker
+    id
+}
+
+test "companion: boot reuses even a reserved stored prefix without generating or saving" {
+    let n = comp_fixture()
+    let saved = comp_candidate(0xFFu8, 77u8)
+    assert n.host.role.chat.app.store.save_main_identity(mut n.host.role.chat.app.fs, saved)
+    n.host.role.chat.app.fs.identity_writes = 0u64
+    n.begin("")
+    assert n.host.role.chat.app.platform.draws == 0u64
+    assert n.host.role.chat.app.fs.identity_writes == 0u64
+    assert comp_identity_eq(n.host.mesh.self_id, saved)
+    assert comp_identity_eq(n.host.role.chat.self_id, saved)
+}
+
+priv fn comp_check_first_boot(prefixes: [u8], draws: u64, expected: meshblood.core.LocalIdentity) {
+    let n = comp_fixture()
+    for i in 0u64..prefixes.len() {
+        n.host.role.chat.app.platform.candidates.push(comp_candidate(prefixes[i], i.to_u8()))
+    }
+    n.begin("")
+    assert n.host.role.chat.app.platform.draws == draws
+    assert n.host.role.chat.app.fs.identity_writes == 1u64
+    assert comp_identity_eq(n.host.mesh.self_id, expected)
+    assert comp_identity_eq(n.host.role.chat.self_id, expected)
+    let persisted = meshblood.core.LocalIdentity.new()
+    assert n.host.role.chat.app.store.load_main_identity(mut n.host.role.chat.app.fs, mut persisted)
+    assert comp_identity_eq(persisted, expected)
+}
+
+test "companion: first valid identity is saved immediately" {
+    comp_check_first_boot([1u8, 2u8], 1u64, comp_candidate(1u8, 0u8))
+}
+
+test "companion: first boot retries both reserved prefixes then stops on valid identity" {
+    comp_check_first_boot([0u8, 0xFFu8, 0xFEu8, 2u8], 3u64, comp_candidate(0xFEu8, 2u8))
+}
+
+test "companion: first boot saves reserved candidate eleven after ten retries" {
+    comp_check_first_boot([0xFFu8; 11], 11u64, comp_candidate(0xFFu8, 10u8))
 }
 
 test "companion: export returns the 64-byte expanded private key by default" {

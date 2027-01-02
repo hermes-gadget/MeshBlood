@@ -120,6 +120,7 @@ pub trait SensorSensors {
 
 // The radio driver surface the role calls directly (upstream `radio_driver`).
 pub trait SensorRadioDriver {
+    fn set_rx_boosted_gain_mode(mut d: Self, enable: bool) -> bool;
     fn set_params(mut d: Self, freq: f32, bw: f32, sf: u8, cr: u8);
     fn set_tx_power(mut d: Self, dbm: i8);
 }
@@ -840,7 +841,7 @@ pub fn SensorMesh.new_with_options<F: meshblood.core.FileStore + SensorFileOps, 
         identity_dir: identity_dir.clone(),
         default_flood_scope_name: default_flood_scope_name.clone(),
         advert_on_boot: true,   // platformio.ini: ENABLE_ADVERT_ON_BOOT=1
-        env_include_gps: false,  // ENV_INCLUDE_GPS=1 only in sensor_base
+        env_include_gps: false,  // ENV_INCLUDE_GPS=1 in root platformio.ini [sensor_base]; board variants may also define it
         display_class: false,
         has_external_watchdog: false,
         app: app,
@@ -2353,6 +2354,7 @@ pub struct SensorCli {
     pub start_regions_load: bool,
     pub save_regions: bool,
     pub save_regions_ok: bool,
+    pub rx_gain_request: Option<bool>,
     pub default_changed: bool,
     pub default_region: Option<meshblood.core.RegionEntry>,
 }
@@ -2375,6 +2377,7 @@ pub fn SensorCli.new() -> SensorCli {
         start_regions_load: false,
         save_regions: false,
         save_regions_ok: false,
+        rx_gain_request: Option.None,
         default_changed: false,
         default_region: Option.None,
     }
@@ -2485,10 +2488,9 @@ impl meshblood.core.CommonCliCallbacks for SensorCli {
         let _ = c
         let _ = bridge
     }
-    // SensorMesh does not override setRxBoostedGain: the CommonCLI callback default is false.
     fn set_rx_boosted_gain(mut c: Self, enable: bool) -> bool {
-        let _ = c
-        let _ = enable
+        // Keep CommonCli's unsupported reply unless the driver accepts the request.
+        c.rx_gain_request = Option.Some(enable)
         false
     }
     fn config_side_detectors(mut c: Self, side_det_sfs: [u8], num: u8, bw: f32) -> bool {
@@ -2814,6 +2816,11 @@ pub fn SensorMesh.handle_command_core<F: meshblood.core.FileStore + SensorFileOp
     let cb: SensorCli = sensor_make_cli(mut r, stats, flags)
     let reply: str = meshblood.core.CommonCli.handle_command(cli, mut cb, mut r.prefs, mut r.board,
         mut r.sensors, mut r.region_map, mut r.rtc, sender_timestamp, rest)
+    // CommonCli has stored the parsed gain. Run the driver before apply_cli saves
+    // the preference, including when the driver rejects the change.
+    if cb.rx_gain_request is .Some(enable) {
+        if r.radio_driver.set_rx_boosted_gain_mode(enable) { reply = "OK" }
+    }
     SensorMesh.apply_cli(mut r, cb)
     "${reply_prefix}$reply"
 }

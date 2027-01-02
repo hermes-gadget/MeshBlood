@@ -798,7 +798,7 @@ pub fn RepeaterMesh.new_with_bridge<F: meshblood.core.FileStore + RepeaterFileOp
         bridge: bridge,
         bridge_kind: bridge_kind,
         advert_on_boot: true,
-        env_include_gps: false,  // ENV_INCLUDE_GPS=1 only in sensor_base
+        env_include_gps: false,  // ENV_INCLUDE_GPS=1 in root platformio.ini [sensor_base]; board variants may also define it
         display_class: false,
         ethernet_interface: false,
         has_external_watchdog: false,
@@ -2574,7 +2574,7 @@ pub struct RepeaterCli {
     pub start_regions_load: bool,
     pub save_regions: bool,
     pub save_regions_ok: bool,
-    pub rx_gain_ok: bool,
+    pub rx_gain_request: Option<bool>,
     pub default_changed: bool,
     pub default_region: Option<meshblood.core.RegionEntry>,
     pub bridge_state: Option<bool>,
@@ -2607,7 +2607,7 @@ pub fn RepeaterCli.new() -> RepeaterCli {
         start_regions_load: false,
         save_regions: false,
         save_regions_ok: false,
-        rx_gain_ok: false,
+        rx_gain_request: Option.None,
         default_changed: false,
         default_region: Option.None,
         bridge_state: Option.None,
@@ -2723,8 +2723,9 @@ impl meshblood.core.CommonCliCallbacks for RepeaterCli {
         c.restart_bridge = true
     }
     fn set_rx_boosted_gain(mut c: Self, enable: bool) -> bool {
-        let _ = enable
-        c.rx_gain_ok
+        // Keep CommonCli's unsupported reply unless the driver accepts the request.
+        c.rx_gain_request = Option.Some(enable)
+        false
     }
     fn config_side_detectors(mut c: Self, side_det_sfs: [u8], num: u8, bw: f32) -> bool {
         if num > 3u8 || side_det_sfs.len() != num.to_u64() + 1u64 { return false }
@@ -2757,11 +2758,10 @@ pub fn RepeaterMesh.format_packet_stats_reply<F: meshblood.core.FileStore + Repe
         stats.n_recv_flood, stats.n_recv_direct)
 }
 
-// Results of the hardware/storage calls the role performs before CommonCli runs.
+// Result of the storage call the role performs before CommonCli runs.
 @derive(Copy)
 pub struct RepeaterCliFlags {
     pub regions_save_ok: bool,
-    pub rx_gain_ok: bool,
 }
 
 // Build the per-invocation callbacks snapshot.
@@ -2775,7 +2775,6 @@ pub fn repeater_make_cli<F: meshblood.core.FileStore + RepeaterFileOps, B: Repea
     cli.stats_radio = RepeaterMesh.format_radio_stats_reply(r, stats)
     cli.stats_packets = RepeaterMesh.format_packet_stats_reply(r, stats)
     cli.save_regions_ok = flags.regions_save_ok
-    cli.rx_gain_ok = flags.rx_gain_ok
     cli
 }
 
@@ -3053,12 +3052,6 @@ pub fn RepeaterMesh.handle_command_core<F: meshblood.core.FileStore + RepeaterFi
         return "${reply_prefix}File system erase: Err"
     }
 
-    // set radio.rxgain returns the driver's result synchronously: performed here first.
-    let rx_gain_ok: bool = true
-    if rest.starts_with("set radio.rxgain ") && rest.len() > 17u64 {
-        let on: bool = rest.byte(17u64) == 111u8   // 'o' of "on"
-        rx_gain_ok = r.radio_driver.set_rx_boosted_gain_mode(on)
-    }
     // `region save` results feed the reply text; the map does not change during the
     // command, so the role saves it first and the callback echoes that result.
     let regions_save_ok: bool = true
@@ -3068,12 +3061,18 @@ pub fn RepeaterMesh.handle_command_core<F: meshblood.core.FileStore + RepeaterFi
 
     let cli = r.cli
     cli.gps_aliases = r.env_include_gps
+    cli.nrf52 = r.nrf52_platform
     cli.rs232_bridge = r.bridge_kind == REPEATER_BRIDGE_UART
     cli.espnow_bridge = r.bridge_kind == REPEATER_BRIDGE_ESPNOW
-    let flags: RepeaterCliFlags = RepeaterCliFlags { regions_save_ok: regions_save_ok, rx_gain_ok: rx_gain_ok }
+    let flags: RepeaterCliFlags = RepeaterCliFlags { regions_save_ok: regions_save_ok }
     let cb: RepeaterCli = repeater_make_cli(mut r, stats, flags)
     let reply: str = meshblood.core.CommonCli.handle_command(cli, mut cb, mut r.prefs, mut r.board,
         mut r.sensors, mut r.region_map, mut r.rtc, sender_timestamp, rest)
+    // CommonCli has stored the parsed gain. Run the driver before apply_cli saves
+    // the preference, including when the driver rejects the change.
+    if cb.rx_gain_request is .Some(enable) {
+        if r.radio_driver.set_rx_boosted_gain_mode(enable) { reply = "OK" }
+    }
     let side_ok: bool = RepeaterMesh.apply_cli(mut r, cb) ?? false
     if side_ok { return "${reply_prefix}OK - extra SFs set" }
     // CommonCli already produced the upstream failure text on radio rejection.

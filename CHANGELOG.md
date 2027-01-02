@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.50 — 2027-01-02 (M4 review 10 fixes: NRF52 selector, RX gain driver dispatch, companion identity policy + build radio defaults, role ledger metadata)
+
+- **NRF52 selector**: repeater command dispatch derives `cli.nrf52 = role.nrf52_platform`, tying
+  sleep, `powersaving on/off` and `get bootloader.ver` to one selector; conflicting stored CLI
+  flag, both states, ESP32 non-bridge and bridge cases tested.
+- **RX boosted gain**: exact two-byte `"on"` decision; repeater/room/sensor always call
+  `set_rx_boosted_gain_mode(enabled)` synchronously (short/nonmatching suffix → false), store the
+  pref, return the driver's real OK/`Error: unsupported`; `SensorRadioDriver` gains the seam and
+  sensor's `set_rx_boosted_gain` records the request for the role to drive; tests cover
+  on/off/only/o/empty/garbage/reject/persisted readback.
+- **Companion identity**: `CompanionPlatform.radio_new_identity()` +
+  `companion_select_identity()` — stored identity reused; failed load draws initial + up to 10
+  reserved-prefix retries (11 candidates, 11th saved on exhaustion), saved once, both `self_id`
+  copies set; tests cover reuse/valid/reserved/exhaustion/persistence.
+- **Companion radio build defaults**: `CompanionRadioBuild`, `radio_build()`,
+  `companion_build_prefs()` apply fem_rxgain 1, RADIO_FEM_TXGAIN default/override and
+  SX1262/SX1268 rx_boosted_gain default 1 / SX126X_RX_BOOSTED_GAIN override before saved prefs;
+  tests cover defaults, overrides, saved precedence and legacy byte 92.
+- **Ledger/docs**: all 21 `ROLE-*` entries populated with requirement, behaviour, symbols, roles,
+  platforms; GPS notes removed from RateLimiter/TimeSeriesData, companion text removed from chat
+  note; KISS retry deviation stated precisely with exhaustion tests; comments/contract residue
+  fixed.
+- Tests: 635/635 (286 role + 5 helper; companion 99, repeater 64, room 40, KISS 24, sensor 33,
+  sensor app 5, secure chat 21); check ok; lint 0.
+
 ## 0.0.49 — 2027-01-02 (M4 review 9 fixes: value-aware setting presence, ENV_INCLUDE_GPS command/CLI consistency, ledger/contract cleanup)
 
 - **Setting presence**: new shared `common_setting_present(sensors, key)` — true only when the

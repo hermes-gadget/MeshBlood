@@ -436,6 +436,35 @@ impl meshblood.core.Rng for KissTestRng {
 }
 
 @derive(Copy)
+pub struct KissSeqRng {
+    pub seeds: [u32; 11],
+    pub reserve: u64,
+    pub idx: u64
+}
+
+pub fn KissSeqRng.new(seeds: [u32; 11], reserve: u64) -> KissSeqRng {
+    KissSeqRng { seeds: seeds, reserve: reserve, idx: 0u64 }
+}
+
+impl meshblood.core.Rng for KissSeqRng {
+    fn random(mut g: Self, mut dest: [u8]) {
+        let i: u64 = 0u64
+        while i < dest.len() {
+            dest[i] = 0u8
+            i += 1u64
+        }
+        if g.idx < g.reserve {
+            let s: u32 = g.seeds[g.idx]
+            dest[0u64] = (s & 255u32).to_u8()
+            dest[1u64] = ((s >> 8u32) & 255u32).to_u8()
+            dest[2u64] = ((s >> 16u32) & 255u32).to_u8()
+            dest[3u64] = ((s >> 24u32) & 255u32).to_u8()
+        }
+        g.idx += 1u64
+    }
+}
+
+@derive(Copy)
 pub struct KissTestClock { pub now: u64 }
 
 pub fn KissTestClock.new(now: u64) -> KissTestClock {
@@ -1425,6 +1454,68 @@ test "kiss_modem: app step orders modem I/O, receive, board, calibration and rad
         KMOD_SERIAL_POLL, KMOD_RADIO_RECV, KMOD_SERIAL_WRITE, KMOD_SERIAL_WRITE,
         KMOD_BOARD_LOOP, KMOD_CALIBRATE, KMOD_RADIO_LOOP
     ])
+}
+
+
+pub fn kiss_seed_u32(v: u32) -> [u8; 32] {
+    let seed: [u8; 32] = [0u8; 32]
+    seed[0u64] = (v & 255u32).to_u8()
+    seed[1u64] = ((v >> 8u32) & 255u32).to_u8()
+    seed[2u64] = ((v >> 16u32) & 255u32).to_u8()
+    seed[3u64] = ((v >> 24u32) & 255u32).to_u8()
+    seed
+}
+
+test "kiss_modem: reserved identity candidates retry up to ten times and save the eleventh" {
+    // Find seeds whose derived public key starts with a reserved 0x00 or 0xFF byte.
+    let seeds: [u32; 11] = [0u32; 11]
+    let found: u64 = 0u64
+    let cand: u32 = 0u32
+    while found < 11u64 && cand < 500000u32 {
+        let id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(kiss_seed_u32(cand))
+        if id.pub_key[0u64] == 0x00u8 || id.pub_key[0u64] == 0xFFu8 {
+            seeds[found] = cand
+            found += 1u64
+        }
+        cand += 1u32
+    }
+    assert(found == 11u64)
+    let saved_pub: [u8; 32] = meshblood.core.LocalIdentity.from_seed(kiss_seed_u32(seeds[10u64])).pub_key
+    let fs: KissTestFs = KissTestFs.new()
+    let seq: KissSeqRng = KissSeqRng.new(seeds, 11u64)
+    let k = meshblood.core.KissModem.new(move kmod_identity(), move seq, move KissTestClock.new(1000u64),
+        move KissTestSerial.new(), move KissTestRadio.new(), move KissTestBoard.new(), move KissTestSensors.new(), move fs)
+    assert meshblood.core.KissModem.load_or_create_identity(mut k)
+    assert(k.rng.idx == 11u64)
+    assert(k.self_id.pub_key[0u64] == 0x00u8 || k.self_id.pub_key[0u64] == 0xFFu8)
+    assert kmod_bytes_eq(k.self_id.pub_key, saved_pub)
+    assert k.fs.exists("/identity/_main.id")
+}
+
+test "kiss_modem: reserved identity candidates stop at the first valid draw" {
+    let seeds: [u32; 11] = [0u32; 11]
+    let reserved: u64 = 0u64
+    let cand: u32 = 0u32
+    let got_valid: bool = false
+    while reserved < 3u64 && cand < 500000u32 {
+        let id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(kiss_seed_u32(cand))
+        if id.pub_key[0u64] == 0x00u8 || id.pub_key[0u64] == 0xFFu8 {
+            seeds[reserved] = cand
+            reserved += 1u64
+        } else if !got_valid {
+            seeds[4u64] = cand
+            got_valid = true
+        }
+        cand += 1u32
+    }
+    assert(reserved == 3u64 && got_valid)
+    let seq: KissSeqRng = KissSeqRng.new(seeds, 4u64)
+    let k = meshblood.core.KissModem.new(move kmod_identity(), move seq, move KissTestClock.new(1000u64),
+        move KissTestSerial.new(), move KissTestRadio.new(), move KissTestBoard.new(), move KissTestSensors.new(), move KissTestFs.new())
+    assert meshblood.core.KissModem.load_or_create_identity(mut k)
+    assert(k.rng.idx == 4u64)
+    assert(k.self_id.pub_key[0u64] != 0x00u8 && k.self_id.pub_key[0u64] != 0xFFu8)
+    assert kmod_bytes_eq(k.self_id.pub_key, meshblood.core.LocalIdentity.from_seed(kiss_seed_u32(seeds[4u64])).pub_key)
 }
 
 test "kiss_modem: identity is created and persisted across roles" {

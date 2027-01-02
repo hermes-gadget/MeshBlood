@@ -528,6 +528,7 @@ pub struct RoomMesh<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + me
     pub last_snr: f32,
     pub identity_dir: str,
     pub default_flood_scope_name: str,
+    pub advert_on_boot: bool,
     pub pending_sends: Vec<RoomSend>,
     pub pending_requests: Vec<RoomRequest>,
     pub pending_ops: Vec<u8>,
@@ -650,6 +651,7 @@ pub fn RoomMesh.new_with_options<F: meshblood.core.FileStore + RoomFileOps, B: R
         last_snr: 0.0f32,
         identity_dir: identity_dir.clone(),
         default_flood_scope_name: default_flood_scope_name.clone(),
+        advert_on_boot: true,   // platformio.ini: ENABLE_ADVERT_ON_BOOT=1
         pending_sends: [],
         pending_requests: [],
         pending_ops: [],
@@ -765,6 +767,11 @@ pub fn RoomMesh.begin<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + 
     RoomMesh.update_flood_advert_timer(mut r)
     let adc: f32 = r.prefs.power.adc_multiplier
     let _ = r.board.set_adc_multiplier(adc)
+
+    // main.cpp setup: enqueue once after preferences and periodic timers are ready.
+    if r.advert_on_boot {
+        RoomMesh.send_self_advertisement(mut r, 16000i32, false)
+    }
 }
 
 // applyGpsPrefs() is ENV_INCLUDE_GPS-gated and a SensorManager binding (M5); omitted.

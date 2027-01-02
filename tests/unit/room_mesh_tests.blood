@@ -1023,6 +1023,47 @@ test "room: region load rebuilds the map and region save writes regions2" {
     assert(rig.role.prefs.discovery_mod_timestamp == 1700000000u32)
 }
 
+test "room: begin schedules one zero-hop boot advert after 16000 ms" {
+    let rig = rm_rig()
+    assert(rig.role.advert_on_boot)
+    meshblood.core.RoomMesh.begin(mut rig.role)
+    assert(rig.role.pending_sends.len() == 1u64)
+    let s: meshblood.core.RoomSend = rig.role.pending_sends[0u64]
+    assert(s.kind == meshblood.core.RoomSendKind.Advert)
+    assert(s.delay_millis == 16000u32 && !s.flood)
+    meshblood.core.RoomMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.pending_sends.len() == 0u64)
+    assert(rig.role.mgr.out_packets.len() == 1u64)
+    assert(rig.role.mgr.out_sched[0u64] == 17000u64)   // clock starts at 1000
+    assert(rig.role.mgr.out_packets[0u64].payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT)
+    assert(rig.role.mgr.out_packets[0u64].route_type() == meshblood.core.ROUTE_TYPE_DIRECT)
+    assert(rig.role.mgr.out_packets[0u64].path_len == 0u16)
+    rig.role.clock.now = 16999u64
+    meshblood.core.RoomMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
+    meshblood.core.RoomMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    rig.role.clock.now = 17001u64
+    meshblood.core.RoomMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
+    meshblood.core.RoomMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.pending_sends.len() == 0u64)
+    assert(rig.role.mgr.out_packets.len() == 1u64)
+}
+
+test "room: disabled boot advert leaves both queues empty" {
+    let rig = rm_rig()
+    rig.role.advert_on_boot = false
+    meshblood.core.RoomMesh.begin(mut rig.role)
+    assert(rig.role.pending_sends.len() == 0u64)
+    assert(rig.role.mgr.out_packets.len() == 0u64)
+    rig.role.clock.now = 16999u64
+    meshblood.core.RoomMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
+    meshblood.core.RoomMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    rig.role.clock.now = 17001u64
+    meshblood.core.RoomMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
+    meshblood.core.RoomMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.pending_sends.len() == 0u64)
+    assert(rig.role.mgr.out_packets.len() == 0u64)
+}
+
 test "room: prefs and identity persist across begin" {
     let rig: RmRig = rm_rig()
     let r: str = meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "set name RoomX")

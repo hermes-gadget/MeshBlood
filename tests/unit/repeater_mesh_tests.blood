@@ -1113,6 +1113,8 @@ test "repeater: on_advert_recv records only zero-hop repeater adverts that are n
 test "repeater: loop sends a zero-hop advert when the local timer expires" {
     let rig = rp_rig()
     meshblood.core.RepeaterMesh.begin(mut rig.role)
+    // The role-only loop does not flush the separate boot intent.
+    assert(rig.role.pending_sends.len() == 1u64)
     // advert_interval 1 -> 2 minutes; next_local_advert = 1000 + 120000
     assert(rig.role.next_local_advert == 121000u32)
     rig.role.clock.now = 121001u64
@@ -1174,6 +1176,9 @@ test "repeater: prefs and identity persist across begin" {
 test "repeater: begin starts an enabled bridge and leaves a disabled bridge stopped" {
     let enabled = rp_bridge_rig(meshblood.core.REPEATER_BRIDGE_UART)
     let disabled = rp_bridge_rig(meshblood.core.REPEATER_BRIDGE_UART)
+    // Isolate the bridge as the only possible source of pending work.
+    enabled.role.advert_on_boot = false
+    disabled.role.advert_on_boot = false
     enabled.role.prefs.bridge.bridge_enabled = 1u8
     disabled.role.prefs.bridge.bridge_enabled = 0u8
     meshblood.core.RepeaterMesh.begin(mut enabled.role)
@@ -1660,4 +1665,246 @@ test "repeater console: serial fallback flushes CLI intents in the same pass" {
     let n = meshblood.core.RepeaterConsole.poll_serial(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, eth, cmd)
     assert(n == cmd.len() && serial.text() == "clear stats\r\n  -> (OK - stats reset)\r\n")
     assert(rig.role.radio_driver.resets == 1u32 && rig.role.err_events == 0u16)
+}
+
+// ── simple_repeater/main.cpp application passes ─────────────────────────────
+
+// Record the actual Dispatcher radio loop alongside the Ethernet fake's
+// accept/DHCP/read/write events, not a marker substituted for the mesh step.
+priv struct RpAppPlatform {
+    pub eth: RoleTestEthernet,
+    pub radio: MockRadio,
+    pub pressed: bool,
+    pub power_calls: u32,
+    pub sleeps: Vec<u32>,
+}
+
+impl meshblood.core.RepeaterAppPlatform for RpAppPlatform {
+    fn board_loop(mut p: Self) { p.eth.trace.push("board;") }
+    fn button_pressed(mut p: Self) -> bool {
+        p.eth.trace.push("button;")
+        p.pressed
+    }
+    fn power_off(mut p: Self) {
+        p.eth.trace.push("off;")
+        p.power_calls += 1u32
+    }
+    fn sensors_loop(mut p: Self) { p.eth.trace.push("sensors;") }
+    fn ui_loop(mut p: Self) { p.eth.trace.push("ui;") }
+    fn rtc_tick(mut p: Self) { p.eth.trace.push("rtc;") }
+    fn watchdog_loop(mut p: Self) { p.eth.trace.push("watchdog;") }
+    fn board_sleep(mut p: Self, seconds: u32) {
+        p.eth.trace.push("sleep:$seconds;")
+        p.sleeps.push(seconds)
+    }
+}
+
+impl meshblood.core.RoleConsoleEthernet for RpAppPlatform {
+    fn ethernet_running(p: Self) -> bool { p.eth.ethernet_running() }
+    fn local_ip(p: Self) -> [u8; 4] { p.eth.local_ip() }
+    fn accept_client(mut p: Self) -> Option<[u8; 4]> { p.eth.accept_client() }
+    fn has_client(p: Self) -> bool { p.eth.has_client() }
+    fn stop_client(mut p: Self) { p.eth.stop_client() }
+    fn use_accepted_client(mut p: Self) { p.eth.use_accepted_client() }
+    fn maintain_dhcp(mut p: Self) { p.eth.maintain_dhcp() }
+    fn client_connected(p: Self) -> bool { p.eth.client_connected() }
+    fn client_available(p: Self) -> bool { p.eth.client_available() }
+    fn client_read(mut p: Self) -> u8 { p.eth.client_read() }
+    fn client_write(mut p: Self, bytes: [u8]) { p.eth.client_write(bytes) }
+}
+
+impl meshblood.core.Radio for RpAppPlatform {
+    fn begin(mut p: Self) { p.radio.begin() }
+    fn recv_raw(mut p: Self, mut bytes: [u8], sz: i64) -> i64 { p.radio.recv_raw(mut bytes, sz) }
+    fn get_est_airtime_for(p: Self, len_bytes: i64) -> u32 { p.radio.get_est_airtime_for(len_bytes) }
+    fn packet_score(p: Self, snr: f32, packet_len: i64) -> f32 { p.radio.packet_score(snr, packet_len) }
+    fn start_send_raw(mut p: Self, bytes: [u8], len: i64) -> bool { p.radio.start_send_raw(bytes, len) }
+    fn is_send_complete(mut p: Self) -> bool { p.radio.is_send_complete() }
+    fn on_send_finished(mut p: Self) { p.radio.on_send_finished() }
+    fn r#loop(mut p: Self) {
+        p.eth.trace.push("mesh;")
+        p.radio.r#loop()
+    }
+    fn get_noise_floor(p: Self) -> i64 { p.radio.get_noise_floor() }
+    fn trigger_noise_floor_calibrate(mut p: Self, threshold: i64) { p.radio.trigger_noise_floor_calibrate(threshold) }
+    fn set_cad_enabled(mut p: Self, enable: bool) { p.radio.set_cad_enabled(enable) }
+    fn reset_agc(mut p: Self) { p.radio.reset_agc() }
+    fn is_in_recv_mode(p: Self) -> bool { p.radio.is_in_recv_mode() }
+    fn is_receiving(mut p: Self) -> bool { p.radio.is_receiving() }
+    fn get_last_rssi(p: Self) -> f32 { p.radio.get_last_rssi() }
+    fn get_last_snr(p: Self) -> f32 { p.radio.get_last_snr() }
+}
+
+priv struct RpAppRig {
+    pub host: meshblood.core.RepeaterHost<RpTestFs, RpTestBoard, RpTestSensors, RpTestRtc, MockRng, MockClock, MockManager, RpTestAirtime, RpTestRadio, RpTestBridge, meshblood.routing.SimpleMeshTables>,
+    pub d: meshblood.core.Dispatcher,
+    pub platform: RpAppPlatform,
+    pub console: meshblood.core.RepeaterConsole,
+    pub serial: RoleTestSerial,
+}
+
+priv fn rp_app_rig() -> RpAppRig {
+    let rig = rp_bridge_rig(meshblood.core.REPEATER_BRIDGE_UART)
+    // Keep polling observable, but don't let a running bridge veto idle sleep.
+    rig.role.prefs.bridge.bridge_enabled = 0u8
+    let host = meshblood.core.RepeaterHost.new(move rig.role, move rig.mesh)
+    let platform = RpAppPlatform {
+        eth: RoleTestEthernet.new(), radio: MockRadio.new(), pressed: false, power_calls: 0u32, sleeps: [],
+    }
+    RpAppRig { host: host, d: rig.d, platform: platform, console: meshblood.core.RepeaterConsole.new(), serial: RoleTestSerial.new() }
+}
+
+priv fn rp_idle_app() -> RpAppRig {
+    let a = rp_app_rig()
+    a.host.role.advert_on_boot = false
+    a.host.role.prefs.advert_interval = 0u8
+    a.host.role.prefs.flood_advert_interval = 0u8
+    meshblood.core.RepeaterHost.begin(mut a.host, mut a.d, mut a.platform)
+    a
+}
+
+priv fn rp_pass(mut a: RpAppRig, now: u64) {
+    a.host.role.clock.now = now
+    a.platform.eth.trace = ""
+    meshblood.core.RepeaterHost.app_step(mut a.host, mut a.d, mut a.platform, mut a.console, mut a.serial)
+}
+
+test "repeater app: board Ethernet button dispatch sensors RTC watchdog and sleep in order" {
+    let a = rp_idle_app()
+    a.host.role.ethernet_interface = true
+    a.host.role.user_button = true
+    a.host.role.has_external_watchdog = true
+    a.host.role.prefs.power.powersaving_enabled = 1u8
+    a.platform.eth.input = std.bytes.of_str("ver\reth.status\n")
+    a.platform.radio.recv_bytes.push(meshblood.core.ROUTE_TYPE_DIRECT | (meshblood.core.PAYLOAD_TYPE_RAW_CUSTOM << meshblood.core.PH_TYPE_SHIFT))
+    a.platform.radio.recv_bytes.push(0u8)
+    a.platform.radio.recv_bytes.push(11u8)
+    a.platform.radio.deliver = true
+    a.host.role.prefs.bridge.bridge_pkt_src = 1u8
+    rp_pass(mut a, 120001u64)
+    assert(a.platform.eth.trace == "board;ADRRRRWWbutton;mesh;sensors;rtc;watchdog;sleep:30;")
+    assert(a.platform.eth.output == "\r\n  -> v1.19.0 (Build: 3 Dec 2026)\r\n")
+    assert(a.host.role.board.console_calls == 1u32 && a.host.role.board.console_command == "ver")
+    assert(a.d.n_recv_direct == 1u32 && a.platform.radio.loop_calls == 1u32)
+    assert(a.host.role.bridge.loop_calls == 1u32 && a.host.role.bridge.loops_at_last_send == 1u32)
+
+    // DISPLAY_CLASS excludes the Solar button, but inserts UI before the RTC.
+    a.host.role.display_class = true
+    a.platform.pressed = true
+    a.platform.eth.output = ""
+    rp_pass(mut a, 120002u64)
+    assert(a.platform.eth.trace == "board;ADRRRRRRRRRRRWWmesh;sensors;ui;rtc;watchdog;sleep:30;")
+    assert(a.platform.eth.output == "\r\n  -> ETH: 192.0.2.17:23\r\n")
+    assert(a.host.role.board.console_calls == 1u32 && a.host.role.user_btn_down_at == 0u32)
+    assert(a.serial.output.len() == 0u64)
+}
+
+test "repeater app: default features skip Ethernet button UI and watchdog" {
+    let a = rp_idle_app()
+    assert(!a.host.role.display_class && !a.host.role.has_external_watchdog)
+    assert(!a.host.role.ethernet_interface && !a.host.role.user_button)
+    a.platform.eth.input = std.bytes.of_str("ver\r")
+    a.platform.pressed = true
+    rp_pass(mut a, 1000u64)
+    assert(a.platform.eth.trace == "board;mesh;sensors;rtc;")
+    rp_pass(mut a, 3000u64)
+    assert(a.platform.eth.trace == "board;mesh;sensors;rtc;")
+    assert(a.platform.eth.next_at == 0u64 && a.host.role.board.console_calls == 0u32)
+    assert(a.platform.power_calls == 0u32 && a.host.role.user_btn_down_at == 0u32)
+}
+
+test "repeater app: release restarts the 1500 ms hold and power off ends the pass" {
+    let a = rp_idle_app()
+    a.host.role.user_button = true
+    a.platform.pressed = true
+    rp_pass(mut a, 1000u64)
+    assert(a.host.role.user_btn_down_at == 1000u32 && a.platform.power_calls == 0u32)
+    rp_pass(mut a, 2499u64)
+    assert(a.platform.power_calls == 0u32)
+    a.platform.pressed = false
+    rp_pass(mut a, 2500u64)
+    assert(a.host.role.user_btn_down_at == 0u32 && a.platform.power_calls == 0u32)
+    a.platform.pressed = true
+    rp_pass(mut a, 3000u64)
+    assert(a.host.role.user_btn_down_at == 3000u32 && a.platform.power_calls == 0u32)
+    rp_pass(mut a, 4499u64)
+    assert(a.platform.power_calls == 0u32 && a.serial.output.len() == 0u64)
+    rp_pass(mut a, 4500u64)
+    assert(a.platform.power_calls == 1u32 && a.serial.text() == "Powering off...\r\n")
+    assert(a.platform.eth.trace == "board;button;off;")
+}
+
+test "repeater app: button elapsed time wraps at 32 bits" {
+    let a = rp_idle_app()
+    a.host.role.user_button = true
+    a.platform.pressed = true
+    rp_pass(mut a, 0xFFFFFF00u64)
+    assert(a.host.role.user_btn_down_at == 0xFFFFFF00u32)
+    rp_pass(mut a, 0x000004DBu64)
+    assert(a.platform.power_calls == 0u32)
+    rp_pass(mut a, 0x000004DCu64)
+    assert(a.platform.power_calls == 1u32)
+}
+
+test "repeater app: sleep requires preference and strictly passed wrapping boot deadline" {
+    let a = rp_idle_app()
+    assert(!a.host.role.nrf52_platform && a.host.role.powersaving_firstsleep_secs == 120u32)
+    a.host.role.prefs.power.powersaving_enabled = 0u8
+    rp_pass(mut a, 130000u64)
+    assert(a.platform.sleeps.len() == 0u64)
+    a.host.role.prefs.power.powersaving_enabled = 1u8
+    rp_pass(mut a, 119999u64)
+    rp_pass(mut a, 120000u64)
+    assert(a.platform.sleeps.len() == 0u64)
+    rp_pass(mut a, 120001u64)
+    assert(a.platform.sleeps.len() == 1u64 && a.platform.sleeps[0u64] == 30u32)
+    rp_pass(mut a, 120000u64 + 0x80000000u64)
+    assert(a.platform.sleeps.len() == 1u64)
+    a.host.role.powersaving_firstsleep_secs = 4294967u32
+    rp_pass(mut a, 5u64)
+    assert(a.platform.sleeps.len() == 2u64 && a.platform.sleeps[1u64] == 30u32)
+}
+
+test "repeater app: NRF52 sleeps immediately but queued work blocks both platforms" {
+    let a = rp_idle_app()
+    a.host.role.prefs.power.powersaving_enabled = 1u8
+    a.host.role.nrf52_platform = true
+    rp_pass(mut a, 1u64)
+    assert(a.platform.sleeps.len() == 1u64 && a.platform.sleeps[0u64] == 0u32)
+    meshblood.core.RepeaterMesh.send_self_advertisement(mut a.host.role, 16000i32, false)
+    rp_pass(mut a, 120001u64)
+    assert(a.host.role.pending_sends.len() == 0u64 && a.host.role.mgr.out_packets.len() == 1u64)
+    assert(a.platform.sleeps.len() == 1u64)
+    a.host.role.nrf52_platform = false
+    rp_pass(mut a, 120002u64)
+    assert(a.host.role.mgr.out_next == 0u64 && a.platform.sleeps.len() == 1u64)
+    assert(a.platform.radio.send_started.len() == 0u64)
+}
+
+test "repeater boot: default startup queues exactly one delayed zero-hop advert" {
+    let a = rp_app_rig()
+    assert(a.host.role.advert_on_boot)
+    meshblood.core.RepeaterHost.begin(mut a.host, mut a.d, mut a.platform)
+    assert(a.host.role.pending_sends.len() == 1u64 && a.host.role.mgr.out_packets.len() == 0u64)
+    assert(a.host.role.pending_sends[0u64].kind == meshblood.core.RepeaterSendKind.Advert)
+    assert(a.host.role.pending_sends[0u64].delay_millis == 16000u32 && !a.host.role.pending_sends[0u64].flood)
+    for i in 0u64..32u64 {
+        rp_pass(mut a, 1000u64 + i)
+        assert(a.host.role.pending_sends.len() == 0u64 && a.host.role.mgr.out_packets.len() == 1u64)
+    }
+    assert(a.host.role.mgr.out_sched[0u64] == 17000u64)
+    assert(a.host.role.mgr.out_packets[0u64].payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT)
+    assert(a.host.role.mgr.out_packets[0u64].route_type() == meshblood.core.ROUTE_TYPE_DIRECT)
+    assert(a.host.role.mgr.out_packets[0u64].path_len == 0u16)
+    assert(a.host.role.mgr.out_next == 0u64 && a.platform.radio.send_started.len() == 0u64)
+}
+
+test "repeater boot: disabling startup advert leaves periodic timers independent" {
+    let a = rp_app_rig()
+    a.host.role.advert_on_boot = false
+    meshblood.core.RepeaterHost.begin(mut a.host, mut a.d, mut a.platform)
+    assert(a.host.role.pending_sends.len() == 0u64 && a.host.role.next_local_advert == 121000u32)
+    for i in 0u64..32u64 { rp_pass(mut a, 1000u64 + i) }
+    assert(a.host.role.pending_sends.len() == 0u64 && a.host.role.mgr.out_packets.len() == 0u64)
+    assert(a.platform.radio.send_started.len() == 0u64)
 }

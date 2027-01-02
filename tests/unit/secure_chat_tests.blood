@@ -1077,6 +1077,38 @@ test "secure_chat: serial lines need CR, ignore LF, echo every byte and cap at 5
     assert(sc_out(rig) == "ver\rv2 (build: 4 Feb 2025)\n")
 }
 
+test "secure_chat: node begin schedules one flood boot advert after 1200 ms" {
+    let rig = sc_rig()
+    assert(rig.role.advert_on_boot)
+    let node = meshblood.core.SecureChatNode.new(move rig.role, meshblood.routing.SimpleMeshTables.new(), MockRadio.new())
+    meshblood.core.SecureChatNode.begin(mut node)
+    assert(node.host.role.chat.mgr.out_packets.len() == 1u64)
+    assert(node.host.role.chat.mgr.out_sched[0u64] == 2200u64)   // clock starts at 1000
+    let adv = sc_copy_packet(node.host.role.chat.mgr.out_packets[0u64])
+    assert(adv.payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT)
+    assert(adv.route_type() == meshblood.core.ROUTE_TYPE_FLOOD)
+    assert(adv.path_len == 0u16 && adv.path_hash_size() == 1u8)
+    meshblood.core.SecureChatNode.r#loop(mut node)
+    node.host.role.chat.clock.now = 2199u64
+    meshblood.core.SecureChatNode.r#loop(mut node)
+    assert(node.host.role.chat.mgr.out_packets.len() == 1u64)
+    assert(node.radio.send_started.len() == 0u64)
+}
+
+test "secure_chat: disabled boot advert leaves the node queue empty" {
+    let rig = sc_rig()
+    rig.role.advert_on_boot = false
+    let node = meshblood.core.SecureChatNode.new(move rig.role, meshblood.routing.SimpleMeshTables.new(), MockRadio.new())
+    meshblood.core.SecureChatNode.begin(mut node)
+    assert(node.host.role.chat.mgr.out_packets.len() == 0u64)
+    meshblood.core.SecureChatNode.r#loop(mut node)
+    node.host.role.chat.clock.now = 2201u64
+    meshblood.core.SecureChatNode.r#loop(mut node)
+    assert(node.host.role.chat.pending_sends.len() == 0u64)
+    assert(node.host.role.chat.mgr.out_packets.len() == 0u64)
+    assert(node.radio.send_started.len() == 0u64)
+}
+
 test "secure_chat: node begin adopts its identity, host airtime policy follows prefs, radio advert becomes a contact" {
     let app: meshblood.core.SecureChatMesh<ScFs, ScRtc, ScConsole> = meshblood.core.SecureChatMesh.new(ScFs.new(), ScRtc { time: 1700000000u32 }, sc_console_enter())
     let nid: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(sc_seed_of(9u8))

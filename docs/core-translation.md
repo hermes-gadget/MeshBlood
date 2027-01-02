@@ -5317,7 +5317,8 @@ functions with mockable platform seams; only the physical peripheral calls remai
   `CompanionPlatform` gain `wifi_start`/`wifi_reconnect`; existing `wifi_connected`/`wifi_ip`
   report state. `CompanionNode.begin` calls `companion_ble_setup` and `companion_wifi_start_plan`
   at the upstream startup point (the `begin` pass receives the current millis); `companion_wifi_loop`
-  is the per-pass policy for the M5 interface loop.
+  runs each outer pass from `CompanionNode.app_step` (via `r#loop`), not from an M5 interface
+  binding — see the review 5 contract update, which supersedes this sentence.
 - **mDNS plan** (`companion_mdns_name`, `companion_mdns_plan`): gated by `features.has_esp_mdns`
   (default false, upstream `HAS_ESP_MDNS`). Name is `"meshcore_"` + `node_name` with only
   `[A-Za-z0-9_-]` kept, capped at 63 characters total; metadata fields: `node-name`, `firmware-
@@ -5514,3 +5515,80 @@ omissions and two non-blocking notes. This section records the resulting contrac
   override and default are tested. **N2**: `companion_wifi_loop` is called from `app_step`
   (through `r#loop`), not deferred to the M5 interface binding; the gate wording that said
   otherwise is corrected.
+## Controller contract update — M4 review 6 fixes (supersedes earlier statements where they conflict)
+
+Astra M4 review 6 (on `8ad5807`, source tree of `8423e45`) returned FAIL on two missing
+application-policy families (repeater loop, boot adverts) plus four non-blocking notes. This
+section records the resulting contract.
+
+### Repeater application step (`RepeaterHost.app_step`, main.cpp:157-212)
+
+- `examples/simple_repeater/main.cpp` loop policy is now production host-tested code:
+  `RepeaterHost.app_step(host, d, platform, console, serial)` runs in upstream order —
+  `platform.board_loop()`; Ethernet maintain/line-read when `role.ethernet_interface` (via
+  `RepeaterConsole.poll_ethernet` with the `RoleConsoleEthernet` platform); the feature-gated
+  user-button state machine; the existing mesh step (`RepeaterHost.r#loop`: bridge poll, radio
+  sync, `Dispatcher.r#loop`, post-dispatch work, flush); `platform.sensors_loop()`;
+  `platform.ui_loop()` only when `role.display_class`; `platform.rtc_tick()`;
+  `platform.watchdog_loop()` only when `role.has_external_watchdog`; and the power-saving
+  decision.
+- **User button** (`role.user_button`, upstream `PIN_USER_BTN && _SEEED_SENSECAP_SOLAR_H_ &&
+  !DISPLAY_CLASS`, default false): `REPEATER_USER_BTN_HOLD_OFF_MILLIS = 1500`; reads
+  `platform.button_pressed()` (active LOW); first pressed pass stores `role.user_btn_down_at`
+  (0 sentinel); while held, `now - down >= 1500` (32-bit wrap) writes `"Powering off...\r\n"` to
+  the console and calls `platform.power_off()` and returns (hardware never returns); a release
+  pass resets the timestamp. The step is skipped entirely when `display_class` is set. Tests
+  cover press/record, 1499/1500/1501 boundaries, release-reset, wrap (down `0xFFFFFF00`, now
+  `0x000004DC` = 1500 ms — the brief's example was 988 ms and corrected), and the disabled flag.
+- **Power saving**: when `prefs.power.powersaving_enabled` and `!RepeaterMesh.has_pending_work()`,
+  `role.nrf52_platform` calls `board_sleep(0)` unconditionally; otherwise the strict upstream
+  check `millisHasNowPassed(firstsleep_secs * 1000)` (`(long)(now - deadline) > 0`) calls
+  `board_sleep(30)`. `role.powersaving_firstsleep_secs` defaults to 120 (upstream
+  `POWERSAVING_FIRSTSLEEP_SECS`). Tests: disabled pref, pending work (queued outbound/pending
+  send/bridge), 119999/120000/120001 deadline boundaries, NRF52 immediate sleep(0), wrap.
+- **Seams**: `RepeaterAppPlatform { board_loop, button_pressed, power_off, sensors_loop, ui_loop,
+  rtc_tick, watchdog_loop, board_sleep }`; the app_step platform parameter is additionally
+  `RoleConsoleEthernet + Radio` (the radio is a Dispatcher sibling) and the console transport is
+  `RoleConsoleSerial`. New role flags/fields on `RepeaterMesh`: `advert_on_boot`, `display_class`,
+  `ethernet_interface`, `has_external_watchdog`, `nrf52_platform`, `user_button`,
+  `powersaving_firstsleep_secs`, `user_btn_down_at`. Serial CLI line assembly/dispatch remains the
+  existing `RepeaterConsole` API, called before `app_step` at the M5 loop site (upstream runs it
+  before `board.loop()`); the role does not duplicate console logic.
+
+### Default-enabled boot advertisements (ENABLE_ADVERT_ON_BOOT=1, platformio.ini:31)
+
+- `advert_on_boot: bool` (default **true**) on `RepeaterMesh`, `RoomMesh`, `SensorMesh` and
+  `SecureChatRole`. Each role schedules exactly one boot advertisement at its production startup
+  point when enabled, and none when disabled:
+  - `RepeaterMesh.begin` → `send_self_advertisement(16000, false)` (zero-hop, 16 s delay);
+  - `RoomMesh.begin` → `send_self_advertisement(16000, false)`;
+  - `SensorMesh.begin` → `send_self_advertisement(16000, false)`;
+  - `SecureChatNode.begin` (after identity load/sync) → `SecureChatRole.send_self_advert(1200)`
+    = `create_self_advert` + `Mesh.send_flood(1200, path hash size 1)` (flood).
+- Host tests assert the scheduled delay and routing (non-flood vs flood) on the pending/outbound
+  queues, exactly-once across subsequent loops, and no advert when the flag is false. Tests never
+  transmit RF.
+
+### Companion review-6 non-blocking fixes
+
+- **Headless dual-interface derived flag**: the stored `CompanionFeatures.rescue_dual_interface`
+  field is removed; `companion_rescue_dual_interface(f)` returns `wifi_interface && wifi_rp2040
+  && !usb_interface` (upstream `MyMesh.cpp:2601-2605` guard `ENABLE_WIFI_INTERFACE && RP2040_PLATFORM &&
+  !ENABLE_USB_INTERFACE`). `poll_rescue` and the remaining reads use the helper; an exhaustive
+  truth-table test covers all eight combinations and the old hand-built test now selects the
+  underlying flags.
+- **Ordering evidence**: the serial mock can hold `pending_rx` released only by its `r#loop()`; a
+  frame queued before a `core_step` is not consumed by the first mesh step but is consumed by the
+  next pass (causal proof of mesh-step-before-interface-loop and next-pass receipt). The
+  queued-outbound NRF52 sleep-suppression test proves `app_step` skips `board_sleep(0)` while
+  pending work exists and resumes once drained. The misleading `"mesh;"` trace marker is renamed
+  `"epoch;"` (it is emitted by `get_epoch`, not Dispatcher completion); separate serial/platform
+  traces establish invocation counts and the reviewed code order rather than a cross-struct trace.
+- **Ledger**: `HELP-0035` metadata populated (`requirement`, `behaviour`, `symbols`, `roles`,
+  `platforms`, `build_flags: ["MAX_INTERFACES"]` with the pinned `#ifndef` default 4 noted);
+  `ROLE-REPEATER-0004`, `ROLE-ROOM-0003`, `ROLE-SENSOR-0005`, `ROLE-CHAT-0001` and
+  `ROLE-COMPANION-0005` updated; the four main.cpp entries stay `inventoried` for the remaining
+  hardware bring-up (board/radio/display/UI/RTC/watchdog binding and physical sleep/power-off).
+- **Docs**: the old Wi-Fi-loop M5 sentence in `docs/core-translation.md` and the ambiguous gate
+  wording are rewritten in place; the gate verification block labels the 935/53 ledger line as the
+  pre-promotion evidence snapshot and states the final 934/54 manifest counts.

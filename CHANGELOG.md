@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.46 — 2027-01-02 (M4 review 6 sweep: room, sensor and secure-chat application steps)
+
+- **Room** (`RoomMesh.app_step`): Ethernet maintain/line-read when `ethernet_interface` → mesh
+  step → sensors loop → UI loop when `display_class` → RTC tick → board loop → watchdog loop when
+  `has_external_watchdog`; `RoomAppPlatform` seams; default-false flags.
+- **Sensor** (`SensorMesh.app_step`): board loop → mesh step → sensors loop → UI loop → RTC tick
+  → watchdog loop; `SensorAppPlatform` seams; default-false flags.
+- **Secure chat** (`SecureChatNode.app_step`): mesh step (incl. console) → RTC tick → watchdog
+  loop when `has_external_watchdog`; `SecureChatAppPlatform` seam.
+- Ordered-trace and feature-gate tests for each; repeated passes preserve the single boot advert.
+- Tests: 570/570 (221 role tests: companion 77 + repeater 48 + room 28 + kiss 22 + sensor 21 +
+  sensor app 5 + secure chat 20; 5 helper tests); check ok; lint 0.
+- Docs: gate sweep section + table/counts, contract update, README.
+
+## 0.0.45 — 2027-01-02 (M4 review 6 fixes: repeater application loop + button/power-saving policy, default-enabled boot adverts, companion derived flag + causal ordering tests)
 ## 0.0.45 — 2027-01-02 (M4 review 6 fixes: repeater application loop + button/power-saving policy, default-enabled boot adverts, companion derived flag + causal ordering tests)
 
 - **Repeater app step** (`RepeaterHost.app_step`): ordered board loop → Ethernet maintain/read

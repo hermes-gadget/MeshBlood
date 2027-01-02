@@ -5592,3 +5592,38 @@ section records the resulting contract.
 - **Docs**: the old Wi-Fi-loop M5 sentence in `docs/core-translation.md` and the ambiguous gate
   wording are rewritten in place; the gate verification block labels the 935/53 ledger line as the
   pre-promotion evidence snapshot and states the final 934/54 manifest counts.
+## Controller contract update — M4 review 6 sweep: room, sensor and secure-chat application steps
+
+Following the same class of review-6 finding (example `main.cpp` loop policy), the remaining
+role loops are now production host-tested code:
+
+- **Room server** (`RoomMesh.app_step`, `examples/simple_room_server/main.cpp:101-164`):
+  `console.ethernet_enabled = role.ethernet_interface`; when `ethernet_interface`, Ethernet
+  maintain/line-read via `RoomConsole.poll_ethernet` (the console platform is the
+  `RoleConsoleEthernet` parameter); radio sync; `MeshNode.r#loop` (Dispatcher + dispatcher-side
+  node work); `RoomMesh.r#loop`; `RoomMesh.flush`; `platform.sensors_loop()`; UI loop only when
+  `display_class`; `platform.rtc_tick()`; `platform.board_loop()`; watchdog loop only when
+  `has_external_watchdog`. Note room's board loop runs after the RTC tick. Serial CLI line
+  assembly/dispatch remains the existing `RoomConsole` API called before `app_step` at the M5
+  loop site. Feature flags on `RoomMesh` (default false): `ethernet_interface`, `display_class`,
+  `has_external_watchdog`; seam trait `RoomAppPlatform { sensors_loop, ui_loop, rtc_tick,
+  board_loop, watchdog_loop }` combined with `Radio` on the platform parameter.
+- **Sensor** (`SensorMesh.app_step`, `examples/simple_sensor/main.cpp:118-161`):
+  `platform.board_loop()` first, then radio sync, `MeshNode.r#loop` + `SensorMesh.r#loop` +
+  flush, `sensors_loop`, UI loop only when `display_class`, `rtc_tick`, watchdog loop only when
+  `has_external_watchdog`. Note sensor's board loop runs before the mesh step. Serial CLI handling
+  stays the existing `SensorConsole` API called before `app_step`. Feature flags on `SensorMesh`
+  (default false): `display_class`, `has_external_watchdog`; seam trait `SensorAppPlatform
+  { board_loop, sensors_loop, ui_loop, rtc_tick, watchdog_loop }`.
+- **Secure chat** (`SecureChatNode.app_step`, `examples/simple_secure_chat/main.cpp:607-613`):
+  the mesh step (`SecureChatNode.r#loop`: sync, `Dispatcher.r#loop`, `SecureChatRole.r#loop`,
+  which already handles the mesh console input) → `platform.rtc_tick()` → `platform.watchdog_loop()`
+  only when `role.has_external_watchdog` (new default-false flag). Upstream's outer loop has no
+  UI, board or sensor calls. Seam trait `SecureChatAppPlatform { rtc_tick, watchdog_loop }` is
+  implemented by the RTC/platform type (`RtcClock + SecureChatAppPlatform` bound on
+  `SecureChatNode.app_step`); serial command handling stays `SecureChatNode.handle_command` /
+  `poll_console` inside the mesh step and is not polled twice.
+- Tests: one ordered-trace test per role (`room app: ...`, `sensor app: ...`,
+  `secure_chat: app_step ...` / `default app_step ...`) proving the full order, independent
+  feature gates (UI/Ethernet/watchdog skipped when disabled), and that repeated passes do not
+  duplicate the single boot advert from `begin`.

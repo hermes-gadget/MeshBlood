@@ -1,0 +1,28 @@
+# M4 review 6 sweep — full host validation, uncached (BLOOD_NO_VERDICT_CACHE=1)
+# date: 2027-01-02T01:59:42Z
+# tested tree commit: 83d6e27e980b0127ea8a575ffab470ba69fe3180
+# tested tree object: 0260c6b0a1ddbc26c3a0c70618acf0a79a4039ec
+# worktree clean at run: yes
+# compiler: blood 0.0.29 (store vintage #2fd8df65)  binary sha256 7a49cc47c4b08f3a7a0d497f702d7f3536d64f4c045f3f2abab7417ad911a6a4
+# compiler source (Blood-ESP32): a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b
+# upstream MeshCore pin: 0ec908371c9e3e6c9244edff323990cfcf794a88
+# provenance note: this tested source/test tree commit precedes the PR's final ledger commit, which changes only parity-manifest.json, docs/PARITY.md and this log.
+# sweep scope: post-review-6 application steps for the remaining example main.cpp loops — RoomMesh.app_step (Ethernet maintain/read when ethernet_interface -> mesh step -> sensors -> UI when display_class -> RTC tick -> board loop -> watchdog when has_external_watchdog), SensorMesh.app_step (board loop -> mesh step -> sensors -> UI -> RTC tick -> watchdog), SecureChatNode.app_step (mesh step incl. console -> RTC tick -> watchdog when has_external_watchdog); mockable platform seams, default-false feature flags, ordered-trace/feature-gate tests, repeated passes keep the single boot advert; serial CLI consoles remain caller-side console APIs.
+
+## TEST
+$ cd /home/ben/projects/MeshBlood && BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb test tests/unit/ tests/golden/
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+ok listed=0 picked=570 executed=570 passed=570 failed=0 skipped=0 refused=0
+
+## CHECK
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb check src/core/*.blood src/routing/*.blood src/roles/*.blood
+ok: check
+
+## LINT
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb lint src/roles/room_mesh.blood src/roles/sensor_mesh.blood src/roles/secure_chat.blood tests/unit/room_mesh_tests.blood tests/unit/sensor_mesh_tests.blood tests/unit/secure_chat_tests.blood
+ok: 0 lint findings
+
+## LEDGER
+$ cd /home/ben/projects/MeshBlood && python3 tools/check_ledger.py --tree-root /home/ben/meshblood-work/meshcore-upstream
+ledger check ok: 988 entries, 128411 lines, statuses {'inventoried': 934, 'host verified': 54}

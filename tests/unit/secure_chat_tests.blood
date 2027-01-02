@@ -256,14 +256,22 @@ impl meshblood.core.SecureChatConsole for ScConsole {
     }
 }
 
-@derive(Copy)
 priv struct ScRtc {
-    pub time: u32
+    pub time: u32,
+    pub trace: str
 }
 
 impl meshblood.core.SecureChatClock for ScRtc {
     fn get_current_time(c: Self) -> u32 { c.time }
-    fn set_current_time(mut c: Self, time: u32) { c.time = time }
+    fn set_current_time(mut c: Self, time: u32) {
+        c.time = time
+        c.trace.push("set ")
+    }
+}
+
+impl meshblood.core.SecureChatAppPlatform for ScRtc {
+    fn rtc_tick(mut c: Self) { c.trace.push("tick ") }
+    fn watchdog_loop(mut c: Self) { c.trace.push("watchdog ") }
 }
 
 @derive(Copy)
@@ -287,7 +295,7 @@ priv struct ScRig {
 
 priv fn sc_rig_with(move fs: ScFs, move con: ScConsole, rng_next: u32, clock: u64, rtc_time: u32) -> ScRig {
     let id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(sc_seed_of(9u8))
-    let rtc: ScRtc = ScRtc { time: rtc_time }
+    let rtc: ScRtc = ScRtc { time: rtc_time, trace: "" }
     let air: ScAirtime = ScAirtime { per_byte: 2u32 }
     let app: meshblood.core.SecureChatMesh<ScFs, ScRtc, ScConsole> = meshblood.core.SecureChatMesh.new(move fs, move rtc, move con)
     let role = meshblood.core.SecureChatRole.new(move id, move MockRng.new(rng_next), move MockClock.new(clock), move MockManager.new(), move air, move app)
@@ -1077,6 +1085,37 @@ test "secure_chat: serial lines need CR, ignore LF, echo every byte and cap at 5
     assert(sc_out(rig) == "ver\rv2 (build: 4 Feb 2025)\n")
 }
 
+// The role's real console poll sets the RTC during the mesh step. Recording that
+// write on the same mock as tick/watchdog detects a tick before the mesh pass.
+test "secure_chat: app_step processes mesh console before RTC tick and external watchdog" {
+    let rig = sc_rig()
+    rig.role.has_external_watchdog = true
+    sc_push_input(mut rig, "time 1800000000\r")
+    let node = meshblood.core.SecureChatNode.new(move rig.role, meshblood.routing.SimpleMeshTables.new(), MockRadio.new())
+    meshblood.core.SecureChatNode.begin(mut node)
+    assert(node.host.role.chat.app.rtc.trace == "")
+    meshblood.core.SecureChatNode.app_step(mut node)
+    assert(node.host.role.chat.app.rtc.time == 1800000000u32)
+    assert(node.host.role.chat.app.rtc.trace == "set tick watchdog ")
+}
+
+test "secure_chat: default app_step ticks without watchdog and never repeats the boot advert" {
+    let rig = sc_rig()
+    assert(!rig.role.has_external_watchdog)
+    sc_push_input(mut rig, "time 1800000000\r")
+    let node = meshblood.core.SecureChatNode.new(move rig.role, meshblood.routing.SimpleMeshTables.new(), MockRadio.new())
+    meshblood.core.SecureChatNode.begin(mut node)
+    assert(node.host.role.chat.mgr.out_packets.len() == 1u64)
+    meshblood.core.SecureChatNode.app_step(mut node)
+    assert(node.host.role.chat.app.rtc.trace == "set tick ")
+    node.host.role.chat.clock.now = 2199u64
+    meshblood.core.SecureChatNode.app_step(mut node)
+    assert(node.host.role.chat.app.rtc.trace == "set tick tick ")
+    assert(node.host.role.chat.mgr.out_packets.len() == 1u64)
+    assert(node.host.role.chat.mgr.out_sched[0u64] == 2200u64)
+    assert(node.radio.send_started.len() == 0u64)
+}
+
 test "secure_chat: node begin schedules one flood boot advert after 1200 ms" {
     let rig = sc_rig()
     assert(rig.role.advert_on_boot)
@@ -1110,7 +1149,7 @@ test "secure_chat: disabled boot advert leaves the node queue empty" {
 }
 
 test "secure_chat: node begin adopts its identity, host airtime policy follows prefs, radio advert becomes a contact" {
-    let app: meshblood.core.SecureChatMesh<ScFs, ScRtc, ScConsole> = meshblood.core.SecureChatMesh.new(ScFs.new(), ScRtc { time: 1700000000u32 }, sc_console_enter())
+    let app: meshblood.core.SecureChatMesh<ScFs, ScRtc, ScConsole> = meshblood.core.SecureChatMesh.new(ScFs.new(), ScRtc { time: 1700000000u32, trace: "" }, sc_console_enter())
     let nid: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(sc_seed_of(9u8))
     let air: ScAirtime = ScAirtime { per_byte: 2u32 }
     let role = meshblood.core.SecureChatRole.new(move nid, move MockRng.new(9u32), move MockClock.new(1000u64), move MockManager.new(), move air, move app)

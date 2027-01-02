@@ -1488,3 +1488,80 @@ test "sensor: forwarding policy, peer search cap, path storage and delays" {
         secret, secret)
     assert(rig.role.recv_pkt_region == meshblood.core.REGION_REF_NONE)
 }
+
+// Dispatcher calls the radio loop on this same platform, so the trace observes
+// the real mesh pass rather than a marker inserted by the application driver.
+priv struct SmAppPlatform {
+    pub trace: str,
+    pub radio: MockRadio,
+}
+
+impl meshblood.core.SensorAppPlatform for SmAppPlatform {
+    fn board_loop(mut p: Self) { p.trace.push("board;") }
+    fn sensors_loop(mut p: Self) { p.trace.push("sensors;") }
+    fn ui_loop(mut p: Self) { p.trace.push("ui;") }
+    fn rtc_tick(mut p: Self) { p.trace.push("rtc;") }
+    fn watchdog_loop(mut p: Self) { p.trace.push("watchdog;") }
+}
+
+impl meshblood.core.Radio for SmAppPlatform {
+    fn begin(mut p: Self) { p.radio.begin() }
+    fn recv_raw(mut p: Self, mut bytes: [u8], sz: i64) -> i64 { p.radio.recv_raw(mut bytes, sz) }
+    fn get_est_airtime_for(p: Self, len_bytes: i64) -> u32 { p.radio.get_est_airtime_for(len_bytes) }
+    fn packet_score(p: Self, snr: f32, packet_len: i64) -> f32 { p.radio.packet_score(snr, packet_len) }
+    fn start_send_raw(mut p: Self, bytes: [u8], len: i64) -> bool { p.radio.start_send_raw(bytes, len) }
+    fn is_send_complete(mut p: Self) -> bool { p.radio.is_send_complete() }
+    fn on_send_finished(mut p: Self) { p.radio.on_send_finished() }
+    fn r#loop(mut p: Self) {
+        p.trace.push("mesh;")
+        p.radio.r#loop()
+    }
+    fn get_noise_floor(p: Self) -> i64 { p.radio.get_noise_floor() }
+    fn trigger_noise_floor_calibrate(mut p: Self, threshold: i64) { p.radio.trigger_noise_floor_calibrate(threshold) }
+    fn set_cad_enabled(mut p: Self, enable: bool) { p.radio.set_cad_enabled(enable) }
+    fn reset_agc(mut p: Self) { p.radio.reset_agc() }
+    fn is_in_recv_mode(p: Self) -> bool { p.radio.is_in_recv_mode() }
+    fn is_receiving(mut p: Self) -> bool { p.radio.is_receiving() }
+    fn get_last_rssi(p: Self) -> f32 { p.radio.get_last_rssi() }
+    fn get_last_snr(p: Self) -> f32 { p.radio.get_last_snr() }
+}
+
+test "sensor app: loop order, independent feature gates and one boot advert" {
+    let rig = sm_rig()
+    let host = meshblood.core.MeshNodeHost.new(move rig.role, move rig.mesh)
+    let platform = SmAppPlatform { trace: "", radio: MockRadio.new() }
+    let n = meshblood.core.MeshNode.new(move host, move rig.d, move platform)
+    meshblood.core.MeshNode.begin(mut n)
+    meshblood.core.SensorMesh.begin(mut n.host.role)
+    assert(n.host.role.pending_sends.len() == 1u64)
+    assert(!n.host.role.display_class && !n.host.role.has_external_watchdog)
+    n.radio.radio.noise_floor = -112i64
+    meshblood.core.SensorMesh.app_step(mut n)
+    assert(n.radio.trace == "board;mesh;sensors;rtc;")
+    assert(n.host.role.noise_floor == -112i64)
+    assert(n.host.role.pending_sends.len() == 0u64)
+    assert(n.host.role.mgr.out_sched[0u64] == 17000u64)
+    assert(n.host.role.last_read_time == 1700000000u32)
+
+    n.radio.trace = ""
+    n.host.role.clock.now = 16999u64
+    n.host.role.display_class = true
+    n.host.role.has_external_watchdog = true
+    meshblood.core.SensorMesh.app_step(mut n)
+    assert(n.radio.trace == "board;mesh;sensors;ui;rtc;watchdog;")
+
+    n.radio.trace = ""
+    n.host.role.display_class = false
+    meshblood.core.SensorMesh.app_step(mut n)
+    assert(n.radio.trace == "board;mesh;sensors;rtc;watchdog;")
+
+    n.radio.trace = ""
+    n.host.role.display_class = true
+    n.host.role.has_external_watchdog = false
+    meshblood.core.SensorMesh.app_step(mut n)
+    assert(n.radio.trace == "board;mesh;sensors;ui;rtc;")
+    assert(n.host.role.pending_sends.len() == 0u64)
+    assert(n.host.role.mgr.out_packets.len() == 1u64 && n.host.role.mgr.out_next == 0u64)
+    assert(n.host.role.mgr.out_sched[0u64] == 17000u64)
+    assert(n.host.role.mgr.out_packets[0u64].payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT)
+}

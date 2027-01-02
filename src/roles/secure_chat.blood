@@ -25,7 +25,7 @@
 //    host installs those values on the DispatcherHost instead.
 //
 // Hardware (Arduino Serial.begin and the text console, radio_driver/setParams/
-// setTxPower, rtc_clock and rtc_clock.tick(), board.begin, external watchdog,
+// setTxPower, RTC and watchdog drivers, board.begin,
 // radio_init, the SPIFFS/LittleFS/InternalFS mount and the StdRNG reseed with millis)
 // is the M5 binding; narrow traits are declared below. Authored against upstream and
 // the slice contracts; not compiled or run by the author.
@@ -73,11 +73,17 @@ pub trait SecureChatConsole {
 }
 
 // Upstream mesh::RTCClock (getCurrentTime/setCurrentTime): the RTClib wall clock the
-// app reads for timestamps and sets with `time <epoch>` / "clock sync". rtc_clock.tick()
-// and the RTC library itself are M5.
+// app reads for timestamps and sets with `time <epoch>` / "clock sync".
 pub trait SecureChatClock {
     fn get_current_time(c: Self) -> u32;
     fn set_current_time(mut c: Self, time: u32);
+}
+
+// The full application uses the same RTC for timestamp reads, writes and ticks.
+// Only app_step requires this extra binding, not mesh-only callers.
+pub trait SecureChatAppPlatform {
+    fn rtc_tick(mut p: Self);
+    fn watchdog_loop(mut p: Self);
 }
 
 // Snapshot RtcClock for BaseChatMesh.create_self_advert_at, which takes the RTC as a
@@ -623,6 +629,7 @@ pub struct SecureChatRole<G: meshblood.core.Rng + Discard, C: meshblood.core.Mil
     // IdentityStore dir: "/identity" on RP2040/ESP32, "" on NRF52. M5 picks the value.
     pub identity_dir: str,
     pub advert_on_boot: bool,
+    pub has_external_watchdog: bool,
     // ChannelDetails* _public returned by addChannel("Public", ...)
     pub public_idx: i64
 }
@@ -641,6 +648,7 @@ pub fn SecureChatRole.new_with_options<G: meshblood.core.Rng, C: meshblood.core.
         chat: chat,
         identity_dir: identity_dir.clone(),
         advert_on_boot: true,   // platformio.ini: ENABLE_ADVERT_ON_BOOT=1
+        has_external_watchdog: false,   // HAS_EXTERNAL_WATCHDOG absent
         public_idx: -1i64
     }
 }
@@ -1448,14 +1456,25 @@ pub fn SecureChatNode.sync<G: meshblood.core.Rng, C: meshblood.core.MillisecondC
     n.host.mesh.self_id = id
 }
 
-// main.cpp loop(): the_mesh.loop() (Dispatcher loop + BaseChatMesh loop) then the
-// serial command handling. rtc_clock.tick() and the external watchdog stay in the M5
-// driver after this call.
+// the_mesh.loop(): sync, dispatch, then role work (including the serial poll).
 pub fn SecureChatNode.r#loop<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(
     mut n: SecureChatNode<G, C, M, A, F, K, Q, T, R>) {
     SecureChatNode.sync(mut n)
     meshblood.core.Dispatcher.r#loop(mut n.d, mut n.host, mut n.radio)
     SecureChatRole.r#loop(mut n.host.role, mut n.host.mesh, mut n.d)
+}
+
+// simple_secure_chat/main.cpp:607-613. At the M5 loop site a shell can pass a
+// complete line to SecureChatNode.handle_command before app_step. Raw serial
+// input still goes through SecureChatRole.poll_console inside the mesh step;
+// do not poll it a second time here.
+pub fn SecureChatNode.app_step<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock + SecureChatAppPlatform, Q: SecureChatConsole, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(
+    mut n: SecureChatNode<G, C, M, A, F, K, Q, T, R>) {
+    SecureChatNode.r#loop(mut n)
+    n.host.role.chat.app.rtc.rtc_tick()
+    if n.host.role.has_external_watchdog {
+        n.host.role.chat.app.rtc.watchdog_loop()
+    }
 }
 
 // Driver convenience for the console line path (poll_console calls the same

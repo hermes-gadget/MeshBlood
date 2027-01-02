@@ -5994,11 +5994,15 @@ role loops are now production host-tested code:
   excluded on save. `load_contacts` requires `CompanionFileOps` alongside `FileStore` for size
   discovery.
 - **Secondary-volume migration**: `migrate_secondary` copies the complete existing contacts
-  and channels images in chunks independent of the selected roster capacity (upstream
-  `DataStore.cpp:416-430`), preserving destination no-clobber rules, rejecting incomplete
-  reads, removing the source only after a successful complete copy and preserving source data
-  on failed writes. A 350-record/53,200-byte source migrates byte-identically under a
-  100-contact build; subsequent loading applies the selected overwrite/prefix policy.
+  and channels images via whole-image read/write independent of the selected roster capacity
+  (upstream `DataStore.cpp:416-430` uses 64-byte chunks; Blood allocates listed size + one
+  probe byte, accepts exactly 131,072 bytes and rejects larger before allocation, requires one
+  read matching the listed size and one all-or-nothing write before source removal, keeps the
+  source on failed writes; zero-length listing cannot distinguish empty from failed zero read;
+  allocation-failure handling not evidenced), preserving destination no-clobber rules and
+  rejecting incomplete reads. A 350-record/53,200-byte source migrates byte-identically under
+  a 100-contact build; subsequent loading applies the selected overwrite/prefix policy. See the
+  review 15 contract update for startup wiring and data-volume selection.
 - **Secure-chat M5 radio binding**: the remaining binding rows now require
   `SecureChatAppPlatform.apply_radio(config)` — apply the five supplied effective values
   (freq/bw/sf/cr/tx_power from `SecureChatNode.begin`'s build-selected + saved-pref overlay)
@@ -6016,11 +6020,52 @@ role loops are now production host-tested code:
   `companion_mdns_plan` belongs to companion main.cpp (ROLE-COMPANION-0005); repeater/room
   console/Ethernet routing belongs to their main.cpp rows; sensor GPS apply and
   `SensorMesh.begin` belong to ROLE-SENSOR-0001, not the sensor main.cpp row. `DataStoreHost`
-  now has five methods (including `contact_capacity`). Gate lint provenance lists the eleven
-  changed Blood files actually linted.
+  now has five methods (including `contact_capacity`). Gate lint provenance records eleven lint targets
+  covering all six Blood files changed by the PR.
 - **Tests**: companion device-query/channel-boundary tests at 40 and 8 channels (Heltec V4 /
   Heltec V2 profiles); Heltec repeater RX-boost test asserts both the effective preference and
   driver against the independent expected value (1); explicit empty-string build
   `advert_name`/`admin_password` constructor tests for repeater, room and sensor prove
   verbatim copies. Suite totals: 664 tests, 315 role tests (companion 112, repeater 68,
   room 45, KISS 24, sensor 36 + sensor app 5, secure chat 25) plus 5 helper tests.
+
+## Controller contract update — M4 review 15 fixes (supersedes earlier statements where they conflict)
+
+- **Secondary-volume startup migration and data-volume selection**: `CompanionFileOps` now
+  exposes explicit secondary-volume availability and secondary `exists`/`read`/`write`/
+  `list`/`remove`/whole-file operations (default implementations return no secondary; existing
+  constructors unchanged). `CompanionDataStore.begin` initializes its directories and packed
+  blob preallocation, then automatically runs `migrate_secondary` whenever a secondary volume is
+  available (upstream `DataStore.cpp:49-59` `migrateToSecondaryFS` startup order), and
+  `companion_mesh.blood` initializes the store before mesh initialization (upstream
+  `main.cpp:175-187`). Identity, preferences and `/bl` stay on the primary volume; contacts,
+  channels and packed advert blobs use the selected data volume (secondary when present).
+  Migration moves `/contacts3`, `/channels2` and packed `/adv_blobs` outward to the secondary
+  volume and moves `/_main.id` and `/new_prefs` back to primary, replacing primary copies; an
+  existing secondary table wins and stale primary tables are removed. Upstream checks and
+  preallocates `/adv_blobs` before migration, so successful preallocation wins over an old
+  cache; tests cover this order and the twenty-record copy when preallocation leaves no
+  destination. Tests use a real two-volume fixture for startup, save/reload, identity
+  import/recovery, unavailable-secondary, no-clobber, failed-write/retry and single-volume
+  paths without manual relocation.
+- **Whole-image persistence adaptation (no chunking claim)**: table migration uses whole-image
+  read/write: it allocates the listed size plus one probe byte, accepts exactly 131,072 bytes
+  (128 KiB) and rejects larger images before allocation. One read must match the listed size;
+  one all-or-nothing destination write must succeed before source removal; failed writes
+  preserve the source. A zero-length listing cannot distinguish a successful empty read from a
+  failed zero read under the current `FileStore` API. Allocation-failure handling is not
+  evidenced. This differs from upstream's 64-byte buffer copying and is documented as such;
+  no streaming/chunked memory behaviour is claimed. Injected short-read tests cover the
+  incomplete-read rejection branch, with exact-ceiling and ceiling+1 tests.
+- **Secure-chat malformed-image policy deviation**: the `/contacts3` loader caps input at
+  permanent capacity × 140 bytes and decodes that prefix, whereas upstream
+  (`main.cpp:100-121`) stops on allocator refusal. A transient record inside the prefix can
+  therefore leave a permanent slot unfilled even when another complete record follows. Normal
+  upstream-produced permanent-only images are unaffected; documented as a known deviation.
+- **Metadata/tests**: `RepeaterConsole` moved exclusively to the repeater main.cpp row;
+  `RoomMesh.start`/`RoomConsole` moved exclusively to the room main.cpp row; companion
+  main.cpp-only mDNS/Wi-Fi/BLE helpers removed from the companion MyMesh row; sensor main.cpp
+  notes rewritten with GPS application attributed only to ROLE-SENSOR-0001; room/sensor notes
+  counts corrected (45/36). Gate lint provenance now says eleven lint targets covering all six
+  Blood files changed by the PR. Suite totals: 671 tests, 322 role tests (companion 119,
+  repeater 68, room 45, KISS 24, sensor 36 + sensor app 5, secure chat 25) plus 5 helper tests.

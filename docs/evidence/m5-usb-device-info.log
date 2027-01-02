@@ -1,0 +1,36 @@
+M5 Heltec V4 companion firmware — USB Serial/JTAG companion frames answered on the board
+Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (V4.3 OLED, ESP32-S3 rev v0.2, /dev/ttyACM0
+on hermes-portable). RF disabled (DeviceRadio stub refuses transmit).
+
+Provenance:
+  MeshBlood: branch m5-heltec-companion-wip at 96e9624 (firmware shell change bad9156:
+    DeviceSerial.begin(CompanionInterfaceSetup{kind: INTERFACE_USB,...}) + CompanionNode.start_interface)
+  Blood-ESP32 compiler: branch xtensa-heap-alignment at 9930e6411 (heap alignment fix, PR #15),
+    built with /home/ben/meshblood-work/toolchains/blood-0.0.29/blood
+    `build --dev blood.drive.main -o /tmp/blood-m5h`
+  std store: /tmp/stdstore-m5h (sealed by /tmp/blood-m5h; 395 source files)
+  staticlib: BLOOD_STD_STORE=/tmp/stdstore-m5h
+    BLOOD_CC=/home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/clang
+    /tmp/blood-m5h build --target esp32s3 --opt s --emit staticlib -o firmware/heltec_v4_companion/main/libmeshblood.a
+  IDF: ESP-IDF v6.1.1, IDF_TOOLCHAIN=clang, idf.py build -- -j2
+  app: meshblood_companion.bin 2,038,624 bytes, MD5 a69042500cf0873e96f3dfb654bcaf6e
+
+Host frames: '<' + u16 LE length + payload on /dev/ttyACM0 115200 (script: proto_probe.py on the Pi).
+Device frames: '>' + u16 LE length + payload.
+After flashing with esptool --after no_reset the chip stays in the bootloader; the capture script
+pulses DTR/RTS to reset it into the app before the frames are sent.
+
+CMD_DEVICE_QUERY (payload 16 01, frame 3c 02 00 16 01) ->
+  3e 52 00 | 0d 0e af 28 | 00 00 00 00 | "3 Dec 2026" (12 bytes, padded) |
+  "Heltec V4 OLED" (40 bytes, padded) | "v1.19.0" (20 bytes, padded) | 00 00
+  decoded: RESP_CODE_DEVICE_INFO 0x0d, COMPANION_FIRMWARE_CODE 0x0e, capacity 175 (350 contacts / 2),
+  channels 40, ble_pin 0, firmware date "3 Dec 2026", manufacturer "Heltec V4 OLED",
+  build firmware version "v1.19.0", repeat_en 0, path_hash_mode 0.
+
+CMD_GET_DEVICE_TIME (payload 05, frame 3c 01 00 05) ->
+  3e 05 00 | 09 | 0f 00 00 00
+  decoded: RESP_CODE_CURR_TIME 0x09, rtc_now 15 (seconds since boot; RTC not set)
+
+CMD_GET_BATT_AND_STORAGE (payload 14, frame 3c 01 00 14) ->
+  3e 0b 00 | 0c | 00 00 00 00 | 00 00 00 00 | 00 00 00 00
+  decoded: RESP_CODE_BATT_AND_STORAGE 0x0c, battery mV 0 (ADC not bound yet), storage 0/0

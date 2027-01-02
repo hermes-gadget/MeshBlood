@@ -107,6 +107,13 @@ pub trait RepeaterBridge {
     fn send_packet(mut b: Self, pkt: meshblood.core.Packet);
     fn r#loop(mut b: Self);
     fn is_running(b: Self) -> bool;
+    // Blood adaptation: upstream BridgeBase reads `_prefs` through a pointer and its
+    // receive callback calls `_mgr->queueInbound` directly. Here the bridge copies the
+    // live pref values it needs through sync_prefs, and the role drains accepted
+    // payloads (take_received + accept_received) through its own packet manager.
+    fn sync_prefs(mut b: Self, channel: u8, secret: [u8; 16]);
+    fn take_received(mut b: Self, mut dest: [u8]) -> i64;
+    fn accept_received(mut b: Self, pkt: meshblood.core.Packet) -> bool;
 }
 
 @derive(Copy)
@@ -124,6 +131,21 @@ impl RepeaterBridge for NullBridge {
     fn r#loop(mut b: Self) { let _ = b }
     fn is_running(b: Self) -> bool {
         let _ = b
+        false
+    }
+    fn sync_prefs(mut b: Self, channel: u8, secret: [u8; 16]) {
+        let _ = b
+        let _ = channel
+        let _ = secret
+    }
+    fn take_received(mut b: Self, mut dest: [u8]) -> i64 {
+        let _ = b
+        let _ = dest
+        -1i64
+    }
+    fn accept_received(mut b: Self, pkt: meshblood.core.Packet) -> bool {
+        let _ = b
+        let _ = pkt
         false
     }
 }
@@ -2827,6 +2849,11 @@ pub fn repeater_make_cli<F: meshblood.core.FileStore + RepeaterFileOps, B: Repea
 pub fn RepeaterMesh.apply_cli<F: meshblood.core.FileStore + RepeaterFileOps, B: RepeaterBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RepeaterSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RepeaterRadioDriver + meshblood.core.RadioDriverStats, X: RepeaterBridge>(
     mut r: RepeaterMesh<F, B, S, K, G, C, M, A, D, X>, cb: RepeaterCli) -> Option<bool> {
     if repeater_bridge_present(r.bridge_kind) {
+        // Apply the prefs the command just changed before begin/end reads them
+        // (upstream begin() reads _prefs->bridge_channel live).
+        let ach: u8 = r.prefs.bridge.bridge_channel
+        let asec: [u8; 16] = r.prefs.bridge.bridge_secret
+        r.bridge.sync_prefs(ach, asec)
         if cb.bridge_state is .Some(enable) {
             if enable != r.bridge.is_running() {
                 if enable {
@@ -3030,8 +3057,8 @@ pub fn RepeaterMesh.handle_command_core<F: meshblood.core.FileStore + RepeaterFi
 
     if rest.starts_with("setperm ") {
         let hex: str = rest[8u64..rest.len()].clone()
-        let found: u64 = hex.find(" ") ?? 0xFFFFFFFFFFFFFFFFu64
-        if found != 0xFFFFFFFFFFFFFFFFu64 {
+        let found: u64 = meshblood.core.find_byte(hex, 32u8)
+        if found < hex.len() {
             let at: u64 = found
             {
                 let hexpart: str = hex[0u64..at]
@@ -3361,7 +3388,38 @@ pub fn RepeaterMesh.r#loop<F: meshblood.core.FileStore + RepeaterFileOps, B: Rep
 
 priv fn RepeaterMesh.poll_bridge<F: meshblood.core.FileStore + RepeaterFileOps, B: RepeaterBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RepeaterSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RepeaterRadioDriver + meshblood.core.RadioDriverStats, X: RepeaterBridge>(
     mut r: RepeaterMesh<F, B, S, K, G, C, M, A, D, X>) {
-    if repeater_bridge_present(r.bridge_kind) { r.bridge.r#loop() }
+    if !repeater_bridge_present(r.bridge_kind) { return }
+    // Live prefs (upstream keeps a NodePrefs*): channel and secret are copied each pass.
+    let bch: u8 = r.prefs.bridge.bridge_channel
+    let bsec: [u8; 16] = r.prefs.bridge.bridge_secret
+    r.bridge.sync_prefs(bch, bsec)
+    r.bridge.r#loop()
+    // BridgeBase::handleReceivedPacket's queue step: the bridge hands over validated
+    // payloads and the duplicate gate; the role queues through its packet manager with
+    // the bridge_delay offset (millis() + _prefs->bridge_delay).
+    let frame: [u8; 250] = [0u8; 250]
+    while true {
+        let n: i64 = r.bridge.take_received(mut frame)
+        if n < 0i64 { break }
+        let n64: u64 = n.to_u64()
+        let slot: Option<meshblood.core.Packet> = r.mgr.alloc_new()
+        match slot {
+            .None => { break }
+            .Some(p0) => {
+                if p0.read_from(frame[0u64..n64]) {
+                    if r.bridge.accept_received(p0) {
+                        let now_ms: u32 = r.clock.get_millis().to_u32()
+                        let due: u64 = now_ms.wrapping_add(r.prefs.bridge.bridge_delay.to_u32()).to_u64()
+                        r.mgr.queue_inbound(move p0, due)
+                    } else {
+                        r.mgr.free(move p0)
+                    }
+                } else {
+                    r.mgr.free(move p0)
+                }
+            }
+        }
+    }
 }
 
 priv fn RepeaterMesh.loop_after_dispatch<F: meshblood.core.FileStore + RepeaterFileOps, B: RepeaterBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RepeaterSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RepeaterRadioDriver + meshblood.core.RadioDriverStats, X: RepeaterBridge, T: meshblood.core.MeshTables + RepeaterTables>(

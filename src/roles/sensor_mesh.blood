@@ -2752,8 +2752,8 @@ pub fn SensorMesh.handle_command_core<F: meshblood.core.FileStore + SensorFileOp
 
     if rest.starts_with("setperm ") {   // format: setperm {pubkey-hex} {permissions-int8}
         let hex: str = rest[8u64..rest.len()].clone()
-        let found: u64 = hex.find(" ") ?? 0xFFFFFFFFFFFFFFFFu64
-        if found == 0xFFFFFFFFFFFFFFFFu64 {
+        let found: u64 = meshblood.core.find_byte(hex, 32u8)
+        if found >= hex.len() {
             return "${reply_prefix}Err - bad params"
         }
         let at: u64 = found

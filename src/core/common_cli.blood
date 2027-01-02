@@ -1043,7 +1043,7 @@ priv fn cli_name_valid(value: str) -> bool {
 
 // Takes the configuration text after "set "; radio keys run first in handle_command.
 pub fn CommonCli.handle_set_cmd<C: CommonCliCallbacks, B: CliBoard, S: CliSensors>(cli: CommonCli, mut c: C, mut p: CliNodePrefs, mut b: B, mut sensors: S, sender_timestamp: u32, config: str) -> str {
-    let end: u64 = config.find(" ") ?? config.len()
+    let end: u64 = find_byte(config, 32u8)
     let key: str = config[0u64..end]
     let value: str = cli_tail(config, end + 1u64)
     if end == config.len() && key != "ro.password" { return "unknown config: ${cli_cap(config, 142u64)}" }

@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.0.76 — 2027-01-02 (M5 slice 11: Heltec V4 ESP-NOW bridge repeater)
+
+- **ESP-NOW bridge** `src/platform/espnow_bridge.blood`: BridgeBase Fletcher-16 and the
+  ESPNowBridge frame codec (0xC03E magic, checksum, XOR with `bridge_secret`), EspNowBridge
+  state (want_running / sdk_on, channel, secret, shared SimpleMeshTables seen table, tx/rx
+  queues), `RepeaterBridge` impl and the shadow/live `espnow_bridge_service` pass.
+- **RepeaterBridge** gained `sync_prefs`, `take_received`, `accept_received` (the ownership
+  adaptation of `BridgeBase::handleReceivedPacket`); `RepeaterMesh.poll_bridge` syncs prefs
+  and drains frames through its own packet manager with the `bridge_delay` offset;
+  `apply_cli` syncs prefs before begin/end/restart.
+- **Repeater shell**: one body `repeater_firmware_run_with(bridge_kind)` for both builds;
+  the role always holds `EspNowBridge` (kind NONE never starts it). New entry
+  `meshblood_repeater_espnow_firmware_run` (ffi symbol added in `package.blood`).
+- **DeviceAbi / shims**: `espnow_begin(channel)` / `espnow_end()` / `espnow_send` /
+  `espnow_recv`; all six shims carry the ESP-NOW byte transport (Wi-Fi STA, channel,
+  `esp_now_init`, callbacks, broadcast peer, 8-frame RX ring). New project
+  `firmware/heltec_v4_repeater_bridge_espnow` (`meshblood_espnow_repeater`).
+- **Defect found and worked around**: `str.find` with a 1-byte needle returns NotFound on
+  ESP32-S3 for haystacks of 16+ bytes (std `find_byte` SIMD `(u8x16 == splat).bitmask()`
+  reads 0 on Xtensa; device probe `MB:PROBE f15=4 f16=999 f17=999 f19=999 n16=5`), which
+  broke every `set <key> <value>` with a 16+-byte argument tail. Filed as Blood-ESP32 #17;
+  MeshBlood now uses the scalar `meshblood.core.find_byte` (src/core/utils.blood) for its
+  six `find(" ")`/`find("/")`/`find(":")` splits.
+- **Tests**: `tests/unit/espnow_bridge_tests.blood` +7; unit suite **807/807**; lint 0.
+- **Board evidence** `docs/evidence/m5-espnow-bridge.log`: espnow build boots with
+  `bkind=3`, Wi-Fi STA + `ESPNOW init`, `MB:BRIDGE espnow running`, OLED hashes unchanged;
+  bridge CLI get/set verified (type/enabled/delay/channel/secret/source, disable -> enable
+  restarts the shim without a crash); plain repeater rebuild reports `bkind=0` and
+  `bridge.type > none`. Apps: espnow 2,893,904 B MD5 54e0ef628369de64f3be134a1b4685b0,
+  plain repeater 2,893,904 B MD5 97b5b7b8e25af059a854a84afea2bbd8.
+
 ## 0.0.75 — 2027-01-02 (M5 slice 10: Heltec V4 OLED display and server UI task)
 
 - **Display core** `src/core/display_driver.blood`: `DisplayDriver` trait (pure virtuals as

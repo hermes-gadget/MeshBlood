@@ -2995,7 +2995,7 @@ pub fn CompanionNode.handle_misc_cmd<G: meshblood.core.Rng, C: meshblood.core.Mi
     }
     if cmd == CMD_SET_CUSTOM_VAR && len >= 4u64 {
         let text: str = companion_text(f[1u64..len])
-        let sep: u64 = text.find(":") ?? text.len()
+        let sep: u64 = meshblood.core.find_byte(text, 58u8)
         if sep == text.len() {
             companion_err(mut n.host.role.chat.app.serial, ERR_CODE_ILLEGAL_ARG)
             return true

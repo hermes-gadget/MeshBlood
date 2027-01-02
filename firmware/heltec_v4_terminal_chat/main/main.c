@@ -15,6 +15,10 @@
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "driver/i2c_master.h"
+#include "esp_event.h"
+#include "esp_netif.h"
+#include "esp_wifi.h"
+#include "esp_now.h"
 #include "esp_adc/adc_oneshot.h"
 #include "driver/temperature_sensor.h"
 #include <sys/time.h>
@@ -50,6 +54,101 @@ static void key_text(uint64_t h, char out[16])
         out[14 - i] = hex[(h >> (i * 4)) & 0xF];
     }
     out[15] = '\0';
+}
+
+// ESP-NOW bridge (Wi-Fi station + esp_now): byte transport for the ESPNowBridge.
+// One receive ring filled by the ESP-NOW callback and drained by mb_espnow_recv.
+#define MB_ESPNOW_RING 8
+#define MB_ESPNOW_MAX_FRAME 250
+static bool s_espnow_ready = false;
+static uint8_t s_espnow_rx[MB_ESPNOW_RING][MB_ESPNOW_MAX_FRAME];
+static uint16_t s_espnow_rx_len[MB_ESPNOW_RING];
+static volatile uint16_t s_espnow_rx_head = 0;
+static volatile uint16_t s_espnow_rx_tail = 0;
+
+static void mb_espnow_recv_cb(const esp_now_recv_info_t *info, const uint8_t *data, int len)
+{
+    (void)info;
+    if (len <= 0 || len > MB_ESPNOW_MAX_FRAME) return;
+    uint16_t next = (uint16_t)((s_espnow_rx_head + 1u) % MB_ESPNOW_RING);
+    if (next == s_espnow_rx_tail) return;   /* ring full: drop */
+    memcpy(s_espnow_rx[s_espnow_rx_head], data, (size_t)len);
+    s_espnow_rx_len[s_espnow_rx_head] = (uint16_t)len;
+    s_espnow_rx_head = next;
+}
+
+static void mb_espnow_send_cb(const esp_now_send_info_t *tx_info, esp_now_send_status_t status)
+{
+    (void)tx_info;
+    (void)status;
+}
+
+int32_t mb_espnow_begin(uint32_t channel)
+{
+    if (s_espnow_ready) return 0;
+    esp_err_t err = esp_netif_init();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return (int32_t)err;
+    err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return (int32_t)err;
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    err = esp_wifi_init(&cfg);
+    if (err != ESP_OK) return (int32_t)err;
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    err = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (err != ESP_OK) return (int32_t)err;
+    err = esp_wifi_start();
+    if (err != ESP_OK) return (int32_t)err;
+    err = esp_wifi_set_channel((uint8_t)channel, WIFI_SECOND_CHAN_NONE);
+    if (err != ESP_OK) return (int32_t)err;
+    err = esp_now_init();
+    if (err != ESP_OK) return (int32_t)err;
+    esp_now_register_recv_cb(mb_espnow_recv_cb);
+    esp_now_register_send_cb(mb_espnow_send_cb);
+    esp_now_peer_info_t peer = { 0 };
+    memset(peer.peer_addr, 0xFF, ESP_NOW_ETH_ALEN);
+    peer.channel = (uint8_t)channel;
+    peer.encrypt = false;
+    err = esp_now_add_peer(&peer);
+    if (err != ESP_OK) return (int32_t)err;
+    s_espnow_ready = true;
+    return 0;
+}
+
+int32_t mb_espnow_end(void)
+{
+    if (!s_espnow_ready) return 0;
+    uint8_t bcast[ESP_NOW_ETH_ALEN] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+    esp_now_del_peer(bcast);
+    esp_now_unregister_recv_cb();
+    esp_now_unregister_send_cb();
+    esp_now_deinit();
+    esp_wifi_stop();
+    esp_wifi_deinit();
+    s_espnow_ready = false;
+    s_espnow_rx_head = 0;
+    s_espnow_rx_tail = 0;
+    return 0;
+}
+
+int32_t mb_espnow_send(const uint8_t *data, uint32_t len)
+{
+    if (!s_espnow_ready) return -1;
+    uint8_t bcast[ESP_NOW_ETH_ALEN] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+    return (int32_t)esp_now_send(bcast, data, len);
+}
+
+int32_t mb_espnow_recv(uint8_t *out, uint32_t cap)
+{
+    if (!s_espnow_ready) return -1;
+    if (s_espnow_rx_tail == s_espnow_rx_head) return -1;
+    uint16_t len = s_espnow_rx_len[s_espnow_rx_tail];
+    if (len > cap) {
+        s_espnow_rx_tail = (uint16_t)((s_espnow_rx_tail + 1u) % MB_ESPNOW_RING);
+        return -1;
+    }
+    memcpy(out, s_espnow_rx[s_espnow_rx_tail], len);
+    s_espnow_rx_tail = (uint16_t)((s_espnow_rx_tail + 1u) % MB_ESPNOW_RING);
+    return (int32_t)len;
 }
 
 // I2C master (OLED SSD1306): one bus and one device handle per boot.

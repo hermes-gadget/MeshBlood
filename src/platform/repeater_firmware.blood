@@ -407,8 +407,11 @@ priv fn rp_print(s: str) needs { DeviceAbi } {
     let _ = DeviceAbi.serial_write(v.view_of(), v.len().to_u32())
 }
 
-@export("meshblood_repeater_firmware_run")
-pub fn repeater_firmware_run() -> u8 needs { DeviceAbi } {
+// One shell body for both repeater builds: the plain repeater (bridge kind NONE) and
+// the ESP-NOW bridge repeater (env heltec_v4_repeater_bridge_espnow, kind ESPNOW).
+// The role type always uses EspNowBridge; kind NONE never begins it, so its state
+// stays inert (upstream picks the bridge class at compile time).
+pub fn repeater_firmware_run_with(bridge_kind: u8) -> u8 needs { DeviceAbi } {
     let _ = DeviceAbi.board_init()
     DeviceAbi.rtc_begin()
     rp_print("MeshBlood Heltec V4 repeater boot (RX on, TX off)")
@@ -451,7 +454,7 @@ pub fn repeater_firmware_run() -> u8 needs { DeviceAbi } {
         meshblood.platform.DeviceRng.new(seed_n), meshblood.platform.DeviceClock.new(),
         meshblood.core.StaticPoolPacketManager.new(16u64), meshblood.platform.DeviceModemAir.new(),
         move rtc, move board, move sensors, meshblood.platform.DeviceRadio.new(), move fs,
-        meshblood.core.NullBridge.new(), meshblood.core.REPEATER_BRIDGE_NONE,
+        meshblood.platform.EspNowBridge.new(), bridge_kind,
         50u64, "/identity", "", build)
     let mesh: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> =
         meshblood.core.Mesh.new(meshblood.routing.SimpleMeshTables.new())
@@ -524,6 +527,8 @@ pub fn repeater_firmware_run() -> u8 needs { DeviceAbi } {
     rp_push_str(mut diag, esp_reset_reason_string(host.role.board.reset_reason))
     rp_push_str(mut diag, " oled=")
     rp_push_str(mut diag, if display_ok { "ok" } else { "off" })
+    rp_push_str(mut diag, " bkind=")
+    rp_push_u32(mut diag, host.role.bridge_kind.to_u32())
     if !display_ok {
         rp_push_str(mut diag, " oled_stage=")
         rp_push_u32(mut diag, display.bus_stage.to_u32())
@@ -536,6 +541,7 @@ pub fn repeater_firmware_run() -> u8 needs { DeviceAbi } {
     let _ = DeviceAbi.serial_write(diag.view_of(), diag.len().to_u32())
 
     let batt_marked: bool = false
+    let bridge_marked: bool = false
     let fb_marked: bool = false
     let fb2_marked: bool = false
     let next_batt_ms: u32 = 0u32
@@ -572,6 +578,16 @@ pub fn repeater_firmware_run() -> u8 needs { DeviceAbi } {
         }
 
         meshblood.core.RepeaterHost.app_step(mut host, mut d, mut platform, mut console, mut serial)
+
+        // ESP-NOW bridge shadow/live pass: start/stop the shim, send queued frames,
+        // decode received frames; the role drains them on its next poll_bridge.
+        if host.role.bridge_kind != meshblood.core.REPEATER_BRIDGE_NONE {
+            meshblood.platform.espnow_bridge_service(mut host.role.bridge)
+            if !bridge_marked && meshblood.core.RepeaterBridge.is_running(host.role.bridge) {
+                bridge_marked = true
+                rp_print("MB:BRIDGE espnow running")
+            }
+        }
 
         // app_step calls platform.ui_loop() at its ordered point (display_class);
         // the flag runs the server UI task here in the same pass.
@@ -675,4 +691,14 @@ pub fn repeater_firmware_run() -> u8 needs { DeviceAbi } {
         DeviceAbi.delay_ms(5u32)
     }
     0u8
+}
+
+@export("meshblood_repeater_firmware_run")
+pub fn repeater_firmware_run() -> u8 needs { DeviceAbi } {
+    repeater_firmware_run_with(meshblood.core.REPEATER_BRIDGE_NONE)
+}
+
+@export("meshblood_repeater_espnow_firmware_run")
+pub fn repeater_espnow_firmware_run() -> u8 needs { DeviceAbi } {
+    repeater_firmware_run_with(meshblood.core.REPEATER_BRIDGE_ESPNOW)
 }

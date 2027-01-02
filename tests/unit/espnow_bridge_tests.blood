@@ -1,0 +1,133 @@
+// Host tests for the Heltec V4 ESP-NOW bridge (src/platform/espnow_bridge.blood):
+// BridgeBase Fletcher-16, ESPNowBridge frame codec (magic, checksum, XOR secret) and
+// the pure RepeaterBridge state (duplicate gate, running state, TX queueing).
+namespace meshblood.tests;
+
+priv fn eb_packet(payload: [u8]) -> meshblood.core.Packet {
+    let p: meshblood.core.Packet = meshblood.core.Packet.new()
+    p.header = 0x03u8          // route type: flood (no transport codes)
+    p.path_len = 0u16
+    p.payload_len = payload.len().to_u16()
+    let i: u64 = 0u64
+    while i < payload.len() {
+        p.payload[i] = payload[i]
+        i += 1u64
+    }
+    p
+}
+
+test "bridge: fletcher16 matches the reference values" {
+    let abc: [u8; 3] = [97u8, 98u8, 99u8]
+    assert meshblood.platform.bridge_fletcher16(abc) == 19495u16   // 0x4C27
+    assert meshblood.platform.bridge_fletcher16_range(abc, 0u64, 0u64) == 0u16
+    let abcde: [u8; 5] = [65u8, 66u8, 67u8, 68u8, 69u8]
+    assert meshblood.platform.bridge_fletcher16(abcde) == 58960u16 // 0xE650
+}
+
+test "bridge: ESP-NOW frame round-trips through encode/decode with the secret" {
+    let secret: [u8; 9] = [76u8, 86u8, 83u8, 73u8, 84u8, 65u8, 78u8, 79u8, 83u8]  // "LVSITANOS"
+    let payload: [u8; 5] = [0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8]
+    let frame: Vec<u8> = meshblood.platform.espnow_bridge_encode(payload, secret)
+    assert frame.len() == 9u64
+    assert frame[0u64] == 0xC0u8 && frame[1u64] == 0x3Eu8
+    // the XOR covers checksum + payload from frame[2]: frame[4] = payload[0] ^ secret[2 % 9]
+    assert frame[4u64] == (0x11u8 ^ 83u8)
+    let dec: Vec<u8> = meshblood.platform.espnow_bridge_decode(frame.view_of(), secret)
+    assert dec.len() == 5u64
+    let i: u64 = 0u64
+    while i < 5u64 {
+        assert dec[i] == payload[i]
+        i += 1u64
+    }
+}
+
+test "bridge: decode rejects wrong secret, corrupt payload, bad magic and bad sizes" {
+    let secret: [u8; 9] = [76u8, 86u8, 83u8, 73u8, 84u8, 65u8, 78u8, 79u8, 83u8]
+    let other: [u8; 9] = [84u8, 69u8, 83u8, 84u8, 78u8, 69u8, 84u8, 0u8, 0u8]  // "TESTNET"
+    let payload: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+    let frame: Vec<u8> = meshblood.platform.espnow_bridge_encode(payload, secret)
+    assert meshblood.platform.espnow_bridge_decode(frame.view_of(), other).len() == 0u64
+    // flip a payload byte after the checksum
+    let bad: Vec<u8> = frame.clone()
+    bad[4u64] = bad[4u64] ^ 0x01u8
+    assert meshblood.platform.espnow_bridge_decode(bad.view_of(), secret).len() == 0u64
+    // bad magic
+    let bad_magic: Vec<u8> = frame.clone()
+    bad_magic[0u64] = 0x00u8
+    assert meshblood.platform.espnow_bridge_decode(bad_magic.view_of(), secret).len() == 0u64
+    // too short and too long
+    let short: [u8; 3] = [0xC0u8, 0x3Eu8, 0x00u8]
+    assert meshblood.platform.espnow_bridge_decode(short, secret).len() == 0u64
+    let over: [u8; 251] = [0u8; 251]
+    assert meshblood.platform.espnow_bridge_decode(over, secret).len() == 0u64
+}
+
+test "bridge: payload limits follow MAX_PAYLOAD_SIZE (246)" {
+    let secret: [u8; 9] = [76u8, 86u8, 83u8, 73u8, 84u8, 65u8, 78u8, 79u8, 83u8]
+    let max: [u8; 246] = [7u8; 246]
+    let frame: Vec<u8> = meshblood.platform.espnow_bridge_encode(max, secret)
+    assert frame.len() == 250u64
+    assert meshblood.platform.espnow_bridge_decode(frame.view_of(), secret).len() == 246u64
+    let over: [u8; 247] = [7u8; 247]
+    assert meshblood.platform.espnow_bridge_encode(over, secret).len() == 0u64
+}
+
+test "bridge: running state gates accept, sync_prefs copies channel and secret" {
+    let b: meshblood.platform.EspNowBridge = meshblood.platform.EspNowBridge.new()
+    assert !meshblood.platform.EspNowBridge.is_running(b)
+    let p: meshblood.core.Packet = eb_packet([1u8, 2u8, 3u8])
+    assert !meshblood.platform.EspNowBridge.accept_received(mut b, p)
+    // begin() only records the request; service sets sdk_on after the shim starts.
+    meshblood.platform.EspNowBridge.begin(mut b)
+    assert !meshblood.platform.EspNowBridge.is_running(b)
+    b.sdk_on = true
+    assert meshblood.platform.EspNowBridge.is_running(b)
+    let secret: [u8; 16] = [84u8, 69u8, 83u8, 84u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    meshblood.platform.EspNowBridge.sync_prefs(mut b, 6u8, secret)
+    assert b.channel == 6u8 && b.secret_len == 4u64 && b.secret[0u64] == 84u8 && b.secret[4u64] == 0u8
+}
+
+test "bridge: send_packet dedupes and frames the packet; take_received hands payloads out" {
+    let secret: [u8; 16] = [76u8, 86u8, 83u8, 73u8, 84u8, 65u8, 78u8, 79u8, 83u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let b: meshblood.platform.EspNowBridge = meshblood.platform.EspNowBridge.new()
+    meshblood.platform.EspNowBridge.sync_prefs(mut b, 1u8, secret)
+    meshblood.platform.EspNowBridge.begin(mut b)
+    b.sdk_on = true
+    let p: meshblood.core.Packet = eb_packet([9u8, 8u8, 7u8])
+    let raw: [u8; 250] = [0u8; 250]
+    let n: u8 = p.write_to(mut raw)
+    meshblood.platform.EspNowBridge.send_packet(mut b, p)
+    assert b.tx.len() == 1u64
+    let frame: Vec<u8> = b.tx[0u64].clone()
+    assert frame[0u64] == 0xC0u8 && frame[1u64] == 0x3Eu8 && frame.len() == n.to_u64() + 4u64
+    let dec: Vec<u8> = meshblood.platform.espnow_bridge_decode(frame.view_of(), b.secret[0u64..b.secret_len])
+    assert dec.len() == n.to_u64()
+    // same packet again: seen table suppresses the duplicate
+    meshblood.platform.EspNowBridge.send_packet(mut b, p)
+    assert b.tx.len() == 1u64
+    // received payload queue feeds take_received
+    let dest: [u8; 250] = [0u8; 250]
+    assert meshblood.platform.EspNowBridge.take_received(mut b, mut dest) == -1i64
+    b.rx.push(dec)
+    let got: i64 = meshblood.platform.EspNowBridge.take_received(mut b, mut dest)
+    assert got == n.to_i64()
+    assert dest[0u64] == raw[0u64] && dest[1u64] == raw[1u64]
+    assert meshblood.platform.EspNowBridge.take_received(mut b, mut dest) == -1i64
+    // received packets are deduplicated against the same seen table
+    let q: meshblood.core.Packet = eb_packet([9u8, 8u8, 7u8])
+    assert !meshblood.platform.EspNowBridge.accept_received(mut b, q)
+    let r: meshblood.core.Packet = eb_packet([4u8, 5u8, 6u8])
+    assert meshblood.platform.EspNowBridge.accept_received(mut b, r)
+}
+
+test "bridge: end() stops running immediately and cleared state rejects" {
+    let b: meshblood.platform.EspNowBridge = meshblood.platform.EspNowBridge.new()
+    meshblood.platform.EspNowBridge.begin(mut b)
+    b.sdk_on = true
+    meshblood.platform.EspNowBridge.end(mut b)
+    assert !meshblood.platform.EspNowBridge.is_running(b)
+    let p: meshblood.core.Packet = eb_packet([1u8, 1u8])
+    assert !meshblood.platform.EspNowBridge.accept_received(mut b, p)
+    meshblood.platform.EspNowBridge.send_packet(mut b, p)
+    assert b.tx.len() == 0u64
+}

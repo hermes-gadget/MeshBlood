@@ -40,6 +40,22 @@ impl meshblood.core.RepeaterBridge for RpTestBridge {
     }
     fn r#loop(mut b: Self) { b.loop_calls += 1u32 }
     fn is_running(b: Self) -> bool { b.running }
+    fn sync_prefs(mut b: Self, channel: u8, secret: [u8; 16]) {
+        let _ = b
+        let _ = channel
+        let _ = secret
+    }
+    // Test double: no ESP-NOW ring, so no frames are ever delivered.
+    fn take_received(mut b: Self, mut dest: [u8]) -> i64 {
+        let _ = b
+        let _ = dest
+        -1i64
+    }
+    fn accept_received(mut b: Self, pkt: meshblood.core.Packet) -> bool {
+        let _ = b
+        let _ = pkt
+        false
+    }
 }
 
 priv struct RpTestBoard {

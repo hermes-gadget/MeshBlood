@@ -1,0 +1,229 @@
+namespace meshblood.platform;
+
+// Heltec V4 ESP-NOW repeater bridge: upstream src/helpers/bridges/BridgeBase.{h,cpp} +
+// ESPNowBridge.{h,cpp} (WITH_ESPNOW_BRIDGE). The frame codec (magic header, Fletcher-16
+// checksum, XOR network isolation with bridge_secret) and the duplicate gate
+// (SimpleMeshTables shared by TX and RX) are pure Blood and host-tested. The ESP-NOW
+// SDK side (Wi-Fi station start, channel, esp_now_init/send, recv callback ring) is
+// the DeviceAbi espnow_* byte transport in the firmware shim, driven by
+// espnow_bridge_service (the repo's shadow/live pattern: trait impls stay pure and a
+// shell-called `needs DeviceAbi` function performs the SDK work).
+//
+// Blood ownership adaptation (see RepeaterBridge trait notes): upstream callbacks call
+// `_mgr->queueInbound` directly and read `_prefs` through a pointer. Here the role
+// copies channel/secret via sync_prefs each pass, drains frames with take_received
+// (decode+checksum) and gates duplicates with accept_received, then queues through
+// its own packet manager with the bridge_delay offset.
+
+pub const ESPNOW_BRIDGE_MAGIC: u16 = 0xC03Eu16
+pub const BRIDGE_MAGIC_SIZE: u64 = 2u64
+pub const BRIDGE_CHECKSUM_SIZE: u64 = 2u64
+pub const ESPNOW_MAX_PACKET_SIZE: u64 = 250u64
+pub const ESPNOW_MAX_PAYLOAD: u64 = 246u64
+priv const ESPNOW_RX_CAP: u64 = 4u64
+
+// BridgeBase::fletcher16 over data[off .. off+len] (sum1/sum2 modulo 255).
+pub fn bridge_fletcher16_range(data: [u8], off: u64, len: u64) -> u16 {
+    let sum1: u32 = 0u32
+    let sum2: u32 = 0u32
+    let i: u64 = 0u64
+    while i < len {
+        sum1 = (sum1 + data[off + i].to_u32()) % 255u32
+        sum2 = (sum2 + sum1) % 255u32
+        i += 1u64
+    }
+    ((sum2 << 8u32) | sum1).to_u16()
+}
+
+pub fn bridge_fletcher16(data: [u8]) -> u16 {
+    bridge_fletcher16_range(data, 0u64, data.len())
+}
+
+// ESPNowBridge::sendPacket framing: [magic_hi][magic_lo] + XOR( [csum_hi][csum_lo] +
+// payload ). Returns an empty Vec when the payload exceeds MAX_PAYLOAD_SIZE (upstream
+// logs "TX packet too large" and returns).
+pub fn espnow_bridge_encode(pkt: [u8], secret: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if pkt.len() > ESPNOW_MAX_PAYLOAD { return out }
+    out.push(((ESPNOW_BRIDGE_MAGIC >> 8u16) & 0xFFu16).to_u8())
+    out.push((ESPNOW_BRIDGE_MAGIC & 0xFFu16).to_u8())
+    let cs: u16 = bridge_fletcher16(pkt)
+    out.push(((cs >> 8u16) & 0xFFu16).to_u8())
+    out.push((cs & 0xFFu16).to_u8())
+    let i: u64 = 0u64
+    while i < pkt.len() {
+        out.push(pkt[i])
+        i += 1u64
+    }
+    // xorCrypt(buffer + BRIDGE_MAGIC_SIZE, meshPacketLen + BRIDGE_CHECKSUM_SIZE)
+    let key_len: u64 = secret.len()
+    if key_len > 0u64 {
+        let k: u64 = 0u64
+        let enc_len: u64 = 2u64 + pkt.len()
+        while k < enc_len {
+            let pos: u64 = 2u64 + k
+            out[pos] = out[pos] ^ secret[k % key_len]
+            k += 1u64
+        }
+    }
+    out
+}
+
+// ESPNowBridge::onDataRecv: rejects short/oversized frames and bad magic, XOR-decrypts,
+// validates the Fletcher-16 checksum over the payload, and returns the payload
+// (a mesh packet's writeTo bytes). An empty Vec means the frame was rejected.
+pub fn espnow_bridge_decode(frame: [u8], secret: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if frame.len() < BRIDGE_MAGIC_SIZE + BRIDGE_CHECKSUM_SIZE { return out }
+    if frame.len() > ESPNOW_MAX_PACKET_SIZE { return out }
+    let magic: u16 = (frame[0].to_u16() << 8u16) | frame[1].to_u16()
+    if magic != ESPNOW_BRIDGE_MAGIC { return out }
+    let enc_len: u64 = frame.len() - 2u64
+    let dec: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < enc_len {
+        dec.push(frame[i + 2u64])
+        i += 1u64
+    }
+    let key_len: u64 = secret.len()
+    if key_len > 0u64 {
+        let k: u64 = 0u64
+        while k < enc_len {
+            dec[k] = dec[k] ^ secret[k % key_len]
+            k += 1u64
+        }
+    }
+    let cs: u16 = (dec[0].to_u16() << 8u16) | dec[1].to_u16()
+    let payload_len: u64 = enc_len - 2u64
+    if bridge_fletcher16_range(dec, 2u64, payload_len) != cs { return out }
+    let j: u64 = 0u64
+    while j < payload_len {
+        out.push(dec[2u64 + j])
+        j += 1u64
+    }
+    out
+}
+
+pub struct EspNowBridge {
+    // begin()/end() requests from the role (upstream: _initialized and the SDK state).
+    pub want_running: bool,
+    // Shim ESP-NOW started (esp_now_init + broadcast peer added).
+    pub sdk_on: bool,
+    pub channel: u8,
+    pub secret: [u8; 16],
+    pub secret_len: u64,
+    pub seen: meshblood.routing.SimpleMeshTables,
+    // Framed packets waiting for espnow_send, and decoded payloads waiting for the role.
+    pub tx: Vec<Vec<u8>>,
+    pub rx: Vec<Vec<u8>>
+}
+
+pub fn EspNowBridge.new() -> EspNowBridge {
+    EspNowBridge {
+        want_running: false, sdk_on: false, channel: 1u8, secret: [0u8; 16], secret_len: 0u64,
+        seen: meshblood.routing.SimpleMeshTables.new(), tx: [], rx: []
+    }
+}
+
+impl meshblood.core.RepeaterBridge for EspNowBridge {
+    // ESPNowBridge::begin: records the request; espnow_bridge_service starts the shim
+    // (Wi-Fi station, channel, esp_now_init, callbacks, broadcast peer).
+    fn begin(mut b: Self) { b.want_running = true }
+
+    // ESPNowBridge::end: upstream deletes the peer and turns Wi-Fi off immediately;
+    // here is_running() reads false at once and the next service pass stops the shim.
+    fn end(mut b: Self) { b.want_running = false }
+
+    // ESPNowBridge::sendPacket: dedupe, frame, queue for espnow_send. Nothing is
+    // queued while the bridge is not running (upstream: _initialized == false).
+    fn send_packet(mut b: Self, pkt: meshblood.core.Packet) {
+        if !(b.want_running && b.sdk_on) { return }
+        if meshblood.routing.SimpleMeshTables.was_seen(mut b.seen, pkt) { return }
+        meshblood.routing.SimpleMeshTables.mark_seen(mut b.seen, pkt)
+        let raw: [u8; 250] = [0u8; 250]
+        let n: u8 = pkt.write_to(mut raw)
+        if n.to_u64() > ESPNOW_MAX_PAYLOAD { return }
+        let frame: Vec<u8> = espnow_bridge_encode(raw[0u64..n.to_u64()], b.secret[0u64..b.secret_len])
+        if frame.len() == 0u64 { return }
+        b.tx.push(move frame)
+    }
+
+    // ESPNowBridge::loop: nothing to do; the RX callback fills the shim ring and
+    // espnow_bridge_service decodes frames into b.rx for take_received.
+    fn r#loop(mut b: Self) { let _ = b }
+
+    fn is_running(b: Self) -> bool { b.want_running && b.sdk_on }
+
+    // Copies the live NodePrefs bridge channel/secret (constrain: channel 0..14).
+    fn sync_prefs(mut b: Self, channel: u8, secret: [u8; 16]) {
+        b.channel = channel
+        let n: u64 = 0u64
+        while n < 16u64 && secret[n] != 0u8 {
+            b.secret[n] = secret[n]
+            n += 1u64
+        }
+        while n < 16u64 {
+            b.secret[n] = 0u8
+            n += 1u64
+        }
+        let l: u64 = 0u64
+        while l < 16u64 && b.secret[l] != 0u8 {
+            l += 1u64
+        }
+        b.secret_len = l
+    }
+
+    // Hands the role the next validated payload (decode via espnow_bridge_decode in
+    // service), or -1 when nothing is pending.
+    fn take_received(mut b: Self, mut dest: [u8]) -> i64 {
+        let first: Vec<u8> = b.rx.try_remove(0u64) ?? []
+        if first.len() == 0u64 || first.len() > dest.len() { return -1i64 }
+        let i: u64 = 0u64
+        while i < first.len() {
+            dest[i] = first[i]
+            i += 1u64
+        }
+        first.len().to_i64()
+    }
+
+    // BridgeBase::handleReceivedPacket's duplicate gate (also rejects when stopped).
+    fn accept_received(mut b: Self, pkt: meshblood.core.Packet) -> bool {
+        if !(b.want_running && b.sdk_on) { return false }
+        if meshblood.routing.SimpleMeshTables.was_seen(mut b.seen, pkt) { return false }
+        meshblood.routing.SimpleMeshTables.mark_seen(mut b.seen, pkt)
+        true
+    }
+}
+
+// Shadow/live service pass (shell): start or stop the ESP-NOW shim to match the role's
+// begin/end requests, transmit queued frames, and decode received frames into b.rx.
+pub fn espnow_bridge_service(mut b: EspNowBridge) needs { DeviceAbi } {
+    if b.want_running && !b.sdk_on {
+        if DeviceAbi.espnow_begin(b.channel.to_u32()) == 0i32 {
+            b.sdk_on = true
+        }
+    } else if !b.want_running && b.sdk_on {
+        let _ = DeviceAbi.espnow_end()
+        b.sdk_on = false
+        b.tx = []
+    }
+    if !b.sdk_on { return }
+    let i: u64 = 0u64
+    while i < b.tx.len() {
+        let f: Vec<u8> = b.tx[i].clone()
+        let _ = DeviceAbi.espnow_send(f.view_of(), f.len().to_u32())
+        i += 1u64
+    }
+    if b.tx.len() > 0u64 {
+        b.tx = []
+    }
+    let frame: [u8; 250] = [0u8; 250]
+    while b.rx.len() < ESPNOW_RX_CAP {
+        let n: i32 = DeviceAbi.espnow_recv(frame, 250u32)
+        if n < 0i32 { break }
+        let payload: Vec<u8> = espnow_bridge_decode(frame[0u64..n.to_u64()], b.secret[0u64..b.secret_len])
+        if payload.len() > 0u64 {
+            b.rx.push(move payload)
+        }
+    }
+}

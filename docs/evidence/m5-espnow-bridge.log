@@ -1,0 +1,85 @@
+M5 Heltec V4 ESP-NOW bridge repeater (env heltec_v4_repeater_bridge_espnow)
+Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (KCT8103L FEM), /dev/ttyACM0 on
+hermes-portable. RF transmit refused for the LoRa path (DeviceRadio allowlist empty).
+ESP-NOW transmissions were not over the air to a peer: no second ESP-NOW device exists.
+
+Provenance:
+  MeshBlood: branch m5-heltec-companion-wip at 5366adc + this slice's working tree
+  compiler/std store: /tmp/blood-m5h2, /tmp/stdstore-m5h2 (Blood-ESP32 main 1c8f0842b)
+  staticlib: BLOOD_STD_STORE=/tmp/stdstore-m5h2 \
+    BLOOD_CC=/home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/clang \
+    /tmp/blood-m5h2 build --target esp32s3 --opt s --emit staticlib -o firmware/<env>/main/libmeshblood.a
+  IDF: ESP-IDF v6.1.1, IDF_TOOLCHAIN=clang, idf.py build
+  apps:
+    firmware/heltec_v4_repeater_bridge_espnow/build/meshblood_espnow_repeater.bin
+      2,893,904 bytes  MD5 54e0ef628369de64f3be134a1b4685b0
+    firmware/heltec_v4_repeater/build/meshblood_repeater.bin
+      2,893,904 bytes  MD5 97b5b7b8e25af059a854a84afea2bbd8
+
+What this adds (Blood):
+  - src/platform/espnow_bridge.blood: BridgeBase Fletcher-16 (fletcher16_range) and the
+    ESPNowBridge frame codec (0xC03E magic, checksum, XOR with bridge_secret), the
+    EspNowBridge state (want_running / sdk_on, channel, secret, SimpleMeshTables seen
+    table shared by TX and RX, tx/rx Vec queues), the RepeaterBridge impl and the
+    shadow/live service pass espnow_bridge_service (start/stop shim, espnow_send the
+    queued frames, drain the shim RX ring through espnow_bridge_decode into rx).
+  - RepeaterBridge trait gained sync_prefs(channel, secret), take_received(dest) and
+    accept_received(pkt): the ownership adaptation of BridgeBase::handleReceivedPacket
+    (upstream callbacks call _mgr->queueInbound; here the role queues through its own
+    packet manager with millis() + bridge_delay and the bridge gates duplicates).
+    RepeaterMesh.poll_bridge syncs prefs each pass, calls bridge.loop(), drains frames;
+    RepeaterMesh.apply_cli syncs prefs before the begin/end/restart transitions.
+  - Repeater shell: one body for both builds, repeater_firmware_run_with(bridge_kind);
+    the role always holds EspNowBridge and kind NONE never starts it. Entries:
+    meshblood_repeater_firmware_run (kind NONE) and
+    meshblood_repeater_espnow_firmware_run (kind ESPNOW, new ffi symbol).
+  - DeviceAbi gains espnow_begin(channel)/espnow_end()/espnow_send/espnow_recv; all six
+    IDF shims gain the ESP-NOW byte transport (Wi-Fi STA start, channel, esp_now_init,
+    recv/send callbacks, broadcast peer add, 8 x 250-byte RX ring); the new
+    firmware/heltec_v4_repeater_bridge_espnow project is a copy of the repeater project
+    with project(meshblood_espnow_repeater) and the espnow entry.
+
+Hardware evidence (boot capture, 10 s window):
+  plain repeater (kind 0):
+    MB:REPEATER OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 id=ok idp=189
+      rtc=1772328501 reset=Unknown reset reason (11) oled=ok bkind=0
+    MB:OLED w=128 h=64 fb=6575351860994147116
+    CLI: get bridge.type -> > none ; get name -> > MB-RPT ; get radio -> > 915.0,250,10,5 ;
+      get bridge.enabled -> ??: bridge.enabled (bridge keys are not offered to kind NONE)
+  espnow repeater (kind 3, prefs bridge.enabled=1 persisted):
+    MB:REPEATER OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 id=ok idp=189
+      rtc=1772328330 reset=Unknown reset reason (11) oled=ok bkind=3
+    wifi:mode : sta (44:1b:f6:6a:d0:04) / wifi:enable tsf / ESPNOW: espnow [version: 2.0] init
+    MB:BRIDGE espnow running
+    MB:OLED w=128 h=64 fb=6575351860994147116
+    MB:BATT raw=244 mv=4261
+    MB:REPEATER RX-READY in_rx=1 noise=-75 rx=0 mcu_c10=409
+    MB:OLED main fb=2946537870994215481
+    CLI: get bridge.type -> > espnow ; get bridge.enabled -> > on ; get bridge.delay -> > 500 ;
+      get bridge.channel -> > 1 ; get bridge.secret -> > LVSITANOS ; get bridge.source -> > logTx
+    set bridge.delay 650 -> OK (get -> 650) ; set bridge.channel 6 -> OK (get -> 6) ;
+      set bridge.secret TESTNET -> OK (get -> TESTNET) ; set bridge.source tx -> OK (logTx)
+    set bridge.enabled off -> OK (get -> off) ; set bridge.enabled on -> OK (get -> on)
+      (stop restarts the shim: esp_wifi_stop/deinit then esp_now_init again; no crash)
+    restored: channel 1, secret LVSITANOS, delay 500, name MB-RPT, bridge enabled on
+
+Defect found (Blood-ESP32 issue #17, workaround here):
+  str.find with a 1-byte needle returns NotFound on ESP32-S3 for haystacks of 16+ bytes;
+  a device probe printed  MB:PROBE f15=4 f16=999 f17=999 f19=999 n16=5  (the 2-byte
+  needle path is scalar and correct; 15 bytes uses the scalar find_byte_near). It is the
+  std.bytes.find_byte SIMD path: (u8x16 == splat).bitmask() reads as 0 on Xtensa.
+  Consequence before the workaround: every `set <key> <value>` with a 16+-byte argument
+  tail answered "unknown config". Workaround: meshblood.core.find_byte (scalar scan,
+  src/core/utils.blood) replaces the six str.find(" ") / find("/") / find(":") splits
+  in common_cli, device_store, companion_mesh and the three setperm parsers. The root
+  fix belongs in Blood-ESP32 (tracked in #17).
+
+Host tests: tests/unit/espnow_bridge_tests.blood 7 tests (fletcher16 values, frame
+round-trip, wrong secret/corrupt/magic/size rejections, 246-byte payload limit,
+state/sync_prefs, send_packet dedupe + framing + take_received, end() gating).
+Unit suite 807/807; lint 0.
+
+Not covered on hardware: ESP-NOW over-the-air frames to a second peer (no second
+device); the shim RX ring callback path (same reason - the RX decode is host-tested,
+rx=0 in the capture); Wi-Fi coexistence with a busy LoRa RX; the bridge source=rx path
+(bridge_pkt_src=1).

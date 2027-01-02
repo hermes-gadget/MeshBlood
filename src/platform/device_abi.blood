@@ -34,5 +34,9 @@ extern service DeviceAbi {
     fn i2c_init(sda: u32, scl: u32, hz: u32, addr: u32) -> i32 = "mb_i2c_init";
     fn i2c_probe() -> i32 = "mb_i2c_probe";
     fn i2c_write(@ptr data: [u8], len: u32) -> i32 = "mb_i2c_write";
+    fn espnow_begin(channel: u32) -> i32 = "mb_espnow_begin";
+    fn espnow_end() -> i32 = "mb_espnow_end";
+    fn espnow_send(@ptr data: [u8], len: u32) -> i32 = "mb_espnow_send";
+    fn espnow_recv(@ptr out: [u8], cap: u32) -> i32 = "mb_espnow_recv";
     fn reboot() = "mb_reboot"
 }

@@ -1,0 +1,6 @@
+# M4 gate evidence: full host suite, uncached (BLOOD_NO_VERDICT_CACHE=1)
+# date: 2027-01-02T00:01:12Z
+# command: cd /home/ben/projects/MeshBlood && BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb test tests/unit/ tests/golden/
+ok listed=0 picked=448 executed=448 passed=448 failed=0 skipped=0 refused=0
+# check: blood-cb check src/core/*.blood src/routing/*.blood src/roles/*.blood -> ok: check
+# lint (roles + role tests): ok: 0 lint findings

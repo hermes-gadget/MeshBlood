@@ -55,7 +55,10 @@ pub struct DeviceRadio {
     pub req_sf: u8,
     pub req_cr: u8,
     /// `setRxBoostedGainMode` request from a KissRadio callback.
-    pub rxgain_request: Option<bool>
+    pub rxgain_request: Option<bool>,
+    /// `reset_stats` request from a RepeaterRadioDriver callback (shell zeroes
+    /// the live counters on the next pass).
+    pub stats_reset_requested: bool
 }
 
 pub fn DeviceRadio.new() -> DeviceRadio {
@@ -68,7 +71,7 @@ pub fn DeviceRadio.new() -> DeviceRadio {
         ldro: false, crc_on: true, rx_count: 0u32, tx_count: 0u32, err_count: 0u32,
         rx_boosted: true, current_rssi: 0.0f32, tx_power_setting: 0u8,
         params_request: false, req_freq: 0.0f32, req_bw: 0.0f32, req_sf: 0u8, req_cr: 0u8,
-        rxgain_request: Option.None
+        rxgain_request: Option.None, stats_reset_requested: false
     }
 }
 
@@ -374,4 +377,51 @@ impl meshblood.core.KissRadio for DeviceRadio {
     }
 
     fn get_rx_boosted_gain_mode(r: Self) -> bool { r.rx_boosted }
+}
+
+// ── Repeater role radio driver + stats (examples/simple_repeater/main.cpp) ───
+
+impl meshblood.core.RepeaterRadioDriver for DeviceRadio {
+    fn set_params(mut d: Self, freq: f32, bw: f32, sf: u8, cr: u8) {
+        d.req_freq = freq
+        d.req_bw = bw
+        d.req_sf = sf
+        d.req_cr = cr
+        d.params_request = true
+    }
+
+    // TX power is recorded only: the SX1262 PA/TX path is never programmed.
+    fn set_tx_power(mut d: Self, dbm: i8) { d.tx_power_setting = dbm.to_u8() }
+
+    fn set_rx_boosted_gain_mode(mut d: Self, enable: bool) -> bool {
+        d.rx_boosted = enable
+        d.rxgain_request = Option.Some(enable)
+        true
+    }
+
+    fn get_rx_boosted_gain_mode(d: Self) -> bool { d.rx_boosted }
+
+    fn reset_stats(mut d: Self) {
+        d.rx_count = 0u32
+        d.tx_count = 0u32
+        d.err_count = 0u32
+        d.stats_reset_requested = true
+    }
+
+    // Only the LR2021 wrapper supports side detectors (RadioLibWrappers.h:86).
+    fn config_side_detectors(mut d: Self, sfs: [u8], num: u8, bw: f32) -> bool {
+        let _ = d
+        let _ = sfs
+        let _ = num
+        let _ = bw
+        false
+    }
+}
+
+impl meshblood.core.RadioDriverStats for DeviceRadio {
+    fn get_last_rssi(d: Self) -> f32 { d.last_rssi }
+    fn get_last_snr(d: Self) -> f32 { d.last_snr }
+    fn get_packets_recv(d: Self) -> u32 { d.rx_count }
+    fn get_packets_sent(d: Self) -> u32 { d.tx_count }
+    fn get_packets_recv_errors(d: Self) -> u32 { d.err_count }
 }

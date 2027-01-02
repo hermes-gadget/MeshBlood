@@ -1,0 +1,219 @@
+// Host tests for the Heltec V4 repeater platform binding: USB console stream,
+// board adapter (RepeaterBoard + CliBoard + StatsBoard), sensor seam, RTC,
+// application platform/Ethernet/Radio delegation and the driver-shadow sync.
+namespace meshblood.tests;
+
+test "repeater platform: usb console buffers console_write bytes" {
+    let s: meshblood.platform.RepeaterUsbSerial = meshblood.platform.RepeaterUsbSerial.new()
+    let line: [u8; 4] = [0x4Fu8, 0x4Bu8, 0x0Du8, 0x0Au8]
+    meshblood.core.RoleConsoleSerial.console_write(mut s, line)
+    assert s.tx.len() == 4u64
+    assert s.tx[0u64] == 0x4Fu8 && s.tx[3u64] == 0x0Au8
+    // rx drop helper keeps the unconsumed tail
+    s.rx.push(0x41u8)
+    s.rx.push(0x42u8)
+    s.rx.push(0x43u8)
+    meshblood.platform.repeater_serial_drop(mut s, 2u64)
+    assert s.rx.len() == 1u64 && s.rx[0u64] == 0x43u8
+    meshblood.platform.repeater_serial_drop(mut s, 9u64)
+    assert s.rx.len() == 0u64
+}
+
+test "repeater platform: board fem rxgain command mirrors HeltecV4Board" {
+    let b: meshblood.platform.HeltecV4RepeaterBoard = meshblood.platform.HeltecV4RepeaterBoard.new()
+    let p: meshblood.core.CliNodePrefs = meshblood.core.CliNodePrefs.new(false)
+    // GC1109 board: no LNA control -> unsupported for get and set.
+    assert meshblood.core.CliBoard.handle_command(mut b, "get radio.fem.rxgain", 0u32, mut p) == Option.Some("Error: unsupported")
+    assert meshblood.core.CliBoard.handle_command(mut b, "set radio.fem.rxgain on", 0u32, mut p) == Option.Some("Error: unsupported")
+    b.lna_can_control = true
+    assert meshblood.core.CliBoard.handle_command(mut b, "get radio.fem.rxgain", 0u32, mut p) == Option.Some("> off")
+    assert meshblood.core.CliBoard.handle_command(mut b, "set radio.fem.rxgain on", 0u32, mut p) == Option.Some("OK - LoRa FEM RX gain on")
+    assert b.lna_enabled && b.lna_request is .Some(true)
+    assert p.custom.fallback.values.radio_fem_rxgain == 1u8
+    assert p.custom.dirty && p.dirty
+    assert meshblood.core.CliBoard.handle_command(mut b, "get radio.fem.rxgain", 0u32, mut p) == Option.Some("> on")
+    assert meshblood.core.CliBoard.handle_command(mut b, "set radio.fem.rxgain off", 0u32, mut p) == Option.Some("OK - LoRa FEM RX gain off")
+    assert !b.lna_enabled && b.lna_request is .Some(false)
+    assert p.custom.fallback.values.radio_fem_rxgain == 0u8
+    assert meshblood.core.CliBoard.handle_command(mut b, "set radio.fem.rxgain maybe", 0u32, mut p) == Option.Some("Error: state must be on or off")
+    assert meshblood.core.CliBoard.handle_command(mut b, "get radio.rxgain", 0u32, mut p) is .None
+}
+
+test "repeater platform: board readings, ADC multiplier and reason strings" {
+    let b: meshblood.platform.HeltecV4RepeaterBoard = meshblood.platform.HeltecV4RepeaterBoard.new()
+    assert meshblood.core.CliBoard.get_manufacturer_name(b) == "Heltec V4 OLED"
+    b.fem_kct = true
+    assert meshblood.core.CliBoard.get_manufacturer_name(b) == "Heltec V4.3 OLED"
+    b.battery = 4261u16
+    b.mcu_c10 = 249i32
+    assert meshblood.core.StatsBoard.get_batt_milli_volts(b) == 4261u16
+    assert meshblood.core.CliBoard.get_batt_millivolts(mut b) == 4261u16
+    assert meshblood.core.RepeaterBoard.get_mcu_temperature(b) == 24.9f32
+    // HeltecV4Board::setAdcMultiplier: 0 restores the build default 5.42.
+    assert b.adc_effective == 5.42f32
+    assert meshblood.core.CliBoard.set_adc_multiplier(mut b, 3.3f32)
+    assert b.adc_effective == 3.3f32
+    assert meshblood.core.CliBoard.set_adc_multiplier(mut b, 0.0f32)
+    assert meshblood.core.CliBoard.get_adc_multiplier(b) == 5.42f32
+    // ESP32Board::getResetReasonString mapping (esp_reset_reason codes).
+    b.reset_reason = 1u32
+    assert meshblood.core.CliBoard.get_reset_reason_string(mut b) == "Power-on reset"
+    b.reset_reason = 3u32
+    assert meshblood.core.CliBoard.get_reset_reason_string(mut b) == "Software reset"
+    b.reset_reason = 8u32
+    assert meshblood.core.CliBoard.get_reset_reason_string(mut b) == "Wake from deep sleep"
+    b.reset_reason = 11u32
+    assert meshblood.core.CliBoard.get_reset_reason_string(mut b) == "Unknown reset reason (11)"
+    assert meshblood.platform.esp_reset_reason_string(0u32) == "Unknown or first boot"
+    assert meshblood.platform.esp_reset_reason_string(9u32) == "Brownout (low voltage)"
+    assert meshblood.platform.esp_reset_reason_string(10u32) == "SDIO reset"
+    assert meshblood.core.CliBoard.get_shutdown_reason_string(mut b) == "Not available"
+    assert meshblood.core.CliBoard.usb_power(b) is .None
+    assert meshblood.core.CliBoard.solar_charger(b) is .None
+    assert !meshblood.core.CliBoard.is_external_powered(mut b)
+    assert !meshblood.core.CliBoard.is_charger_active(mut b)
+    assert meshblood.core.CliBoard.get_bootloader_version(mut b) is .None
+    assert meshblood.core.CliBoard.get_boot_voltage(mut b) == 0u16
+    assert meshblood.core.CliBoard.start_ota_update(mut b, "x") is .None
+}
+
+test "repeater platform: power_off and reboot requests are recorded" {
+    let b: meshblood.platform.HeltecV4RepeaterBoard = meshblood.platform.HeltecV4RepeaterBoard.new()
+    assert !b.power_off_requested && !b.reboot_requested
+    meshblood.core.CliBoard.power_off(mut b)
+    assert b.power_off_requested
+    meshblood.core.CliBoard.reboot(mut b)
+    assert b.reboot_requested
+}
+
+test "repeater platform: attach_dynamic_prefs parses dynamic fem_rxgain only" {
+    let b: meshblood.platform.HeltecV4RepeaterBoard = meshblood.platform.HeltecV4RepeaterBoard.new()
+    assert meshblood.core.RepeaterBoard.attach_dynamic_prefs(mut b, "{}")
+    assert !b.lna_enabled && b.lna_request is .None
+    assert meshblood.core.RepeaterBoard.attach_dynamic_prefs(mut b, "{fem_rxgain:1}")
+    assert b.lna_enabled && b.lna_request is .Some(true)
+    assert meshblood.core.RepeaterBoard.attach_dynamic_prefs(mut b, "{female:1,fem_rxgain:0,x:2}")
+    assert !b.lna_enabled && b.lna_request is .Some(false)
+}
+
+test "repeater platform: sensor seam has no drivers, GPS or guard" {
+    let s: meshblood.platform.HeltecV4RepeaterSensors = meshblood.platform.HeltecV4RepeaterSensors.new()
+    let dest: [u8; 8] = [0xAAu8; 8]
+    assert meshblood.core.RepeaterSensors.query_sensors(mut s, 0xFFu8, mut dest) == 0u64
+    assert dest[0u64] == 0xAAu8
+    assert meshblood.core.CliSensors.get_num_settings(s) == 0i32
+    assert meshblood.core.CliSensors.get_setting_name(s, 0i32) is .None
+    assert meshblood.core.CliSensors.get_setting_value(s, 0i32) is .None
+    assert !meshblood.core.CliSensors.set_setting_value(mut s, "gps_interval", "1")
+    assert !meshblood.core.CliSensors.has_gps(s)
+    assert !meshblood.core.CliSensors.has_guard(s)
+    let st: meshblood.core.CliGpsStatus = meshblood.core.CliSensors.gps_status(mut s)
+    assert !st.on && !st.active && !st.has_valid_fix
+    assert meshblood.core.CliSensors.gps_get_first_fix_timeout(s) == 0u32
+    assert !meshblood.core.CliSensors.gps_start_once(mut s)
+    assert meshblood.core.CliSensors.gps_clock_offset(mut s) is .None
+    assert meshblood.core.CliSensors.gps_timestamp(mut s) == 0u32
+    assert !meshblood.core.CliSensors.gps_apply_time_now(mut s)
+    assert meshblood.core.CliSensors.gps_guard_fence(s) == 0u32
+    assert meshblood.core.CliSensors.gps_diagnostics(mut s) == ""
+    assert meshblood.core.CliSensors.gps_guard_status(mut s) == ""
+    let loc: meshblood.core.GuardReference = meshblood.core.CliSensors.location(s)
+    assert loc.lat == 0.0f64 && loc.lon == 0.0f64
+}
+
+test "repeater platform: rtc cache and set request" {
+    let r: meshblood.platform.HeltecV4RepeaterRtc = meshblood.platform.HeltecV4RepeaterRtc.new()
+    assert meshblood.core.RtcClock.get_current_time(mut r) == 0u32
+    assert !r.time_set_requested
+    meshblood.core.CliClock.set_current_time(mut r, 1800000000u32)
+    assert meshblood.core.RtcClock.get_current_time(mut r) == 1800000000u32
+    assert r.time_set_requested
+}
+
+test "repeater platform: app platform records button, power, rtc tick and sleep" {
+    let p: meshblood.platform.HeltecV4RepeaterPlatform = meshblood.platform.HeltecV4RepeaterPlatform.new()
+    assert !meshblood.core.RepeaterAppPlatform.button_pressed(mut p)
+    p.button_pressed = true
+    assert meshblood.core.RepeaterAppPlatform.button_pressed(mut p)
+    meshblood.core.RepeaterAppPlatform.board_loop(mut p)
+    meshblood.core.RepeaterAppPlatform.sensors_loop(mut p)
+    meshblood.core.RepeaterAppPlatform.ui_loop(mut p)
+    meshblood.core.RepeaterAppPlatform.watchdog_loop(mut p)
+    assert !p.rtc_tick_requested
+    meshblood.core.RepeaterAppPlatform.rtc_tick(mut p)
+    assert p.rtc_tick_requested
+    assert p.sleep_request is .None
+    meshblood.core.RepeaterAppPlatform.board_sleep(mut p, 30u32)
+    assert p.sleep_request is .Some(30u32)
+    assert !p.power_off_requested
+    meshblood.core.RepeaterAppPlatform.power_off(mut p)
+    assert p.power_off_requested
+}
+
+test "repeater platform: ethernet seam is absent and radio delegates to the live wrapper" {
+    let p: meshblood.platform.HeltecV4RepeaterPlatform = meshblood.platform.HeltecV4RepeaterPlatform.new()
+    assert !meshblood.core.RoleConsoleEthernet.ethernet_running(p)
+    let ip: [u8; 4] = meshblood.core.RoleConsoleEthernet.local_ip(p)
+    assert ip[0u64] == 0u8 && ip[1u64] == 0u8 && ip[2u64] == 0u8 && ip[3u64] == 0u8
+    assert meshblood.core.RoleConsoleEthernet.accept_client(mut p) is .None
+    assert !meshblood.core.RoleConsoleEthernet.has_client(p)
+    assert !meshblood.core.RoleConsoleEthernet.client_connected(p)
+    assert !meshblood.core.RoleConsoleEthernet.client_available(p)
+    meshblood.core.RoleConsoleEthernet.maintain_dhcp(mut p)
+    meshblood.core.RoleConsoleEthernet.stop_client(mut p)
+    meshblood.core.RoleConsoleEthernet.use_accepted_client(mut p)
+    assert meshblood.core.RoleConsoleEthernet.client_read(mut p) == 0u8
+    let bytes: [u8; 2] = [1u8, 2u8]
+    meshblood.core.RoleConsoleEthernet.client_write(mut p, bytes)
+
+    p.radio.noise_floor = -99i64
+    p.radio.receiving = true
+    p.radio.last_rssi = -71.5f32
+    p.radio.last_snr = 7.25f32
+    assert meshblood.core.Radio.get_noise_floor(p) == -99i64
+    assert meshblood.core.Radio.is_receiving(mut p)
+    assert meshblood.core.Radio.get_last_rssi(p) == -71.5f32
+    assert meshblood.core.Radio.get_last_snr(p) == 7.25f32
+    // TX stays refused through the delegated wrapper.
+    assert !meshblood.core.Radio.start_send_raw(mut p, bytes, 2i64)
+    assert p.radio.tx_refused == 1u32
+}
+
+test "repeater platform: driver shadow request and counter sync" {
+    let d: meshblood.platform.DeviceRadio = meshblood.platform.DeviceRadio.new()
+    let live: meshblood.platform.DeviceRadio = meshblood.platform.DeviceRadio.new()
+    meshblood.core.RepeaterRadioDriver.set_params(mut d, 915.0f32, 250.0f32, 10u8, 5u8)
+    assert meshblood.core.RepeaterRadioDriver.set_rx_boosted_gain_mode(mut d, false)
+    assert meshblood.core.RepeaterRadioDriver.get_rx_boosted_gain_mode(d) == false
+    meshblood.platform.repeater_copy_requests(mut d, mut live)
+    assert !d.params_request && live.params_request
+    assert live.req_freq == 915.0f32 && live.req_sf == 10u8
+    assert d.rxgain_request is .None && live.rxgain_request is .Some(false)
+    // live.rx_boosted follows the chip after device_radio_pump applies the request.
+
+    live.rx_count = 7u32
+    live.tx_count = 2u32
+    live.err_count = 1u32
+    live.last_rssi = -80.0f32
+    live.last_snr = 4.5f32
+    meshblood.platform.repeater_copy_stats(mut d, live)
+    assert meshblood.core.RadioDriverStats.get_packets_recv(d) == 7u32
+    assert meshblood.core.RadioDriverStats.get_packets_sent(d) == 2u32
+    assert meshblood.core.RadioDriverStats.get_packets_recv_errors(d) == 1u32
+    assert meshblood.core.RadioDriverStats.get_last_rssi(d) == -80.0f32
+    assert meshblood.core.RadioDriverStats.get_last_snr(d) == 4.5f32
+
+    meshblood.core.RepeaterRadioDriver.reset_stats(mut d)
+    assert meshblood.core.RadioDriverStats.get_packets_recv(d) == 0u32
+    meshblood.platform.repeater_copy_requests(mut d, mut live)
+    assert !d.stats_reset_requested
+    assert meshblood.core.RadioDriverStats.get_packets_recv(live) == 0u32
+    assert meshblood.core.RadioDriverStats.get_packets_sent(live) == 0u32
+    assert meshblood.core.RadioDriverStats.get_packets_recv_errors(live) == 0u32
+
+    // TX power recorded only; side detectors unsupported (SX1262 wrapper).
+    meshblood.core.RepeaterRadioDriver.set_tx_power(mut d, 20i8)
+    assert d.tx_power_setting == 20u8
+    let sfs: [u8; 4] = [6u8, 9u8, 0u8, 0u8]
+    assert !meshblood.core.RepeaterRadioDriver.config_side_detectors(mut d, sfs, 2u8, 250.0f32)
+}

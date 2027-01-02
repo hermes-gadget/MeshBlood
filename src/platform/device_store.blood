@@ -67,7 +67,7 @@ impl meshblood.core.FileStore for DeviceFileStore {
         } else {
             s.files.push(DeviceFile { path: path.clone(), data: b, dirty: true })
         }
-        s.deleted = ds_without(s.deleted.clone(), path)
+        s.deleted = ds_without(s.deleted, path)
         s.dirty = true
         true
     }
@@ -155,15 +155,38 @@ impl meshblood.core.CompanionFileOps for DeviceFileStore {
     fn storage_total_kb(s: Self) -> u32 { 0u32 }
 }
 
+impl meshblood.core.RepeaterFileOps for DeviceFileStore {
+    fn remove_file(mut fs: Self, path: str) -> bool {
+        let i: i64 = ds_find_index(fs.files, path)
+        if i >= 0i64 {
+            let _ = fs.files.try_remove(i.to_u64())
+            fs.deleted.push(path.clone())
+            fs.dirty = true
+        }
+        true
+    }
+    fn format_filesystem(mut fs: Self) -> bool {
+        fs.files = []
+        fs.deleted = []
+        fs.clear_all = true
+        fs.dirty = true
+        true
+    }
+}
+
 // Shell-side NVS sync. Called only from firmware main, which holds DeviceAbi.
 pub fn device_fs_preload(mut s: DeviceFileStore) needs { DeviceAbi } {
     let paths: [str; 5] = ["/identity/_main.id", "/prefs.json", "/contacts3", "/channels2", "/adv_blobs"]
-    let cap: u32 = 4096u32
+    device_fs_preload_paths(mut s, paths, 4096u32)
+}
+
+pub fn device_fs_preload_paths(mut s: DeviceFileStore, paths: [str], cap: u32) needs { DeviceAbi } {
     for path in paths {
         let p = ds_path_bytes(path)
-        let buf: [u8; 4096] = [0u8; 4096]
-        let n: i32 = DeviceAbi.fs_read(p.view_of(), path.len().to_u32(), buf, cap)
-        if n >= 0i32 && n.to_u32() <= cap {
+        let buf: [u8; 8192] = [0u8; 8192]
+        let cap_use: u32 = if cap > 8192u32 { 8192u32 } else { cap }
+        let n: i32 = DeviceAbi.fs_read(p.view_of(), path.len().to_u32(), buf, cap_use)
+        if n >= 0i32 && n.to_u32() <= cap_use {
             let b: Vec<u8> = []
             let k: u32 = 0u32
             while k < n.to_u32() {

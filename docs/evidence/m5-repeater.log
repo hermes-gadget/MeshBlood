@@ -1,0 +1,77 @@
+M5 Heltec V4 repeater firmware shell (examples/simple_repeater, heltec_v4_repeater env)
+Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (V4.3 OLED, KCT8103L FEM), /dev/ttyACM0 on
+hermes-portable. RF transmit refused (DeviceRadio.start_send_raw returns false; allowlist empty).
+
+Provenance:
+  MeshBlood: branch m5-heltec-companion-wip at 47aeb1b + repeater slice working tree
+  compiler/std store: /tmp/blood-m5h2, /tmp/stdstore-m5h2 (Blood-ESP32 main 1c8f0842b)
+  staticlib: BLOOD_STD_STORE=/tmp/stdstore-m5h2 \
+    BLOOD_CC=/home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/clang \
+    /tmp/blood-m5h2 build --target esp32s3 --opt s --emit staticlib \
+      -o firmware/heltec_v4_repeater/main/libmeshblood.a
+  IDF: ESP-IDF v6.1.1, IDF_TOOLCHAIN=clang, idf.py build (firmware/heltec_v4_repeater)
+  app: meshblood_repeater.bin 2,182,192 bytes, MD5 6f8752b6d572fd9bf62335b1294697a7
+  entry: Blood @export("meshblood_repeater_firmware_run") in src/platform/repeater_firmware.blood
+  flash: hermes-portable esptool --no-stub write_flash 0x10000 meshblood_repeater.bin
+
+What this adds (Blood, namespace meshblood.platform):
+  - RepeaterUsbSerial (RoleConsoleSerial console_write -> tx buffer; shell pumps USB in/out).
+  - HeltecV4RepeaterBoard: RepeaterBoard (mcu temperature, attach_dynamic_prefs), CliBoard
+    (HeltecV4Board::handleCommand fem rxgain set/get writing the typed RadioPrefs fem_rxgain
+    through CliNodePrefs.custom, power_off/reboot requests, manufacturer by FEM type, battery,
+    MainBoard defaults for USB/solar/bootloader/boot voltage, HeltecV4Board ADC multiplier with
+    the 5.42 restore, ESP32Board reset-reason string mapping, shutdown "Not available") and
+    StatsBoard.
+  - HeltecV4RepeaterSensors: RepeaterSensors (0 sensors) + CliSensors (no GPS, no guard).
+  - HeltecV4RepeaterRtc: RtcClock + CliClock over the cached epoch (+ set request).
+  - HeltecV4RepeaterPlatform: RepeaterAppPlatform (button/power/sensors/ui/rtc_tick/watchdog/
+    board_sleep requests), RoleConsoleEthernet (no Ethernet: all false/empty) and Radio
+    (delegates every call to the live DeviceRadio wrapper).
+  - DeviceRadio gains RepeaterRadioDriver (setParams request, RX gain request, TX power stored
+    only, reset_stats, config_side_detectors false for SX1262) + RadioDriverStats.
+    The role owns that copy as its radio_driver; repeater_copy_requests/copy_stats mirror
+    requests to platform.radio and counters/last RSSI/SNR back.
+  - DeviceFileStore gains RepeaterFileOps (remove_file/format_filesystem) and
+    device_fs_preload_paths; the repeater preloads /identity/_main.id, /prefs.json, /com_prefs,
+    /s_contacts, /regions2, /packet_log (8 KiB cap).
+  - Shell: identity load_or_create before begin; SX1262 bring-up; RepeaterHost.begin;
+    loaded fem_rxgain drives the KCT8103L LNA (upstream attachDynamicPrefs reads it through the
+    store); the role's set_params/rxgain requests are applied by device_radio_pump; loop =
+    console poll via RepeaterConsole.poll_serial (NoConsoleEthernet), radio pump + shadow sync,
+    RepeaterHost.app_step, rtc_tick/sleep/power_off/reboot requests, console out, fs flush,
+    1 Hz battery + MCU temperature.
+
+Boot capture after DTR/RTS reset:
+MeshBlood Heltec V4 repeater boot (RX on, TX off)
+MB:REPEATER OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 id=ok idp=189 rtc=1772323474 reset=Unknown reset reason (11)
+MB:BATT raw=244 mv=4261
+MB:REPEATER RX-READY in_rx=1 noise=-73 rx=0 mcu_c10=259
+
+  reset code 11 is ESP_RST_USB (the esptool DTR/RTS chip reset); ESP32Board::getResetReasonString
+  has no case for it, so it falls through to the upstream default "Unknown reset reason (%d)".
+
+Console probe (repeater_probe.py / inline; CR-terminated lines; the console echoes and prefixes
+replies with "  -> "):
+  get radio.fem.rxgain -> "> on"    (loaded fem_rxgain=1 from the saved prefs)
+  set radio.fem.rxgain off -> "OK - LoRa FEM RX gain off"; get -> "> off"
+  (DTR/RTS reset) -> get radio.fem.rxgain -> "> off"   (persisted across reset)
+  set radio.fem.rxgain on -> "OK - LoRa FEM RX gain on"; get -> "> on"
+  get role -> "> repeater"
+  get name -> "> MeshBlood"   (the /prefs.json in NVS was written by the companion run)
+  set name MB-RPT -> "OK"; get name -> "> MB-RPT"
+  (DTR/RTS reset) -> get name -> "> MB-RPT"; get radio -> "> 915.0,250,10,5"
+  get public.key -> "> BD0869FC981FCA0CF70A497FF6ACD6053122F518F4F313BEAB9959922BD6260F"
+  (the /identity/_main.id persisted from the earlier shells; boot idp=189 = 0xBD)
+  advert -> "OK - Advert sent"   (queued; TX refused, nothing radiated)
+  stats-radio -> {"noise_floor":-93,"last_rssi":0,"last_snr":0.00,"tx_air_secs":0,"rx_air_secs":0}
+  stats-core -> {"battery_mv":4261,"uptime_secs":24,"errors":0,"queue_len":0}
+  help -> "Unknown command"   (simple_repeater upstream has no help command)
+
+Host tests: tests/unit 773/773 (763 + 10 new tests/unit/repeater_platform_tests.blood).
+
+Not covered: RF reception/forwarding on air (TX refused; bench profile 915/250/SF10/CR5 has no
+peers), packet-log file growth beyond the 8 KiB preload cap (NVS 24 KiB partition), Ethernet
+(none on the board), GPS/Wi-Fi/BLE/display, bridges (NullBridge), power-saving deep sleep (the
+shell replaces board_sleep with a blocking wait; the receiver keeps listening), power_off
+(records a request and parks the shell; no battery-latched cutoff path is bound), the other
+Heltec V4 envs (TFT/R8/room/sensor/secure-chat companions).

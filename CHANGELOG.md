@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.0.72 — 2027-01-02 (M5 slice 7: Heltec V4 repeater firmware shell)
+
+- **New firmware shell** `src/platform/repeater_firmware.blood` (`meshblood_repeater_firmware_run`)
+  for `heltec_v4_repeater`: `RepeaterUsbSerial`, `HeltecV4RepeaterBoard` (RepeaterBoard +
+  CliBoard + StatsBoard: fem rxgain command writing the typed RadioPrefs, battery/MCU temp,
+  ADC multiplier, reset-reason strings, MainBoard defaults), `HeltecV4RepeaterSensors`
+  (RepeaterSensors + CliSensors, no GPS), `HeltecV4RepeaterRtc` (RtcClock + CliClock),
+  `HeltecV4RepeaterPlatform` (RepeaterAppPlatform + RoleConsoleEthernet + Radio delegating to
+  the live DeviceRadio).
+- **DeviceRadio** gains `RepeaterRadioDriver` + `RadioDriverStats`; the role owns that copy as
+  its `radio_driver` and `repeater_copy_requests`/`repeater_copy_stats` mirror requests to
+  `platform.radio` and counters/last RSSI/SNR back. `DeviceFileStore` gains `RepeaterFileOps`
+  and `device_fs_preload_paths`; repeater preloads identity, prefs, com_prefs, s_contacts,
+  regions2, packet_log.
+- **Shell** loads/creates identity before `RepeaterHost.begin`, applies the loaded typed
+  `fem_rxgain` to the KCT8103L LNA (upstream attachDynamicPrefs reads it through the store),
+  and loops `RepeaterConsole.poll_serial` (NoConsoleEthernet) + radio pump + `RepeaterHost.app_step`
+  + rtc tick/sleep/power-off/reboot requests + 1 Hz battery/MCU sample, with `MB:REPEATER` markers.
+- **New IDF project** `firmware/heltec_v4_repeater` (app `meshblood_repeater.bin`, 2,182,192
+  bytes, MD5 `6f8752b6d572fd9bf62335b1294697a7`); `package.blood` ffi symbols add
+  `meshblood_repeater_firmware_run`.
+- **Tests**: `tests/unit/repeater_platform_tests.blood` +10; unit suite **773/773**.
+- **Board evidence** `docs/evidence/m5-repeater.log`: boot markers (`MB:REPEATER OK … id=ok
+  idp=189 rtc=… reset=Unknown reset reason (11)`, `MB:BATT`, `MB:REPEATER RX-READY in_rx=1
+  noise=-73`), CLI `get role/name/public.key/radio`, `advert` → `OK - Advert sent`,
+  `stats-radio`/`stats-core` JSON, `set radio.fem.rxgain off/on` persisted across reset,
+  `set name MB-RPT` persisted, identity and prefs loaded from NVS.
+
 ## 0.0.71 — 2027-01-02 (M5 slice 6: Heltec V4 terminal chat shell, RTC, real-modem airtime)
 
 - **New firmware shell** `src/platform/chat_firmware.blood` (`meshblood_chat_firmware_run`) for

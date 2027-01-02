@@ -1,3 +1,7 @@
+// Companion private-key import/export models ENABLE_PRIVATE_KEY_IMPORT and
+// ENABLE_PRIVATE_KEY_EXPORT, on by default in upstream arduino_base. These
+// experimental host paths do not use independently vetted cryptography; real
+// key use and firmware deployment remain gated by docs/crypto-assurance.md.
 namespace meshblood.core;
 
 // Wire IDs from the pinned companion_radio/MyMesh.cpp.
@@ -142,6 +146,8 @@ pub trait CompanionPlatform {
     fn adc_multiplier(mut p: Self, multiplier: f32) -> bool;
     // The effective board value (including its default), or 0 for unsupported.
     fn get_adc_multiplier(p: Self) -> f32;
+    fn wifi_start(mut p: Self, ssid: str, pwd: str);
+    fn wifi_reconnect(mut p: Self, ssid: str, pwd: str);
     fn wifi_connected(p: Self) -> bool;
     fn wifi_ip(p: Self) -> str;
     fn cli_variant(mut p: Self, command: str, sender_timestamp: u32, mut prefs: meshblood.core.NodePrefs) -> Option<str>;
@@ -183,7 +189,37 @@ pub struct CompanionFeatures {
     pub wifi_interface: bool,
     pub display_class: bool,
     // ENABLE_WIFI_INTERFACE && RP2040_PLATFORM && !ENABLE_USB_INTERFACE.
-    pub rescue_dual_interface: bool
+    pub rescue_dual_interface: bool,
+    pub private_key_import: bool, // ENABLE_PRIVATE_KEY_IMPORT
+    pub private_key_export: bool, // ENABLE_PRIVATE_KEY_EXPORT
+    pub has_esp_mdns: bool // upstream HAS_ESP_MDNS already includes ENABLE_WIFI_INTERFACE
+}
+
+pub struct CompanionBleSetup {
+    pub pin: u32,
+    pub name_prefix: str,
+    pub name: str
+}
+
+pub struct CompanionWifiStartPlan {
+    pub ssid: str,
+    pub pwd: str,
+    pub enabled: bool,
+    pub started: bool
+}
+
+pub struct CompanionMdnsPlan {
+    pub name: str,
+    pub node_name: str,
+    pub firmware_version: str,
+    pub protocol_version: str,
+    pub build_date: str,
+    pub build_time: str,
+    pub service: str,
+    pub transport: str,
+    pub service_port: u16,
+    // In order: node_name, firmware_version, protocol_version, build_date, build_time.
+    pub txt_keys: [str; 5]
 }
 
 pub struct CompanionRescuePoll {
@@ -207,6 +243,25 @@ pub struct CompanionMesh<F: meshblood.core.FileStore + CompanionFileOps + Discar
     pub repeat_ranges: Vec<CompanionFrequencyRange>,
     pub app_target_ver: u8,
     pub active_ble_pin: u32,
+    // Build settings, not persisted preferences.
+    pub build_wifi_ssid: str,
+    pub build_wifi_pwd: str,
+    pub ble_pin_defined: bool,
+    pub ble_pin_code: u32, // BLE_PIN_CODE, 123456 by default when defined
+    pub ble_name_prefix: str,
+    pub build_firmware_version: str,
+    // __DATE__ and __TIME__; injected by the platform build, unset on host.
+    pub build_date: str,
+    pub build_time: str,
+    pub mdns_tcp_port: u16, // TCP_PORT, shared by WiFi and mDNS
+    pub wifi_retry_interval_ms: u32,
+    pub wifi_needs_reconnect: bool,
+    pub wifi_was_connected: bool,
+    pub last_wifi_reconnect_attempt_ms: u32,
+    pub wifi_last_link_event: str,
+    // main.cpp keeps the boot credential pair for the whole session. Live CLI
+    // preference changes affect readback but don't retarget the running link.
+    wifi_session: Option<CompanionWifiStartPlan>,
     pub offline_queue: Vec<Vec<u8>>,
     pub dirty_contacts_expiry: u32,
     pub send_scope: meshblood.core.TransportKey,
@@ -264,7 +319,15 @@ pub fn CompanionMesh.new<F: meshblood.core.FileStore + CompanionFileOps, Q: mesh
     CompanionMesh {
         store: store, fs: fs, serial: serial, listener: listener, listen: true, platform: platform,
         prefs: companion_default_prefs(),
-        features: CompanionFeatures { pin_buzzer: false, wifi_interface: false, display_class: false, rescue_dual_interface: false },
+        features: CompanionFeatures {
+            pin_buzzer: false, wifi_interface: false, display_class: false, rescue_dual_interface: false,
+            private_key_import: true, private_key_export: true, has_esp_mdns: false
+        },
+        build_wifi_ssid: "", build_wifi_pwd: "", ble_pin_defined: false, ble_pin_code: 123456u32,
+        ble_name_prefix: "MeshCore-", build_firmware_version: COMPANION_FIRMWARE_VERSION,
+        build_date: "", build_time: "", mdns_tcp_port: 5000u16,
+        wifi_session: Option.None, wifi_retry_interval_ms: 30000u32, wifi_needs_reconnect: false,
+        wifi_was_connected: false, last_wifi_reconnect_attempt_ms: 0u32, wifi_last_link_event: "",
         default_flood_scope_name: "", repeat_ranges: [
             CompanionFrequencyRange { lo: 433000u32, hi: 433000u32 },
             CompanionFrequencyRange { lo: 869495u32, hi: 869495u32 },
@@ -291,6 +354,97 @@ priv fn companion_zlen(bytes: [u8]) -> u64 {
 
 priv fn companion_text(bytes: [u8]) -> str {
     std.text.from_utf8_slice(bytes[0u64..companion_zlen(bytes)]) ?? ""
+}
+
+// main.cpp:192-220. A zero saved PIN asks for the build policy, not PIN zero.
+pub fn companion_ble_setup<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, G: meshblood.core.Rng>(mut a: CompanionMesh<F, Q, L, P>, mut rng: G) -> CompanionBleSetup {
+    let saved_pin: u32 = a.prefs.companion.ble_pin
+    let pin: u32 = if !a.ble_pin_defined { 0u32 }
+    else if saved_pin != 0u32 { saved_pin }
+    else if a.features.display_class && a.ble_pin_code == 123456u32 {
+        // RNG::nextInt uses an exclusive upper bound, including at this call site.
+        meshblood.core.rng_next_int(mut rng, 100000u32, 999999u32)
+    } else { a.ble_pin_code }
+    a.active_ble_pin = pin
+    if a.prefs.companion.ble_name[0u64] != 0u8 {
+        return CompanionBleSetup { pin: pin, name_prefix: "", name: companion_text(a.prefs.companion.ble_name) }
+    }
+    CompanionBleSetup { pin: pin, name_prefix: a.ble_name_prefix.clone(), name: companion_text(a.prefs.node_name) }
+}
+
+priv fn companion_effective_wifi_ssid<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(a: CompanionMesh<F, Q, L, P>) -> str {
+    if a.prefs.wifi.wifi_ssid[0u64] != 0u8 { return companion_text(a.prefs.wifi.wifi_ssid) }
+    a.build_wifi_ssid.clone()
+}
+
+// main.cpp:223-265. Capture the pair at boot, even when the saved password is empty.
+pub fn companion_wifi_start_plan<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut a: CompanionMesh<F, Q, L, P>, now_ms: u32) -> CompanionWifiStartPlan {
+    let ssid: str = companion_effective_wifi_ssid(a)
+    let pwd: str = if a.prefs.wifi.wifi_ssid[0u64] != 0u8 { companion_text(a.prefs.wifi.wifi_pwd) } else { a.build_wifi_pwd.clone() }
+    let enabled: bool = a.prefs.wifi.wifi_enabled != 0u8
+    let started: bool = a.features.wifi_interface && enabled && !ssid.is_empty()
+    let plan = CompanionWifiStartPlan { ssid: ssid, pwd: pwd, enabled: enabled, started: started }
+    a.wifi_needs_reconnect = false
+    a.wifi_was_connected = false
+    a.wifi_last_link_event = ""
+    a.wifi_session = Option.None
+    a.last_wifi_reconnect_attempt_ms = 0u32
+    if started {
+        a.platform.wifi_start(plan.ssid, plan.pwd)
+        a.wifi_session = Option.Some(plan.clone())
+        // Give the initial association a full interval, as upstream does on RP2040.
+        a.last_wifi_reconnect_attempt_ms = now_ms
+    }
+    plan
+}
+
+// main.cpp:372-401. Polling abstracts the RP2040 link status and ESP32 event
+// source. Reconnect uses the boot credentials; platform-specific join stays M5.
+pub fn companion_wifi_loop<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut a: CompanionMesh<F, Q, L, P>, now_ms: u32) {
+    if !a.features.wifi_interface { return }
+    if a.wifi_session is .Some(session) {
+        let connected: bool = a.platform.wifi_connected()
+        a.wifi_needs_reconnect = !connected
+        if a.wifi_was_connected != connected {
+            a.wifi_was_connected = connected
+            if connected {
+                let ip: str = a.platform.wifi_ip()
+                a.wifi_last_link_event = "connected, listening on ${ip}:${a.mdns_tcp_port}"
+            } else {
+                a.wifi_last_link_event = "link lost"
+            }
+        }
+        if a.wifi_needs_reconnect && now_ms.wrapping_sub(a.last_wifi_reconnect_attempt_ms) > a.wifi_retry_interval_ms {
+            a.platform.wifi_reconnect(session.ssid, session.pwd)
+            a.last_wifi_reconnect_attempt_ms = now_ms
+        }
+    }
+}
+
+// Accept a C string or a complete byte slice. Limit the filtered result, not the input.
+pub fn companion_mdns_name(node_name: [u8]) -> str {
+    let name: str = "meshcore_"
+    for c in node_name {
+        if c == 0u8 || name.len() == 63u64 { break }
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+            name.push_byte(c & 127u8)
+        }
+    }
+    name
+}
+
+// main.cpp:279-306. This is a plan only; no platform DNS registration at M4.
+pub fn companion_mdns_plan<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(a: CompanionMesh<F, Q, L, P>) -> Option<CompanionMdnsPlan> {
+    if !a.features.has_esp_mdns { return Option.None }
+    Option.Some(CompanionMdnsPlan {
+        name: companion_mdns_name(a.prefs.node_name),
+        node_name: companion_text(a.prefs.node_name),
+        firmware_version: a.build_firmware_version.clone(),
+        protocol_version: "${COMPANION_FIRMWARE_CODE}",
+        build_date: a.build_date.clone(), build_time: a.build_time.clone(),
+        service: "meshcore", transport: "tcp", service_port: a.mdns_tcp_port,
+        txt_keys: ["node-name", "firmware-version", "protocol-version", "build-date", "build-time"]
+    })
 }
 
 priv fn companion_set_name(mut dest: [u8], src: [u8]) {
@@ -558,7 +712,7 @@ priv fn CompanionMesh.dispatch_cli<F: meshblood.core.FileStore + CompanionFileOp
     if cmd == "set ble.name" {
         a.prefs.companion.ble_name = [0u8; 32]
         a.save_prefs()
-        return CompanionCliOutcome.Reply("> BLE name reset to MeshCore-${companion_text(a.prefs.node_name)} (reboot to apply)")
+        return CompanionCliOutcome.Reply("> BLE name reset to ${a.ble_name_prefix}${companion_text(a.prefs.node_name)} (reboot to apply)")
     }
     if cmd.starts_with("set ble.name ") {
         let name: str = cmd[13u64..cmd.len()]
@@ -569,14 +723,14 @@ priv fn CompanionMesh.dispatch_cli<F: meshblood.core.FileStore + CompanionFileOp
         return CompanionCliOutcome.Reply("> BLE name is now ${companion_text(a.prefs.companion.ble_name)} (reboot to apply)")
     }
     if cmd == "get ble.name" {
-        if a.prefs.companion.ble_name[0u64] == 0u8 { return CompanionCliOutcome.Reply("> MeshCore-${companion_text(a.prefs.node_name)}") }
+        if a.prefs.companion.ble_name[0u64] == 0u8 { return CompanionCliOutcome.Reply("> ${a.ble_name_prefix}${companion_text(a.prefs.node_name)}") }
         return CompanionCliOutcome.Reply("> ${companion_text(a.prefs.companion.ble_name)}")
     }
     if a.features.wifi_interface && a.dispatch_wifi_cli(cmd) is .Some(reply) {
         return CompanionCliOutcome.Reply(reply.clone())
     }
     if cmd == "board" { return CompanionCliOutcome.Reply(a.platform.manufacturer()) }
-    if cmd == "ver" { return CompanionCliOutcome.Reply("${COMPANION_FIRMWARE_VERSION} (Build: ${COMPANION_FIRMWARE_DATE})") }
+    if cmd == "ver" { return CompanionCliOutcome.Reply("${a.build_firmware_version} (Build: ${COMPANION_FIRMWARE_DATE})") }
     if cmd.starts_with("set adc.multiplier ") {
         let v: f32 = (std.num.parse_f64(cmd[19u64..cmd.len()]) ?? 0.0f64).to_f32()
         if v < 0.0f32 || v > 10.0f32 { return CompanionCliOutcome.Reply("Error, must be from 0 to 10") }
@@ -626,7 +780,7 @@ priv fn CompanionMesh.dispatch_wifi_cli<F: meshblood.core.FileStore + CompanionF
         return Option.Some("> wifi config cleared (reboot to apply)")
     }
     if cmd == "get wifi.ssid" {
-        let ssid: str = a.prefs.wifi.get_wifi_ssid()
+        let ssid: str = companion_effective_wifi_ssid(a)
         if ssid.is_empty() { return Option.Some("> (not set)") }
         return Option.Some("> $ssid")
     }
@@ -994,10 +1148,14 @@ pub fn CompanionRole.save_channels<G: meshblood.core.Rng, C: meshblood.core.Mill
     h.chat.app.fs.write_file(COMPANION_CHANNEL_FILE, bytes.view_of())
 }
 
-pub fn CompanionRole.restore_tables<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) {
+priv fn CompanionRole.reload_contacts<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) {
     h.chat.reset_contacts()
     let contacts = companion_read_image(mut h.chat.app.fs, COMPANION_CONTACT_FILE, COMPANION_CONTACT_BYTES * COMPANION_CONTACT_LIMIT)
     let _ = companion_read_contacts(mut h, contacts.view_of())
+}
+
+pub fn CompanionRole.restore_tables<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) {
+    h.reload_contacts()
     let t: u32 = h.chat.bootstrap_rtc_time()
     if t != 0u32 { h.chat.app.platform.set_epoch(t) }
     for i in 0u64..h.chat.channels.len() { h.chat.channels[i] = meshblood.core.ChannelDetails.new() }
@@ -1266,11 +1424,13 @@ pub fn CompanionNode.begin<G: meshblood.core.Rng, C: meshblood.core.MillisecondC
     n.host.role.chat.app.prefs.companion.adc_multiplier = if adc { mult } else { 0.0f32 }
     n.host.role.chat.app.prefs.gps.gps_enabled = std.num.min(n.host.role.chat.app.prefs.gps.gps_enabled, 1u8)
     n.host.role.chat.app.prefs.gps.gps_interval = std.num.min(n.host.role.chat.app.prefs.gps.gps_interval, 86400u32)
-    n.host.role.chat.app.active_ble_pin = n.host.role.chat.app.prefs.companion.ble_pin
     n.host.role.restore_tables()
     n.host.role.chat.app.platform.radio_params_changed(r)
     let custom: str = companion_dynamic_prefs_text(n.host.role.chat.app.prefs)
     let _ = n.host.role.chat.app.platform.attach_dynamic_prefs(custom)
+    let _ = companion_ble_setup(mut n.host.role.chat.app, mut n.host.role.chat.rng)
+    let now_ms: u32 = n.host.role.now_ms().to_u32()
+    let _ = companion_wifi_start_plan(mut n.host.role.chat.app, now_ms)
 }
 
 priv fn companion_sync<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) {
@@ -1302,6 +1462,8 @@ pub fn CompanionNode.r#loop<G: meshblood.core.Rng, C: meshblood.core.Millisecond
         let _ = n.host.role.save_contacts()
         n.host.role.chat.app.dirty_contacts_expiry = 0u32
     }
+    let now_ms: u32 = n.host.role.now_ms().to_u32()
+    companion_wifi_loop(mut n.host.role.chat.app, now_ms)
     rescue_poll
 }
 
@@ -1398,7 +1560,7 @@ pub fn CompanionNode.handle_cmd_frame<G: meshblood.core.Rng, C: meshblood.core.M
         a.push_u32_le(n.host.role.chat.app.prefs.companion.ble_pin)
         companion_padded(mut a, std.bytes.of_str(COMPANION_FIRMWARE_DATE), 12u64)
         companion_padded(mut a, std.bytes.of_str(mfg), 40u64)
-        companion_padded(mut a, std.bytes.of_str(COMPANION_FIRMWARE_VERSION), 20u64)
+        companion_padded(mut a, std.bytes.of_str(n.host.role.chat.app.build_firmware_version), 20u64)
         a.push_byte(if n.host.role.chat.app.prefs.is_repeat_en() { 1u8 } else { 0u8 })
         a.push_byte(n.host.role.chat.app.prefs.get_radio().path_hash_mode)
         companion_write(mut n.host.role.chat.app.serial, a.view_of())
@@ -1647,8 +1809,39 @@ pub fn CompanionNode.handle_cmd_frame<G: meshblood.core.Rng, C: meshblood.core.M
         companion_write(mut n.host.role.chat.app.serial, b.view_of())
         return
     }
-    if cmd == CMD_EXPORT_PRIVATE_KEY || (cmd == CMD_IMPORT_PRIVATE_KEY && len >= 65u64) {
-        companion_write(mut n.host.role.chat.app.serial, [RESP_CODE_DISABLED])
+    if cmd == CMD_EXPORT_PRIVATE_KEY {
+        if n.host.role.chat.app.features.private_key_export {
+            let reply: [u8; 65] = [0u8; 65]
+            reply[0u64] = RESP_CODE_PRIVATE_KEY
+            let _ = n.host.mesh.self_id.write_to_bytes(mut reply[1u64..65u64])
+            companion_write(mut n.host.role.chat.app.serial, reply)
+        } else {
+            companion_write(mut n.host.role.chat.app.serial, [RESP_CODE_DISABLED])
+        }
+        return
+    }
+    if cmd == CMD_IMPORT_PRIVATE_KEY && len >= 65u64 {
+        if !n.host.role.chat.app.features.private_key_import {
+            companion_write(mut n.host.role.chat.app.serial, [RESP_CODE_DISABLED])
+            return
+        }
+        let prv: [u8; 64] = [0u8; 64]
+        companion_copy(mut prv, f[1u64..65u64])
+        if !meshblood.core.LocalIdentity.validate_private_key(prv) {
+            companion_err(mut n.host.role.chat.app.serial, ERR_CODE_ILLEGAL_ARG)
+            return
+        }
+        let identity = meshblood.core.LocalIdentity.new()
+        identity.read_from_bytes(prv)
+        if !n.host.role.chat.app.store.save_main_identity(mut n.host.role.chat.app.fs, identity) {
+            companion_err(mut n.host.role.chat.app.serial, ERR_CODE_FILE_IO_ERROR)
+            return
+        }
+        n.host.role.chat.self_id = identity.clone()
+        n.host.mesh.self_id = identity
+        companion_write(mut n.host.role.chat.app.serial, [RESP_CODE_OK])
+        // The loaded contacts must derive secrets under the replacement identity.
+        n.host.role.reload_contacts()
         return
     }
     if n.handle_contact_cmd(f) || n.handle_send_cmd(f) || n.handle_radio_cmd(f) || n.handle_misc_cmd(f) { return }

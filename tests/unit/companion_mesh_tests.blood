@@ -5,11 +5,12 @@ priv struct CompanionTestFile { path: str, data: Vec<u8> }
 priv struct CompanionTestFs {
     files: Vec<CompanionTestFile>,
     extra: Vec<CompanionTestFile>,
-    format_ok: bool
+    format_ok: bool,
+    fail_identity_write: bool
 }
 
 priv fn CompanionTestFs.new() -> CompanionTestFs {
-    CompanionTestFs { files: [], extra: [], format_ok: true }
+    CompanionTestFs { files: [], extra: [], format_ok: true, fail_identity_write: false }
 }
 
 priv fn comp_fs_put(mut files: Vec<CompanionTestFile>, path: str, data: [u8]) {
@@ -78,6 +79,7 @@ impl meshblood.core.FileStore for CompanionTestFs {
         0u64
     }
     fn write_file(mut s: Self, path: str, data: [u8]) -> bool {
+        if s.fail_identity_write && path == "/identity/_main.id" { return false }
         comp_fs_put(mut s.files, path, data)
         true
     }
@@ -147,6 +149,8 @@ impl meshblood.core.AirtimeEstimator for CompanionTestAir {
     fn get_est_airtime_for(s: Self, len: i64) -> u32 { len.to_u32() * s.ms }
 }
 
+priv struct CompanionTestWifiCall { ssid: str, pwd: str }
+
 priv struct CompanionTestPlatform {
     now: u32,
     lat: f64,
@@ -160,6 +164,8 @@ priv struct CompanionTestPlatform {
     dynamic_prefs_calls: u32,
     console: std.bytes.Bytes,
     wifi_online: bool,
+    wifi_starts: Vec<CompanionTestWifiCall>,
+    wifi_reconnects: Vec<CompanionTestWifiCall>,
     reboots: u32
 }
 impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
@@ -186,6 +192,12 @@ impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
         true
     }
     fn get_adc_multiplier(p: Self) -> f32 { p.adc_effective }
+    fn wifi_start(mut p: Self, ssid: str, pwd: str) {
+        p.wifi_starts.push(CompanionTestWifiCall { ssid: ssid.clone(), pwd: pwd.clone() })
+    }
+    fn wifi_reconnect(mut p: Self, ssid: str, pwd: str) {
+        p.wifi_reconnects.push(CompanionTestWifiCall { ssid: ssid.clone(), pwd: pwd.clone() })
+    }
     fn wifi_connected(p: Self) -> bool { p.wifi_online }
     fn wifi_ip(p: Self) -> str { if p.wifi_online { "192.0.2.42" } else { "" } }
     fn cli_variant(mut p: Self, command: str, sender_timestamp: u32, mut prefs: meshblood.core.NodePrefs) -> Option<str> {
@@ -268,7 +280,7 @@ priv fn comp_fixture() -> meshblood.core.CompanionNode<MockRng, MockClock, meshb
     let platform = CompanionTestPlatform {
         now: 100u32, lat: 0.0f64, lon: 0.0f64, tx: 0i8, permissions: 0u8,
         adc_default: 2.5f32, adc_effective: 2.5f32, dynamic_prefs: "", dynamic_prefs_tx: 0i8,
-        dynamic_prefs_calls: 0u32, console: std.bytes.Bytes.new(), wifi_online: false, reboots: 0u32
+        dynamic_prefs_calls: 0u32, console: std.bytes.Bytes.new(), wifi_online: false, wifi_starts: [], wifi_reconnects: [], reboots: 0u32
     }
     let store = meshblood.core.CompanionDataStore.new("/identity", 0u64)
     let app = meshblood.core.CompanionMesh.new(move store, move fs, move serial, move listener, move platform)
@@ -1084,4 +1096,324 @@ test "companion: packed adv blobs persist in fixed records and match the seven-b
     assert comp_eq(out[0u64..104u64], data)
     key[6u64] = 9u8
     assert reopened.get_blob_by_key(mut fs, key, mut out) == 0u8
+}
+
+// Published RFC 8032 Test 1 seed, not a deployed identity.
+priv fn comp_import_identity() -> meshblood.core.LocalIdentity {
+    let seed: [u8; 32] = [0u8; 32]
+    let _ = meshblood.core.from_hex(mut seed, "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    meshblood.core.LocalIdentity.from_seed(seed)
+}
+
+priv fn comp_import_frame(id: meshblood.core.LocalIdentity) -> [u8; 65] {
+    let frame: [u8; 65] = [0u8; 65]
+    frame[0u64] = meshblood.core.CMD_IMPORT_PRIVATE_KEY
+    let _ = id.write_to_bytes(mut frame[1u64..65u64])
+    frame
+}
+
+priv fn comp_identity_eq(a: meshblood.core.LocalIdentity, b: meshblood.core.LocalIdentity) -> bool {
+    comp_eq(a.pub_key, b.pub_key) && comp_eq(a.prv_key, b.prv_key)
+}
+
+test "companion: export returns the 64-byte expanded private key by default" {
+    let n = comp_fixture()
+    let id = comp_import_identity()
+    n.host.mesh.self_id = id.clone()
+    n.host.role.chat.self_id = id.clone()
+    assert n.host.role.chat.app.features.private_key_export
+    assert n.host.role.chat.app.features.private_key_import
+    n.host.role.chat.app.features.private_key_import = false
+    n.handle_cmd_frame([meshblood.core.CMD_EXPORT_PRIVATE_KEY])
+    let want: [u8; 65] = [0u8; 65]
+    want[0u64] = meshblood.core.RESP_CODE_PRIVATE_KEY
+    assert id.write_to_bytes(mut want[1u64..65u64]) == 64u64
+    assert n.host.role.chat.app.serial.tx.len() == 1u64
+    assert comp_eq(n.host.role.chat.app.serial.tx[0u64].view_of(), want)
+}
+
+test "companion: export disabled writes only the disabled code" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.private_key_export = false
+    n.handle_cmd_frame([meshblood.core.CMD_EXPORT_PRIVATE_KEY])
+    assert n.host.role.chat.app.serial.tx.len() == 1u64
+    assert comp_eq(n.host.role.chat.app.serial.tx[0u64].view_of(), [meshblood.core.RESP_CODE_DISABLED])
+}
+
+test "companion: import persists both keys and reloads only contacts with fresh ECDH" {
+    let n = comp_fixture()
+    let old_id = meshblood.core.LocalIdentity.from_seed([1u8; 32])
+    assert n.host.role.chat.app.store.save_main_identity(mut n.host.role.chat.app.fs, old_id)
+    n.begin("Synthetic")
+    let imported = comp_import_identity()
+    let peer = meshblood.core.LocalIdentity.from_seed([3u8; 32])
+    let c = comp_contact()
+    c.id = meshblood.core.Identity.from_bytes(peer.pub_key)
+    assert n.host.role.chat.add_contact(c)
+    assert n.host.role.save_contacts()
+    // A RAM-only edit must be lost on reload. Channels and RTC must not be reinitialised.
+    let idx: u64 = meshblood.core.MAX_ANON_CONTACTS
+    n.host.role.chat.contacts[idx].gps_lat = 1i32
+    n.host.role.chat.app.platform.now = 1234u32
+    assert n.host.role.chat.add_channel("Unsaved", "izOH6cXN6mrJ5e26oRXNcg==") == 1i64
+    assert n.host.role.chat.search_peers_by_hash(peer.pub_key) == 1i64
+    let old_secret: [u8; 32] = [0u8; 32]
+    n.host.role.chat.get_peer_shared_secret(mut old_secret, 0i64)
+    assert !comp_eq(old_secret, [0u8; 32])
+    assert n.host.role.chat.contacts[idx].shared_secret_valid
+    assert comp_eq(n.host.role.chat.contacts[idx].shared_secret, old_secret)
+
+    n.host.role.chat.app.features.private_key_export = false
+    n.handle_cmd_frame(comp_import_frame(imported))
+    assert n.host.role.chat.app.serial.tx.len() == 1u64
+    assert comp_eq(n.host.role.chat.app.serial.tx[0u64].view_of(), [meshblood.core.RESP_CODE_OK])
+    assert comp_identity_eq(n.host.mesh.self_id, imported)
+    assert comp_identity_eq(n.host.role.chat.self_id, imported)
+    let persisted = meshblood.core.LocalIdentity.new()
+    assert n.host.role.chat.app.store.load_main_identity(mut n.host.role.chat.app.fs, mut persisted)
+    assert comp_identity_eq(persisted, imported)
+    assert n.host.role.chat.get_num_contacts() == 1i64
+    assert n.host.role.chat.contacts[idx].gps_lat == -1234i32
+    assert !n.host.role.chat.contacts[idx].shared_secret_valid
+    assert comp_eq(n.host.role.chat.contacts[idx].shared_secret, [0u8; 32])
+    assert n.host.role.chat.num_channels == 2i64
+    assert n.host.role.chat.app.platform.now == 1234u32
+    assert n.host.role.chat.search_peers_by_hash(peer.pub_key) == 1i64
+    let new_secret: [u8; 32] = [0u8; 32]
+    n.host.role.chat.get_peer_shared_secret(mut new_secret, 0i64)
+    assert !comp_eq(new_secret, old_secret)
+    assert comp_eq(new_secret, imported.calc_shared_secret(peer.pub_key))
+}
+
+test "companion: invalid private key returns illegal argument without replacing identity" {
+    let n = comp_fixture()
+    n.begin("Synthetic")
+    let original = n.host.mesh.self_id.clone()
+    n.handle_cmd_frame(comp_import_frame(meshblood.core.LocalIdentity.new()))
+    assert n.host.role.chat.app.serial.tx.len() == 1u64
+    assert comp_eq(n.host.role.chat.app.serial.tx[0u64].view_of(), [meshblood.core.RESP_CODE_ERR, meshblood.core.ERR_CODE_ILLEGAL_ARG])
+    assert comp_identity_eq(n.host.mesh.self_id, original)
+    assert comp_identity_eq(n.host.role.chat.self_id, original)
+    let persisted = meshblood.core.LocalIdentity.new()
+    assert n.host.role.chat.app.store.load_main_identity(mut n.host.role.chat.app.fs, mut persisted)
+    assert comp_identity_eq(persisted, original)
+}
+
+test "companion: identity save failure returns file IO error and leaves live state alone" {
+    let n = comp_fixture()
+    n.begin("Synthetic")
+    let original = n.host.mesh.self_id.clone()
+    assert n.host.role.chat.add_contact(comp_contact())
+    n.host.role.chat.app.fs.fail_identity_write = true
+    n.handle_cmd_frame(comp_import_frame(comp_import_identity()))
+    assert n.host.role.chat.app.serial.tx.len() == 1u64
+    assert comp_eq(n.host.role.chat.app.serial.tx[0u64].view_of(), [meshblood.core.RESP_CODE_ERR, meshblood.core.ERR_CODE_FILE_IO_ERROR])
+    assert comp_identity_eq(n.host.mesh.self_id, original)
+    assert comp_identity_eq(n.host.role.chat.self_id, original)
+    assert n.host.role.chat.get_num_contacts() == 1i64
+    let persisted = meshblood.core.LocalIdentity.new()
+    assert n.host.role.chat.app.store.load_main_identity(mut n.host.role.chat.app.fs, mut persisted)
+    assert comp_identity_eq(persisted, original)
+}
+
+test "companion: import disabled does not replace identity and short requests stay unsupported" {
+    let n = comp_fixture()
+    n.begin("Synthetic")
+    let original = n.host.mesh.self_id.clone()
+    let frame = comp_import_frame(comp_import_identity())
+    n.handle_cmd_frame(frame[0u64..64u64])
+    assert comp_eq(n.host.role.chat.app.serial.tx[0u64].view_of(), [meshblood.core.RESP_CODE_ERR, meshblood.core.ERR_CODE_UNSUPPORTED_CMD])
+    n.host.role.chat.app.features.private_key_import = false
+    n.handle_cmd_frame(frame)
+    n.handle_cmd_frame(frame[0u64..64u64])
+    assert n.host.role.chat.app.serial.tx.len() == 3u64
+    assert comp_eq(n.host.role.chat.app.serial.tx[1u64].view_of(), [meshblood.core.RESP_CODE_DISABLED])
+    assert comp_eq(n.host.role.chat.app.serial.tx[2u64].view_of(), [meshblood.core.RESP_CODE_ERR, meshblood.core.ERR_CODE_UNSUPPORTED_CMD])
+    assert comp_identity_eq(n.host.mesh.self_id, original)
+    assert comp_identity_eq(n.host.role.chat.self_id, original)
+    let persisted = meshblood.core.LocalIdentity.new()
+    assert n.host.role.chat.app.store.load_main_identity(mut n.host.role.chat.app.fs, mut persisted)
+    assert comp_identity_eq(persisted, original)
+}
+
+test "companion: BLE setup prefers saved PIN and name and skips RNG" {
+    let n = comp_fixture()
+    n.host.role.chat.app.ble_pin_defined = true
+    n.host.role.chat.app.features.display_class = true
+    n.host.role.chat.app.prefs.companion.ble_pin = 283746u32
+    let _ = n.host.role.chat.app.handle_cli("set ble.name Synthetic BLE", 0u32)
+    let plan = meshblood.core.companion_ble_setup(mut n.host.role.chat.app, mut n.host.role.chat.rng)
+    assert plan.pin == 283746u32
+    assert plan.name_prefix == "" && plan.name == "Synthetic BLE"
+    assert n.host.role.chat.app.active_ble_pin == 283746u32 && n.host.role.chat.rng.next == 7u32
+}
+
+test "companion: display BLE startup draws the upstream default PIN from the role RNG" {
+    let n = comp_fixture()
+    n.host.role.chat.app.ble_pin_defined = true
+    n.host.role.chat.app.features.display_class = true
+    n.begin("Synthetic")
+    let pin: u32 = n.host.role.chat.app.active_ble_pin
+    // Mock bytes 7, 8, 9, 10 produce 0x0A090807; nextInt's upper bound is exclusive.
+    assert pin >= 100000u32 && pin < 999999u32
+    assert pin == 164226u32 && n.host.role.chat.rng.next == 11u32
+    assert n.host.role.chat.app.prefs.companion.ble_pin == 0u32
+}
+
+test "companion: static and absent BLE builds use the configured code and zero respectively" {
+    let n = comp_fixture()
+    n.host.role.chat.app.ble_pin_defined = true
+    let default_pin = meshblood.core.companion_ble_setup(mut n.host.role.chat.app, mut n.host.role.chat.rng)
+    assert default_pin.pin == 123456u32
+    assert default_pin.name_prefix == "MeshCore-" && default_pin.name == "NONAME"
+    n.host.role.chat.app.features.display_class = true
+    n.host.role.chat.app.ble_pin_code = 456123u32
+    n.host.role.chat.app.ble_name_prefix = "Radio-"
+    let static_pin = meshblood.core.companion_ble_setup(mut n.host.role.chat.app, mut n.host.role.chat.rng)
+    assert static_pin.pin == 456123u32 && n.host.role.chat.app.active_ble_pin == 456123u32
+    assert static_pin.name_prefix == "Radio-" && static_pin.name == "NONAME"
+    assert n.host.role.chat.app.handle_cli("get ble.name", 0u32) == "> Radio-NONAME"
+    n.host.role.chat.app.ble_pin_defined = false
+    n.host.role.chat.app.prefs.companion.ble_pin = 283746u32
+    let absent = meshblood.core.companion_ble_setup(mut n.host.role.chat.app, mut n.host.role.chat.rng)
+    assert absent.pin == 0u32 && n.host.role.chat.app.active_ble_pin == 0u32
+    assert n.host.role.chat.rng.next == 7u32
+}
+
+test "companion: WiFi startup uses the persisted SSID and empty saved password as a pair" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.wifi_interface = true
+    n.host.role.chat.app.build_wifi_ssid = "build-net"
+    n.host.role.chat.app.build_wifi_pwd = "build-pwd"
+    let _ = n.host.role.chat.app.handle_cli("set wifi.ssid saved-net", 0u32)
+    n.host.role.chat.app.prefs.wifi.wifi_ssid[0u64] = 0u8
+    n.begin("Synthetic")
+    assert n.host.role.chat.app.handle_cli("get wifi.ssid", 0u32) == "> saved-net"
+    assert n.host.role.chat.app.platform.wifi_starts.len() == 1u64
+    assert n.host.role.chat.app.platform.wifi_starts[0u64].ssid == "saved-net"
+    assert n.host.role.chat.app.platform.wifi_starts[0u64].pwd == ""
+    let _ = n.host.role.chat.app.handle_cli("set wifi.pwd saved-pwd", 0u32)
+    let plan = meshblood.core.companion_wifi_start_plan(mut n.host.role.chat.app, 1000u32)
+    assert plan.enabled && plan.started && plan.ssid == "saved-net" && plan.pwd == "saved-pwd"
+    assert n.host.role.chat.app.platform.wifi_starts.len() == 2u64
+    assert n.host.role.chat.app.platform.wifi_starts[1u64].ssid == "saved-net"
+    assert n.host.role.chat.app.platform.wifi_starts[1u64].pwd == "saved-pwd"
+}
+
+test "companion: clearing WiFi credentials exposes the build SSID and starts the build pair" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.wifi_interface = true
+    n.host.role.chat.app.build_wifi_ssid = "build-net"
+    n.host.role.chat.app.build_wifi_pwd = "build-pwd"
+    let _ = n.host.role.chat.app.handle_cli("set wifi.ssid saved-net", 0u32)
+    let _ = n.host.role.chat.app.handle_cli("set wifi.pwd saved-pwd", 0u32)
+    let _ = n.host.role.chat.app.handle_cli("set wifi.clear", 0u32)
+    assert n.host.role.chat.app.handle_cli("get wifi.ssid", 0u32) == "> build-net"
+    assert n.host.role.chat.app.handle_cli("get wifi.pwd", 0u32) == "> "
+    // A password left without a saved SSID must not replace the build password.
+    let _ = n.host.role.chat.app.handle_cli("set wifi.pwd orphan-pwd", 0u32)
+    let plan = meshblood.core.companion_wifi_start_plan(mut n.host.role.chat.app, 1000u32)
+    assert plan.enabled && plan.started && plan.ssid == "build-net" && plan.pwd == "build-pwd"
+    assert n.host.role.chat.app.platform.wifi_starts.len() == 1u64
+    assert n.host.role.chat.app.platform.wifi_starts[0u64].ssid == "build-net"
+    assert n.host.role.chat.app.platform.wifi_starts[0u64].pwd == "build-pwd"
+}
+
+test "companion: disabled WiFi, missing credentials and builds without WiFi never start or poll" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.wifi_interface = true
+    let blank = meshblood.core.companion_wifi_start_plan(mut n.host.role.chat.app, 1000u32)
+    assert blank.enabled && !blank.started && blank.ssid == ""
+    meshblood.core.companion_wifi_loop(mut n.host.role.chat.app, 50000u32)
+    assert !n.host.role.chat.app.wifi_needs_reconnect
+    n.host.role.chat.app.build_wifi_ssid = "build-net"
+    n.host.role.chat.app.prefs.wifi.wifi_enabled = 0u8
+    let disabled = meshblood.core.companion_wifi_start_plan(mut n.host.role.chat.app, 1000u32)
+    assert !disabled.enabled && !disabled.started && disabled.ssid == "build-net"
+    meshblood.core.companion_wifi_loop(mut n.host.role.chat.app, 50000u32)
+    assert !n.host.role.chat.app.wifi_needs_reconnect
+    n.host.role.chat.app.features.wifi_interface = false
+    n.host.role.chat.app.prefs.wifi.wifi_enabled = 1u8
+    let no_interface = meshblood.core.companion_wifi_start_plan(mut n.host.role.chat.app, 1000u32)
+    assert no_interface.enabled && !no_interface.started
+    meshblood.core.companion_wifi_loop(mut n.host.role.chat.app, 50000u32)
+    assert !n.host.role.chat.app.wifi_needs_reconnect && !n.host.role.chat.app.wifi_was_connected
+    assert n.host.role.chat.app.wifi_last_link_event == ""
+    assert n.host.role.chat.app.platform.wifi_starts.len() == 0u64
+    assert n.host.role.chat.app.platform.wifi_reconnects.len() == 0u64
+}
+
+test "companion: WiFi loop detects link changes and retries strictly past the interval" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.wifi_interface = true
+    n.host.role.chat.app.build_wifi_ssid = "build-net"
+    n.host.role.chat.app.mdns_tcp_port = 5100u16
+    let _ = n.host.role.chat.app.handle_cli("set wifi.ssid boot-net", 0u32)
+    let _ = n.host.role.chat.app.handle_cli("set wifi.pwd boot-pwd", 0u32)
+    n.begin("Synthetic")
+    assert n.host.role.chat.app.last_wifi_reconnect_attempt_ms == 1000u32
+    n.host.role.chat.app.platform.wifi_online = true
+    let _ = n.r#loop([])
+    assert n.host.role.chat.app.wifi_was_connected && !n.host.role.chat.app.wifi_needs_reconnect
+    assert n.host.role.chat.app.wifi_last_link_event == "connected, listening on 192.0.2.42:5100"
+    n.host.role.chat.app.platform.wifi_online = false
+    n.host.role.chat.clock.now = 1500u64
+    let _ = n.r#loop([])
+    assert !n.host.role.chat.app.wifi_was_connected && n.host.role.chat.app.wifi_needs_reconnect
+    assert n.host.role.chat.app.wifi_last_link_event == "link lost"
+    assert n.host.role.chat.app.platform.wifi_reconnects.len() == 0u64
+    n.host.role.chat.clock.now = 31000u64
+    let _ = n.r#loop([])
+    assert n.host.role.chat.app.platform.wifi_reconnects.len() == 0u64
+    let _ = n.host.role.chat.app.handle_cli("set wifi.clear", 0u32)
+    assert n.host.role.chat.app.handle_cli("get wifi.ssid", 0u32) == "> build-net"
+    n.host.role.chat.clock.now = 31001u64
+    let _ = n.r#loop([])
+    assert n.host.role.chat.app.platform.wifi_reconnects.len() == 1u64
+    assert n.host.role.chat.app.platform.wifi_reconnects[0u64].ssid == "boot-net"
+    assert n.host.role.chat.app.platform.wifi_reconnects[0u64].pwd == "boot-pwd"
+    assert n.host.role.chat.app.last_wifi_reconnect_attempt_ms == 31001u32
+    n.host.role.chat.app.platform.wifi_online = true
+    n.host.role.chat.clock.now = 63000u64
+    let _ = n.r#loop([])
+    assert n.host.role.chat.app.wifi_was_connected && !n.host.role.chat.app.wifi_needs_reconnect
+    assert n.host.role.chat.app.wifi_last_link_event == "connected, listening on 192.0.2.42:5100"
+    assert n.host.role.chat.app.platform.wifi_reconnects.len() == 1u64
+}
+
+test "companion: WiFi retry interval survives 32-bit millis rollover" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.wifi_interface = true
+    n.host.role.chat.app.build_wifi_ssid = "build-net"
+    let _ = meshblood.core.companion_wifi_start_plan(mut n.host.role.chat.app, 0xFFFFFFF0u32)
+    meshblood.core.companion_wifi_loop(mut n.host.role.chat.app, 29984u32)
+    assert n.host.role.chat.app.platform.wifi_reconnects.len() == 0u64
+    meshblood.core.companion_wifi_loop(mut n.host.role.chat.app, 29985u32)
+    assert n.host.role.chat.app.platform.wifi_reconnects.len() == 1u64
+    assert n.host.role.chat.app.last_wifi_reconnect_attempt_ms == 29985u32
+}
+
+test "companion: mDNS is feature-selected and preserves unsanitized node name in TXT" {
+    let n = comp_fixture()
+    n.begin("A b.?-C_09!")
+    assert meshblood.core.companion_mdns_plan(n.host.role.chat.app).is_none()
+    n.host.role.chat.app.features.has_esp_mdns = true
+    n.host.role.chat.app.build_date = "Dec  3 2026"
+    n.host.role.chat.app.build_time = "01:02:03"
+    let .Some(plan) = meshblood.core.companion_mdns_plan(n.host.role.chat.app) else { assert false
+        return }
+    assert plan.name == "meshcore_Ab-C_09"
+    assert plan.node_name == "A b.?-C_09!"
+    assert plan.firmware_version == "v1.19.0" && plan.protocol_version == "14"
+    assert plan.build_date == "Dec  3 2026" && plan.build_time == "01:02:03"
+    assert plan.service == "meshcore" && plan.transport == "tcp" && plan.service_port == 5000u16
+    assert plan.txt_keys[0u64] == "node-name" && plan.txt_keys[1u64] == "firmware-version"
+    assert plan.txt_keys[2u64] == "protocol-version" && plan.txt_keys[3u64] == "build-date"
+    assert plan.txt_keys[4u64] == "build-time"
+}
+
+test "companion: mDNS label caps the filtered name at 63 bytes including prefix" {
+    let name = meshblood.core.companion_mdns_name(std.bytes.of_str("!ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789"))
+    assert name.len() == 63u64
+    assert name == "meshcore_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01"
 }

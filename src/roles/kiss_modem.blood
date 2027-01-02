@@ -1,5 +1,5 @@
 // MeshBlood translation of the upstream kiss_modem application role:
-// examples/kiss_modem/KissModem.h and KissModem.cpp at
+// examples/kiss_modem/KissModem.h, KissModem.cpp and the application loop in main.cpp at
 // 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
 // Contract: docs/contract-drafts/slice21.md.
 //
@@ -7,9 +7,10 @@
 // Stream) that parses and emits KISS frames, a two-slot encoded-frame output queue, a
 // p-persistent CSMA transmit state machine, and the MeshCore SetHardware (0x06) command
 // surface (identity, crypto, radio configuration, stats, sensors, AGC reset, FEM gain,
-// RX boosted gain). It is not a Mesh subclass and does not use Mesh/Dispatcher: main.cpp
-// (M5) owns the board, radio driver and serial port and polls the radio into
-// onPacketReceived.
+// RX boosted gain). It is not a Mesh subclass and does not use Mesh/Dispatcher:
+// KissModem.app_step owns ordinary radio receive scheduling and the 2000 ms noise-floor
+// calibration schedule. The physical board and radio driver loops and the calibration
+// trigger are M5 platform bindings on KissBoard and KissRadio.
 //
 // Blood shape:
 //  * KissModem owns its services as fields: serial (KissSerial), board (KissBoard),
@@ -137,6 +138,9 @@ pub const KISS_AGC_RESET_STEP_SEC: u16 = 4u16
 
 pub const KISS_FIRMWARE_VERSION: u8 = 2u8
 
+// examples/kiss_modem/main.cpp: interval between noise-floor calibration triggers.
+priv const KISS_NOISE_FLOOR_CALIB_INTERVAL_MS: u32 = 2000u32
+
 // Response code | 0x80.
 pub fn kiss_hw_resp(cmd: u8) -> u8 {
     cmd | 0x80u8
@@ -166,6 +170,7 @@ pub trait KissBoard {
     fn reboot(mut b: Self);
     fn get_manufacturer_name(b: Self) -> str;
     fn delay_ms(mut b: Self, ms: u32);
+    fn board_loop(mut b: Self);
 }
 
 // Upstream `SensorManager& _sensors`: querySensors(perm_mask, CayenneLPP&) appends LPP
@@ -190,6 +195,8 @@ pub trait KissRadio {
     fn recv_raw(mut r: Self, mut dest: [u8]) -> i64;
     fn get_last_snr(r: Self) -> f32;
     fn get_last_rssi(r: Self) -> f32;
+    fn trigger_noise_floor_calibrate(mut r: Self, threshold: i64);
+    fn radio_loop(mut r: Self);
 
     fn has_set_radio(r: Self) -> bool;
     fn set_params(mut r: Self, freq: f32, bw: f32, sf: u8, cr: u8);
@@ -288,6 +295,8 @@ pub struct KissModem<S: KissSerial + Discard, B: KissBoard + Discard, E: KissSen
     pub signal_report_enabled: bool,
     pub agc_reset_interval_sec: u16,
     pub next_agc_reset_ms: u32,
+    // Upstream's `next_noise_floor_calib_ms` actually holds the last trigger time.
+    priv next_noise_floor_calib_ms: u32,
     pub fem_ops: [KissFemOp; 4],
     pub fem_op_head: u8,
     pub fem_op_count: u8,
@@ -333,6 +342,7 @@ pub fn KissModem.new<S: KissSerial, B: KissBoard, E: KissSensors, R: KissRadio, 
         signal_report_enabled: true,
         agc_reset_interval_sec: KISS_AGC_RESET_DEFAULT_SEC,
         next_agc_reset_ms: 0u32,
+        next_noise_floor_calib_ms: 0u32,
         fem_ops: [KissFemOp.new(); 4],
         fem_op_head: 0u8,
         fem_op_count: 0u8,
@@ -672,6 +682,26 @@ pub fn KissModem.r#loop<S: KissSerial, B: KissBoard, E: KissSensors, R: KissRadi
     KissModem.maybe_reset_agc(mut k)
     let _ = KissModem.try_flush_frames(mut k)
     let _ = KissModem.queue_pending_busy_error(mut k)
+}
+
+// ── Application loop (examples/kiss_modem/main.cpp 155-169) ─────────────────
+
+/// Run one pass of the standalone KISS application after platform setup and modem begin.
+pub fn KissModem.app_step<S: KissSerial, B: KissBoard, E: KissSensors, R: KissRadio, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, F: meshblood.core.FileStore>(
+    mut k: KissModem<S, B, E, R, G, C, F>) {
+    KissModem.r#loop(mut k)
+    if !KissModem.is_actually_transmitting(k) && !KissModem.is_host_output_backed_up(k) {
+        KissModem.poll_radio_rx(mut k)
+    }
+
+    k.board.board_loop()
+    let now: u32 = k.clock.get_millis().to_u32()
+    if now.wrapping_sub(k.next_noise_floor_calib_ms) >= KISS_NOISE_FLOOR_CALIB_INTERVAL_MS {
+        k.radio.trigger_noise_floor_calibrate(0i64)
+        // Like main.cpp, sample millis again after the trigger rather than advancing a deadline.
+        k.next_noise_floor_calib_ms = k.clock.get_millis().to_u32()
+    }
+    k.radio.radio_loop()
 }
 
 // ── Hardware command frame reception (KissModem.cpp 272-327) ─────────────────
@@ -1362,8 +1392,8 @@ pub fn KissModem.on_packet_received<S: KissSerial, B: KissBoard, E: KissSensors,
 }
 
 // main.cpp pollRadioRx: drain one completed radio packet (recvRaw, snr*4, rssi) into
-// onPacketReceived. The role calls this from the RX-boosted-gain path; the M5 loop also
-// calls it when the modem is neither transmitting nor host-output backed up.
+// onPacketReceived. Called by app_step for ordinary receive and by the RX-boosted-gain
+// handler before changing gain.
 pub fn KissModem.poll_radio_rx<S: KissSerial, B: KissBoard, E: KissSensors, R: KissRadio, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, F: meshblood.core.FileStore>(
     mut k: KissModem<S, B, E, R, G, C, F>) {
     let buf: [u8; 256] = [0u8; 256]

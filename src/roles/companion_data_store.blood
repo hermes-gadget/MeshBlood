@@ -22,6 +22,7 @@ pub struct CompanionTableSource {
 
 pub struct CompanionTableRead {
     pub origin: CompanionTableSource,
+    pub destination: CompanionTableSource,
     pub image: Option<Vec<u8>>
 }
 
@@ -30,6 +31,8 @@ pub trait DataStoreHost {
     // complete restore (including any staged edits) may release it.
     fn contacts_pending(h: Self) -> bool;
     fn channels_pending(h: Self) -> bool;
+    fn pending_contact_source(h: Self) -> Option<CompanionTableSource>;
+    fn pending_channel_source(h: Self) -> Option<CompanionTableSource>;
     fn restore_contact_image(mut h: Self, move source: CompanionTableRead) -> Option<u64>;
     fn restore_channel_image(mut h: Self, move source: CompanionTableRead) -> Option<u64>;
     fn contact_capacity(h: Self) -> u64;
@@ -98,6 +101,8 @@ pub fn CompanionDataStore.new_with_build(identity_dir: str, packed_blob_records:
         packed_blob_records: std.num.min(packed_blob_records, 100u64) }
 }
 
+// Standalone only: no host may have unresolved table recovery on these
+// volumes. Composed startup must pass the host barriers to begin_guarded.
 pub fn CompanionDataStore.begin<F: meshblood.core.FileStore + CompanionFileOps>(s: CompanionDataStore, mut fs: F) {
     s.begin_guarded(mut fs, CompanionMigrationGuard { contacts: false, channels: false })
 }
@@ -334,6 +339,33 @@ priv fn companion_root_image<F: meshblood.core.FileStore + CompanionFileOps>(mut
 // Only a missing file is an implicit empty table. Once a file exists, a
 // failed listing, over-limit image or short read must inhibit replacement.
 priv fn companion_table_image<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F, path: str) -> CompanionTableRead {
+    companion_recovery_image(mut fs, path, Option.None)
+}
+
+priv fn companion_read_volume_table<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F, path: str, secondary: bool) -> Option<Vec<u8>> {
+    if !companion_volume_exists(mut fs, path, secondary) {
+        let empty: Vec<u8> = []
+        return Option.Some(empty)
+    }
+    companion_root_image(mut fs, path, COMPANION_TABLE_IMAGE_MAX, secondary)
+}
+
+// Resolve the failed volume independently of file existence. The ordinary
+// write target may differ in either direction; it needs its own restore.
+priv fn companion_recovery_image<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F, path: str, pending: Option<CompanionTableSource>) -> CompanionTableRead {
+    if pending is .Some(active) {
+        if (!active.secondary || fs.secondary_available()) && fs.storage_source_id(active.secondary) == active.id {
+            let image = companion_read_volume_table(mut fs, path, active.secondary)
+            let secondary: bool = companion_data_secondary(mut fs, path)
+            let target = CompanionTableSource { id: fs.storage_source_id(secondary), secondary: secondary }
+            // A is already latched. Report an independent failure on B too,
+            // without letting a successful B read stand in for failed A.
+            if image.is_none() && secondary != active.secondary && companion_read_volume_table(mut fs, path, secondary).is_none() {
+                return CompanionTableRead { origin: target, destination: target, image: Option.None }
+            }
+            return CompanionTableRead { origin: active, destination: target, image: image }
+        }
+    }
     // Resolve the volume once, using the same fallback as ordinary writes.
     let mounted: bool = fs.secondary_available()
     let on_extra: bool = mounted && fs.secondary_exists(path)
@@ -342,10 +374,10 @@ priv fn companion_table_image<F: meshblood.core.FileStore + CompanionFileOps>(mu
     let origin = CompanionTableSource { id: fs.storage_source_id(secondary), secondary: secondary }
     if missing {
         let empty: Vec<u8> = []
-        return CompanionTableRead { origin: origin, image: Option.Some(empty) }
+        return CompanionTableRead { origin: origin, destination: origin, image: Option.Some(empty) }
     }
     let image = companion_root_image(mut fs, path, COMPANION_TABLE_IMAGE_MAX, secondary)
-    CompanionTableRead { origin: origin, image: image }
+    CompanionTableRead { origin: origin, destination: origin, image: image }
 }
 
 pub fn companion_contact_image_from_file<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F) -> Option<Vec<u8>> {
@@ -359,13 +391,25 @@ pub fn companion_channel_image_from_file<F: meshblood.core.FileStore + Companion
 // Some counts accepted source records, excluding staged additions. Missing
 // and empty files yield Some(0); None must not authorize a replacement.
 pub fn CompanionDataStore.load_contacts<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, mut host: H) -> Option<u64> {
-    let source = companion_table_image(mut fs, COMPANION_CONTACT_FILE)
-    host.restore_contact_image(move source)
+    let source = companion_recovery_image(mut fs, COMPANION_CONTACT_FILE, host.pending_contact_source())
+    let handoff: bool = source.origin.secondary != source.destination.secondary
+    let result = host.restore_contact_image(move source)
+    if handoff && result.is_some() && host.contacts_pending() {
+        let extra = companion_recovery_image(mut fs, COMPANION_CONTACT_FILE, host.pending_contact_source())
+        return host.restore_contact_image(move extra)
+    }
+    result
 }
 
 pub fn CompanionDataStore.load_channels<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, mut host: H) -> Option<u64> {
-    let source = companion_table_image(mut fs, COMPANION_CHANNEL_FILE)
-    host.restore_channel_image(move source)
+    let source = companion_recovery_image(mut fs, COMPANION_CHANNEL_FILE, host.pending_channel_source())
+    let handoff: bool = source.origin.secondary != source.destination.secondary
+    let result = host.restore_channel_image(move source)
+    if handoff && result.is_some() && host.channels_pending() {
+        let extra = companion_recovery_image(mut fs, COMPANION_CHANNEL_FILE, host.pending_channel_source())
+        return host.restore_channel_image(move extra)
+    }
+    result
 }
 
 pub fn CompanionDataStore.save_contacts<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, host: H, keep: |meshblood.core.ContactInfo| -> bool) -> bool {
@@ -560,6 +604,8 @@ priv fn companion_move_packed<F: meshblood.core.FileStore + CompanionFileOps>(s:
     fs.remove_file("/adv_blobs", false)
 }
 
+// Standalone only: no host may have unresolved table recovery on these
+// volumes. Composed startup must pass the host barriers to begin_guarded.
 pub fn CompanionDataStore.migrate_secondary<F: meshblood.core.FileStore + CompanionFileOps>(s: CompanionDataStore, mut fs: F) -> bool {
     s.migrate_guarded(mut fs, CompanionMigrationGuard { contacts: false, channels: false })
 }

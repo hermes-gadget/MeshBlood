@@ -151,6 +151,7 @@ impl meshblood.core.CompanionFileOps for CompanionTestFs {
     fn write_secondary(mut s: Self, path: str, data: [u8]) -> bool {
         s.secondary_calls += 1u64
         if !s.mounted { return false }
+        if (path == "/contacts3" && s.fail_contact_write) || (path == "/channels2" && s.fail_channel_write) { return false }
         if (path == "/contacts3.moving" && s.fail_contact_write) || (path == "/channels2.moving" && s.fail_channel_write) {
             comp_fs_put(mut s.extra, path, data[0u64..std.num.min(1u64, data.len())])
             return false
@@ -1488,6 +1489,158 @@ test "companion: repeated begin recovers staged primary edits before migrating" 
 
 test "companion: existing secondary cannot retire unread primary and keeps staged edits" {
     comp_begin_during_recovery(true)
+}
+
+priv fn comp_queued_staged_recovery(detach: bool) {
+    let n = comp_fixture(624u64)
+    let primary = comp_saved_roster(2u64, 0u64)
+    let secondary = comp_saved_roster(2u64, 1u64)
+    let groups: [u8; 136] = [0u8; 136]
+    groups[4u64] = 65u8
+    assert(n.host.role.chat.app.fs.write_file("/contacts3", primary.view_of()))
+    assert(n.host.role.chat.app.fs.write_file("/channels2", groups))
+    n.host.role.chat.app.fs.short_contact_read = true
+    n.host.role.chat.app.fs.short_channel_read = true
+    n.begin("Failed primary")
+    assert(n.host.role.contacts_recovery_pending && n.host.role.channels_recovery_pending)
+    assert(n.host.role.chat.add_contact(comp_roster_entry(2u64)))
+    let ch = meshblood.core.ChannelDetails.new()
+    ch.name[0u64] = 90u8
+    ch.channel.secret[0u64] = 17u8
+    assert(n.host.role.chat.set_channel(2i64, ch))
+    n.host.role.chat.app.fs.mounted = true
+    groups[4u64] = 66u8
+    assert(n.host.role.chat.app.fs.write_secondary("/contacts3", secondary.view_of()))
+    assert(n.host.role.chat.app.fs.write_secondary("/channels2", groups))
+    for i in 0u64..2u64 {
+        assert(!n.host.role.save_contacts() && !n.host.role.save_channels())
+    }
+    n.host.role.chat.app.fs.short_contact_read = false
+    n.host.role.chat.app.fs.short_channel_read = false
+    if detach {
+        // Only an independently latched B can keep saves blocked here.
+        n.host.role.chat.app.fs.mounted = false
+        n.begin("Primary only")
+        assert(n.host.role.contacts_recovery_pending && n.host.role.channels_recovery_pending)
+        assert(!n.host.role.save_contacts() && !n.host.role.save_channels())
+        n.host.role.chat.app.fs.mounted = true
+    }
+    n.host.role.chat.app.fs.fail_contact_write = true
+    n.host.role.chat.app.fs.fail_channel_write = true
+    for i in 0u64..2u64 {
+        n.begin("Commit refused")
+        assert(n.host.role.contacts_recovery_pending && n.host.role.channels_recovery_pending)
+        let contacts = n.host.role.chat.app.fs.read_whole_file("/contacts3", true) ?? []
+        let channels = n.host.role.chat.app.fs.read_whole_file("/channels2", true) ?? []
+        assert(comp_eq(contacts.view_of(), secondary.view_of()) && comp_eq(channels.view_of(), groups))
+        let original = n.host.role.chat.app.fs.read_whole_file("/contacts3", false) ?? []
+        let original_groups = n.host.role.chat.app.fs.read_whole_file("/channels2", false) ?? []
+        assert(comp_eq(original.view_of(), primary.view_of()))
+        assert(original_groups.len() == 136u64 && original_groups[4u64] == 65u8)
+    }
+    n.host.role.chat.app.fs.fail_contact_write = false
+    n.host.role.chat.app.fs.fail_channel_write = false
+    n.begin("Retry")
+    assert(!n.host.role.contacts_recovery_pending && !n.host.role.channels_recovery_pending)
+    // Reload before an explicit save so it cannot mask a skipped startup write.
+    n.begin("Migrate")
+    assert(n.host.role.chat.get_num_contacts() == 3i64)
+    comp_check_roster(n.host.role.chat.contacts.view_of(), 3u64, 3u64, 1u64)
+    assert(n.host.role.chat.channels[0u64].name[0u64] == 66u8)
+    assert(n.host.role.chat.channels[2u64].name[0u64] == 90u8)
+    assert(n.host.role.save_contacts() && n.host.role.save_channels())
+    let next = comp_fixture(626u64)
+    next.host.role.chat.app.fs = n.host.role.chat.app.fs
+    next.begin("Restart")
+    assert(next.host.role.chat.get_num_contacts() == 3i64)
+    comp_check_roster(next.host.role.chat.contacts.view_of(), 3u64, 3u64, 1u64)
+    assert(next.host.role.chat.channels[0u64].name[0u64] == 66u8)
+    assert(next.host.role.chat.channels[2u64].name[0u64] == 90u8)
+    assert(next.host.role.chat.channels[2u64].channel.secret[0u64] == 17u8)
+}
+
+test "companion: queued primary and secondary preserve staged edits through failed commits" {
+    comp_queued_staged_recovery(false)
+}
+
+test "companion: staged edits survive queued secondary absence during primary recovery" {
+    comp_queued_staged_recovery(true)
+}
+
+priv fn comp_removed_pending_tables(secondary: bool, route: u64) {
+    let n = comp_fixture(628u64)
+    let image = comp_saved_roster(2u64, 0u64)
+    let groups: [u8; 136] = [0u8; 136]
+    groups[4u64] = 65u8
+    if secondary {
+        n.host.role.chat.app.fs.mounted = true
+        assert(n.host.role.chat.app.fs.write_secondary("/contacts3", image.view_of()))
+        assert(n.host.role.chat.app.fs.write_secondary("/channels2", groups))
+    } else {
+        assert(n.host.role.chat.app.fs.write_file("/contacts3", image.view_of()))
+        assert(n.host.role.chat.app.fs.write_file("/channels2", groups))
+    }
+    n.host.role.chat.app.fs.short_contact_read = true
+    n.host.role.chat.app.fs.short_channel_read = true
+    n.begin("Failed")
+    assert(n.host.role.contacts_recovery_pending && n.host.role.channels_recovery_pending)
+    assert(n.host.role.chat.add_contact(comp_roster_entry(2u64)))
+    let ch = meshblood.core.ChannelDetails.new()
+    ch.name[0u64] = 90u8
+    assert(n.host.role.chat.set_channel(2i64, ch))
+    assert(n.host.role.chat.app.fs.remove_file("/contacts3", secondary))
+    assert(n.host.role.chat.app.fs.remove_file("/channels2", secondary))
+    n.host.role.chat.app.fs.mounted = true
+    if secondary {
+        let fallback = comp_saved_roster(2u64, 1u64)
+        groups[4u64] = 66u8
+        assert(n.host.role.chat.app.fs.write_file("/contacts3", fallback.view_of()))
+        assert(n.host.role.chat.app.fs.write_file("/channels2", groups))
+    }
+    n.host.role.chat.app.fs.short_contact_read = false
+    n.host.role.chat.app.fs.short_channel_read = false
+    if route == 0u64 {
+        n.begin("Removed on matching volume")
+    } else if route == 1u64 {
+        assert(n.host.role.save_contacts() && n.host.role.save_channels())
+    } else {
+        let empty = CompanionTestFs.new(632u64)
+        let fs = std.mem.replace(mut n.host.role.chat.app.fs, move empty)
+        let expected_count: u64 = if secondary { 2u64 } else { 0u64 }
+        assert((meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role) ?? 99u64) == expected_count)
+        assert((meshblood.core.CompanionDataStore.load_channels(mut fs, mut n.host.role) ?? 99u64) == expected_count)
+        assert(meshblood.core.CompanionDataStore.save_contacts(mut fs, n.host.role, comp_keep_permanent))
+        assert(meshblood.core.CompanionDataStore.save_channels(mut fs, n.host.role))
+        n.host.role.chat.app.fs = fs
+    }
+    assert(!n.host.role.contacts_recovery_pending && !n.host.role.channels_recovery_pending)
+    assert(n.host.role.chat.app.fs.exists("/contacts3") == secondary)
+    assert(n.host.role.chat.app.fs.exists("/channels2") == secondary)
+    assert(n.host.role.chat.app.fs.secondary_exists("/contacts3") != secondary)
+    assert(n.host.role.chat.app.fs.secondary_exists("/channels2") != secondary)
+    let next = comp_fixture(630u64)
+    next.host.role.chat.app.fs = n.host.role.chat.app.fs
+    next.begin("Restart")
+    if secondary {
+        assert(next.host.role.chat.get_num_contacts() == 3i64)
+        comp_check_roster(next.host.role.chat.contacts.view_of(), 3u64, 3u64, 1u64)
+        assert(next.host.role.chat.channels[0u64].name[0u64] == 66u8)
+    } else {
+        assert(next.host.role.chat.get_num_contacts() == 1i64)
+        let expected = comp_roster_entry(2u64)
+        assert(comp_eq(next.host.role.chat.contacts[meshblood.core.MAX_ANON_CONTACTS].id.pub_key, expected.id.pub_key))
+        assert(next.host.role.chat.channels[0u64].name[0u64] == 80u8)
+    }
+    assert(next.host.role.chat.channels[2u64].name[0u64] == 90u8)
+    assert(next.host.role.save_contacts() && next.host.role.save_channels())
+}
+
+test "companion: removed pending primary recovers with an empty secondary mounted" {
+    for route in 0u64..3u64 { comp_removed_pending_tables(false, route) }
+}
+
+test "companion: removed pending secondary hands staged edits to the primary fallback" {
+    for route in 0u64..3u64 { comp_removed_pending_tables(true, route) }
 }
 
 test "companion: populated reload overlays only edits since the first failure" {

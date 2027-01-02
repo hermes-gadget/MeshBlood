@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.61 — 2027-01-02 (M4 review 21 fixes: staged delta across recovery queue, pending-source identity/absence)
+
+- **Staged delta**: intermediate restores preserve staged RAM/baseline; only final
+  authoritative restore commits; failed commits retain staging/barrier; combined-sequence
+  tests both tables.
+- **Pending source resolution**: resolve by stable ID + designation before table selection
+  incl legitimate absence; separate restore for different destination; both directions tests.
+- **Docs/API**: DataStoreHost eleven methods; standalone migration preconditions; volatile
+  queues host adaptation. 703/703 (354 role + 5 helper; companion 151, repeater 68, room 45,
+  KISS 24, sensor 36, sensor app 5, secure chat 25).
+
 ## 0.0.60 — 2027-01-02 (M4 review 20 fixes: multi-source recovery queues, migration guard, source-bound marker)
 
 - **Recovery queues**: per-table pending entries keyed by (source id, secondary);

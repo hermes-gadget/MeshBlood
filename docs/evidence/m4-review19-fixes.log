@@ -1,0 +1,28 @@
+# M4 review 19 fixes — full host validation, uncached (BLOOD_NO_VERDICT_CACHE=1)
+# date: 2027-01-02T04:33:00Z
+# tested tree commit: 8365e20f833a55e9846a40ce8d51cdb7942946a1
+# tested tree object: eae05ed71a3d8c6e29b61b509106e0e897651a9d
+# worktree state at run: M parity-manifest.json
+# compiler: blood 0.0.29 (store vintage #2fd8df65)  binary sha256 7a49cc47c4b08f3a7a0d497f702d7f3536d64f4c045f3f2abab7417ad911a6a4
+# compiler source (Blood-ESP32): a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b
+# upstream MeshCore pin: 0ec908371c9e3e6c9244edff323990cfcf794a88
+# provenance note: this tested source/test tree commit precedes the PR's later commits, which change only parity-manifest.json, docs/PARITY.md and this log — never source or tests.
+# review 19 scope: (B1) CompanionFileOps.storage_source_id(fs, secondary) stable per volume, distinct across unrelated filesystems/replacement media; table reads carry CompanionTableSource{id, secondary}; failed direct or composed read latches per-table save barrier with failed source id and primary/secondary designation; only complete restore from SAME source (incl staged edits) clears; missing/empty on different filesystem or after secondary removal/replacement cannot discharge, wrong-source saves refused/deferred; same-source missing/empty writable; remount same secondary id restores; tests both tables direct failure A→composed save B→direct save/load A bytes survive→repair A→originals+addition; secondary removal/replacement/remount; same-source missing/empty recovery. (B2) rescue rm refuses /_main.id.pending and UserData/_main.id.pending both path forms; migration cleanup and explicit erase unchanged; poll_rescue tests both path forms refused marker intact, import refused, remount protection. Non-blocking: populated-host recovery baseline snapshot at first failure; overlay only contacts/channels added or changed after failure; unchanged baseline/default entries and cached secrets replaced by repaired image; populated-host tests with different repaired records; GPS helper ownership moved to MyMesh.h row (ROLE-COMPANION-0004); DataStoreHost nine methods in contract, historical gate wording qualified.
+
+## TEST
+$ cd /home/ben/projects/MeshBlood && BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb test tests/unit/ tests/golden/
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+ok listed=0 picked=693 executed=693 passed=693 failed=0 skipped=0 refused=0
+
+## CHECK
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb check src/core/*.blood src/routing/*.blood src/roles/*.blood
+ok: check
+
+## LINT
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb lint src/roles/companion_data_store.blood src/roles/companion_mesh.blood tests/unit/companion_mesh_tests.blood
+ok: 0 lint findings
+
+## LEDGER
+$ cd /home/ben/projects/MeshBlood && python3 tools/check_ledger.py --tree-root /home/ben/meshblood-work/meshcore-upstream
+ledger check ok: 988 entries, 128411 lines, statuses {'inventoried': 934, 'host verified': 54}

@@ -3,6 +3,8 @@ namespace meshblood.tests;
 
 priv struct CompanionTestFile { path: str, data: Vec<u8> }
 priv struct CompanionTestFs {
+    primary_id: u64,
+    secondary_id: u64,
     files: Vec<CompanionTestFile>,
     extra: Vec<CompanionTestFile>,
     format_ok: bool,
@@ -25,7 +27,7 @@ priv struct CompanionTestFs {
 }
 
 priv fn CompanionTestFs.new() -> CompanionTestFs {
-    CompanionTestFs { files: [], extra: [], format_ok: true, identity_writes: 0u64, fail_identity_write: false,
+    CompanionTestFs { primary_id: 1u64, secondary_id: 2u64, files: [], extra: [], format_ok: true, identity_writes: 0u64, fail_identity_write: false,
         fail_contact_write: false, mounted: false, short_contact_read: false, short_channel_read: false,
         fail_marker_write: false, fail_marker_remove: false, fail_stage_remove: false,
         secondary_calls: 0u64, fail_channel_write: false, fail_primary_remove: false,
@@ -122,6 +124,9 @@ priv fn comp_fs_read(files: Vec<CompanionTestFile>, path: str, mut dest: [u8]) -
 }
 
 impl meshblood.core.CompanionFileOps for CompanionTestFs {
+    fn storage_source_id(s: Self, secondary: bool) -> u64 {
+        if secondary { s.secondary_id } else { s.primary_id }
+    }
     fn secondary_available(s: Self) -> bool { s.mounted }
     fn secondary_exists(mut s: Self, path: str) -> bool {
         s.secondary_calls += 1u64
@@ -505,6 +510,9 @@ priv fn comp_with_serial<Q: meshblood.core.BaseSerialInterface>(move serial: Q, 
 
 priv fn comp_with_channels<Q: meshblood.core.BaseSerialInterface>(move serial: Q, build: meshblood.core.CompanionRadioBuild, channels: u64) -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, Q, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
     let fs = CompanionTestFs.new()
+    // Role-owned volumes are distinct from the standalone fixture pair.
+    fs.primary_id = 3u64
+    fs.secondary_id = 4u64
     let listener = CompanionTestListener { messages: 0u64, queue_size: 0i64, controls: 0u64, confirms: 0u64 }
     let platform = CompanionTestPlatform {
         candidates: [], draws: 0u64, build: build, gains: [255u8; 3], applied: meshblood.core.RadioPrefs.new(),
@@ -1324,6 +1332,17 @@ test "companion: public store refuses replacement until each complete table is r
     let ch = meshblood.core.ChannelDetails.new()
     ch.name[0u64] = 67u8
     assert(n.host.role.chat.set_channel(2i64, ch))
+    // A missing table on the role's own volume cannot recover this external read.
+    assert(!n.host.role.save_contacts() && !n.host.role.save_channels())
+    assert(!n.host.role.chat.app.fs.exists("/contacts3") && !n.host.role.chat.app.fs.exists("/channels2"))
+    let other = CompanionTestFs.new()
+    other.primary_id = 5u64
+    other.secondary_id = 6u64
+    assert(meshblood.core.CompanionDataStore.load_contacts(mut other, mut n.host.role).is_none())
+    assert(meshblood.core.CompanionDataStore.load_channels(mut other, mut n.host.role).is_none())
+    assert(!meshblood.core.CompanionDataStore.save_contacts(mut other, n.host.role, comp_keep_permanent))
+    assert(!meshblood.core.CompanionDataStore.save_channels(mut other, n.host.role))
+    assert(n.host.role.contacts_recovery_pending && n.host.role.channels_recovery_pending)
     assert(!meshblood.core.CompanionDataStore.save_contacts(mut fs, n.host.role, comp_keep_permanent))
     assert(!meshblood.core.CompanionDataStore.save_channels(mut fs, n.host.role))
     let retained = fs.read_whole_file("/contacts3", false) ?? []
@@ -1347,6 +1366,63 @@ test "companion: public store refuses replacement until each complete table is r
     assert((meshblood.core.CompanionDataStore.load_channels(mut fs, mut next.host.role) ?? 0u64) >= 4u64)
     for i in 0u64..4u64 { assert(next.host.role.chat.channels[i].name[0u64] == 65u8 + i.to_u8()) }
     assert(next.host.role.chat.channels[1u64].channel.secret[0u64] == 23u8)
+    assert(n.host.role.save_contacts() && n.host.role.save_channels())
+}
+
+test "companion: populated reload overlays only edits since the first failure" {
+    let n = comp_fixture()
+    n.begin("Populated")
+    let first: u64 = meshblood.core.MAX_ANON_CONTACTS
+    assert(n.host.role.chat.add_contact(comp_roster_entry(0u64)))
+    assert(n.host.role.chat.add_contact(comp_roster_entry(1u64)))
+    assert(n.host.role.chat.add_contact(comp_roster_entry(9u64)))
+    let fs = CompanionTestFs.new()
+    let image = comp_saved_roster(2u64, 1u64)
+    let groups: [u8; 136] = [0u8; 136]
+    groups[4u64] = 65u8
+    groups[72u64] = 66u8
+    assert(fs.write_file("/contacts3", image.view_of()) && fs.write_file("/channels2", groups))
+    fs.short_contact_read = true
+    fs.short_channel_read = true
+    assert(meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role).is_none())
+    assert(meshblood.core.CompanionDataStore.load_channels(mut fs, mut n.host.role).is_none())
+    assert(n.host.role.chat.channels[0u64].name[0u64] == 80u8)
+    n.host.role.chat.contacts[first + 1u64].lastmod = 777u32
+    let ch = meshblood.core.ChannelDetails.new()
+    ch.name[0u64] = 90u8
+    assert(n.host.role.chat.set_channel(1i64, ch))
+    assert(meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role).is_none())
+    assert(meshblood.core.CompanionDataStore.load_channels(mut fs, mut n.host.role).is_none())
+    fs.short_contact_read = false
+    fs.short_channel_read = false
+    assert((meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role) ?? 0u64) == 2u64)
+    assert((meshblood.core.CompanionDataStore.load_channels(mut fs, mut n.host.role) ?? 0u64) == 2u64)
+    assert(n.host.role.chat.get_num_contacts() == 2i64)
+    assert(n.host.role.chat.contacts[first].flags == 1u8)
+    assert(n.host.role.chat.contacts[first + 1u64].lastmod == 777u32)
+    assert(n.host.role.chat.channels[0u64].name[0u64] == 65u8)
+    assert(n.host.role.chat.channels[1u64].name[0u64] == 90u8)
+}
+
+test "companion: same volume can recover with a removed or emptied table" {
+    let n = comp_fixture()
+    let fs = CompanionTestFs.new()
+    fs.mounted = true
+    assert(fs.write_secondary("/contacts3", [1u8; 152]))
+    assert(fs.write_secondary("/channels2", [1u8; 136]))
+    fs.short_contact_read = true
+    fs.short_channel_read = true
+    assert(meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role).is_none())
+    assert(meshblood.core.CompanionDataStore.load_channels(mut fs, mut n.host.role).is_none())
+    assert(fs.remove_file("/contacts3", true))
+    let empty: Vec<u8> = []
+    assert(fs.write_secondary("/channels2", empty.view_of()))
+    fs.short_contact_read = false
+    fs.short_channel_read = false
+    assert((meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role) ?? 1u64) == 0u64)
+    assert((meshblood.core.CompanionDataStore.load_channels(mut fs, mut n.host.role) ?? 1u64) == 0u64)
+    assert(meshblood.core.CompanionDataStore.save_contacts(mut fs, n.host.role, comp_keep_permanent))
+    assert(meshblood.core.CompanionDataStore.save_channels(mut fs, n.host.role))
 }
 
 test "companion: public store reports successful zero counts for absent and empty tables" {
@@ -1372,15 +1448,20 @@ test "companion: public store reports successful zero counts for absent and empt
     }
 }
 
-test "companion: direct saves replay pending additions once over the recovered tables" {
+priv fn comp_retry_staged_tables(secondary: bool) {
     let n = comp_fixture()
     let image = comp_saved_roster(2u64, 0u64)
     let groups: [u8; 136] = [0u8; 136]
     groups[4u64] = 65u8
     groups[72u64] = 66u8
-    assert(n.host.role.chat.app.fs.write_file("/contacts3", image.view_of()))
-    assert(n.host.role.chat.app.fs.write_file("/channels2", groups))
     n.host.role.chat.app.fs.mounted = true
+    if secondary {
+        assert(n.host.role.chat.app.fs.write_secondary("/contacts3", image.view_of()))
+        assert(n.host.role.chat.app.fs.write_secondary("/channels2", groups))
+    } else {
+        assert(n.host.role.chat.app.fs.write_file("/contacts3", image.view_of()))
+        assert(n.host.role.chat.app.fs.write_file("/channels2", groups))
+    }
     n.host.role.chat.app.fs.short_contact_read = true
     n.host.role.chat.app.fs.short_channel_read = true
     n.begin("Fallback")
@@ -1389,6 +1470,24 @@ test "companion: direct saves replay pending additions once over the recovered t
     ch.name[0u64] = 90u8
     assert(n.host.role.chat.set_channel(2i64, ch))
     assert(!n.host.role.save_contacts() && !n.host.role.save_channels())
+    if secondary {
+        // Both images were authoritative on ExtraFS; missing primary files and
+        // even a different mounted ExtraFS must leave the additions staged.
+        assert(!n.host.role.chat.app.fs.exists("/contacts3") && !n.host.role.chat.app.fs.exists("/channels2"))
+        n.host.role.chat.app.fs.mounted = false
+        assert(!n.host.role.save_contacts() && !n.host.role.save_channels())
+        assert(!n.host.role.chat.app.fs.exists("/contacts3") && !n.host.role.chat.app.fs.exists("/channels2"))
+        n.host.role.chat.app.fs.mounted = true
+        let retained = n.host.role.chat.app.fs.read_whole_file("/contacts3", true) ?? []
+        let retained_groups = n.host.role.chat.app.fs.read_whole_file("/channels2", true) ?? []
+        assert(comp_eq(retained.view_of(), image.view_of()) && comp_eq(retained_groups.view_of(), groups))
+        n.host.role.chat.app.fs.secondary_id = 7u64
+        n.host.role.chat.app.fs.short_contact_read = false
+        n.host.role.chat.app.fs.short_channel_read = false
+        assert(!n.host.role.save_contacts() && !n.host.role.save_channels())
+        assert(n.host.role.contacts_recovery_pending && n.host.role.channels_recovery_pending)
+        n.host.role.chat.app.fs.secondary_id = 4u64
+    }
     // A composed restore failure must also block the standalone save API.
     let empty = CompanionTestFs.new()
     let fs = std.mem.replace(mut n.host.role.chat.app.fs, move empty)
@@ -1406,6 +1505,14 @@ test "companion: direct saves replay pending additions once over the recovered t
     assert(next.host.role.chat.channels[0u64].name[0u64] == 65u8)
     assert(next.host.role.chat.channels[1u64].name[0u64] == 66u8)
     assert(next.host.role.chat.channels[2u64].name[0u64] == 90u8)
+}
+
+test "companion: direct saves replay pending additions once over the recovered tables" {
+    comp_retry_staged_tables(false)
+}
+
+test "companion: secondary recovery waits for the original volume to remount" {
+    comp_retry_staged_tables(true)
 }
 
 test "companion: failed staging cleanup leaves no authoritative prefix and retries abandoned names" {
@@ -1609,6 +1716,19 @@ test "companion: stale reverse sources cannot replay over imported identity or J
     assert(comp_eq(offline.host.role.chat.app.serial.tx[0u64].view_of(), [meshblood.core.RESP_CODE_ERR, meshblood.core.ERR_CODE_FILE_IO_ERROR]))
     assert(comp_identity_eq(offline.host.mesh.self_id, old))
     assert(offline.host.role.chat.app.fs.write_file("/keep", [7u8]))
+    offline.host.role.chat.app.enter_cli_rescue()
+    offline.host.role.chat.app.platform.console.clear()
+    let _ = offline.poll_rescue(std.bytes.of_str("rm /_main.id.pending\r"))
+    assert(comp_eq(offline.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("rm /_main.id.pending\rFailed to remove file\r\n")))
+    assert(offline.host.role.chat.app.fs.exists("/_main.id.pending"))
+    offline.host.role.chat.app.platform.console.clear()
+    let _ = offline.poll_rescue(std.bytes.of_str("rm UserData/_main.id.pending\r"))
+    assert(comp_eq(offline.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("rm UserData/_main.id.pending\rFailed to remove file\r\n")))
+    assert(offline.host.role.chat.app.fs.exists("/_main.id.pending"))
+    offline.host.role.chat.app.rescue = false
+    offline.handle_cmd_frame(comp_import_frame(imported))
+    assert(comp_eq(offline.host.role.chat.app.serial.tx[1u64].view_of(), [meshblood.core.RESP_CODE_ERR, meshblood.core.ERR_CODE_FILE_IO_ERROR]))
+    assert(comp_identity_eq(offline.host.mesh.self_id, old))
     offline.host.role.chat.app.enter_cli_rescue()
     offline.host.role.chat.app.platform.console.clear()
     let _ = offline.poll_rescue(std.bytes.of_str("rebuild\r"))
@@ -2161,6 +2281,7 @@ test "companion: rescue rebuild preserves live state but erase leaves both volum
     assert n.host.role.chat.app.fs.secondary_exists("/contacts3")
     n.host.role.chat.app.platform.console.clear()
     n.host.role.chat.app.fs.format_ok = true
+    assert(n.host.role.chat.app.fs.write_file("/_main.id.pending", [1u8]))
     comp_fs_put(mut n.host.role.chat.app.fs.extra, "/old", [2u8])
     let _ = n.poll_rescue(std.bytes.of_str("erase\r"))
     assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("erase\r  > erase done\r\n"))

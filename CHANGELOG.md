@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.59 — 2027-01-02 (M4 review 19 fixes: source-bound recovery barrier, rescue marker protection, provenance)
+
+- **Source-bound recovery**: `CompanionFileOps.storage_source_id`; failed table reads latch
+  save barrier with failed source id + volume; only same-source complete restore clears;
+  wrong-source missing/empty cannot bypass; test direct A failure → composed B save → direct A
+  save preserving bytes → repair → originals+addition; secondary removal/replacement/remount.
+- **Rescue rm**: refuses `/_main.id.pending` and `UserData/_main.id.pending`; erase unchanged;
+  poll_rescue tests import refusal/remount protection.
+- **Provenance**: populated-host baseline snapshot; overlays only post-failure changed/added
+  records, repaired image wins unchanged defaults; tests.
+- **Metadata**: GPS helper ownership MyMesh.h row; DataStoreHost nine methods. 693/693 (344
+  role + 5 helper; companion 141, repeater 68, room 45, KISS 24, sensor 36, sensor app 5,
+  secure chat 25).
+
 ## 0.0.58 — 2027-01-02 (M4 review 18 fixes: recovery-safe public DataStore API, rebuild offline guard)
 
 - **DataStore API**: `load_contacts`/`load_channels` return `Option<u64>` (None failure,

@@ -737,6 +737,7 @@ pub struct SensorMesh<F: meshblood.core.FileStore + SensorFileOps + Discard, B: 
     pub identity_dir: str,
     pub default_flood_scope_name: str,
     pub advert_on_boot: bool,
+    pub env_include_gps: bool,
     pub display_class: bool,
     pub has_external_watchdog: bool,
     pub app: P,
@@ -839,6 +840,7 @@ pub fn SensorMesh.new_with_options<F: meshblood.core.FileStore + SensorFileOps, 
         identity_dir: identity_dir.clone(),
         default_flood_scope_name: default_flood_scope_name.clone(),
         advert_on_boot: true,   // platformio.ini: ENABLE_ADVERT_ON_BOOT=1
+        env_include_gps: false,  // ENV_INCLUDE_GPS=1 only in sensor_base
         display_class: false,
         has_external_watchdog: false,
         app: app,
@@ -954,6 +956,24 @@ pub fn SensorMesh.begin<F: meshblood.core.FileStore + SensorFileOps, B: SensorBo
     SensorMesh.update_flood_advert_timer(mut r)
     let adc: f32 = r.prefs.power.adc_multiplier
     let _ = r.board.set_adc_multiplier(adc)
+
+    if r.env_include_gps {
+        // applyGpsPrefs writes even a zero interval, before checking GPS availability.
+        let count: i32 = r.sensors.get_num_settings()
+        let idx: i32 = 0i32
+        while idx < count {
+            if r.sensors.get_setting_name(idx) is .Some(name) {
+                if name == "gps_interval" {
+                    let interval: u32 = r.prefs.gps.values.gps_interval
+                    let _ = r.sensors.set_setting_value("gps_interval", "$interval")
+                    break
+                }
+            }
+            idx += 1i32
+        }
+        let guard: bool = r.prefs.gps.guard_configured
+        let _ = meshblood.core.common_gps_apply(r.prefs.gps, mut r.sensors, guard)
+    }
 }
 
 // Production setup after identity initialization. Bare begin only initializes the role.
@@ -973,9 +993,6 @@ pub fn SensorMesh.start<F: meshblood.core.FileStore + SensorFileOps, B: SensorBo
         }
     }
 }
-
-// applyGpsPrefs() is ENV_INCLUDE_GPS-gated (sensors.setSettingValue / GpsPrefs.apply) and
-// a SensorManager binding (M5); omitted here.
 
 // ── Advert timers and adverts (SensorMesh.cpp 1037-1063) ─────────────────────
 

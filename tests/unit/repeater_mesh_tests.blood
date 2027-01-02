@@ -141,12 +141,14 @@ impl meshblood.core.CliBoard for RpTestBoard {
 // Sensor manager double: optional one LPP temperature entry (channel 2, 25.0 C).
 priv struct RpTestSensors {
     pub has_gps: bool,
+    pub legacy_interval: bool,
+    pub gps_trace: str,
     pub value: str,
     pub emit_sensor: bool,
 }
 
 pub fn RpTestSensors.new() -> RpTestSensors {
-    RpTestSensors { has_gps: false, value: "old", emit_sensor: false }
+    RpTestSensors { has_gps: false, legacy_interval: false, gps_trace: "", value: "old", emit_sensor: false }
 }
 
 impl meshblood.core.RepeaterSensors for RpTestSensors {
@@ -172,17 +174,18 @@ impl meshblood.core.CliSensors for RpTestSensors {
         meshblood.core.GuardReference.new(0.0f64, 0.0f64)
     }
     fn get_num_settings(s: Self) -> i32 {
-        let _ = s
-        1i32
+        if s.legacy_interval { 2i32 } else { 1i32 }
     }
     fn get_setting_name(s: Self, idx: i32) -> Option<str> {
-        let _ = s
+        if idx == 1i32 && s.legacy_interval { return Option.Some("gps_interval") }
         if idx == 0i32 { Option.Some("test") } else { Option.None }
     }
     fn get_setting_value(s: Self, idx: i32) -> Option<str> {
         if idx == 0i32 { Option.Some(s.value.clone()) } else { Option.None }
     }
     fn set_setting_value(mut s: Self, key: str, value: str) -> bool {
+        s.gps_trace.push("$key=$value;")
+        if key == "gps_interval" { return s.legacy_interval }
         if key != "test" {
             return false
         }
@@ -197,13 +200,13 @@ impl meshblood.core.CliSensors for RpTestSensors {
             satellites: 0i32, last_fix_age: 0u32, acquisition_age: 0u32,
         }
     }
-    fn gps_set_on(mut s: Self, enabled: bool) { let _ = s; let _ = enabled }
-    fn gps_set_period(mut s: Self, seconds: u32) { let _ = s; let _ = seconds }
+    fn gps_set_on(mut s: Self, enabled: bool) { s.gps_trace.push(if enabled { "on;" } else { "off;" }) }
+    fn gps_set_period(mut s: Self, seconds: u32) { s.gps_trace.push("period=$seconds;") }
     fn gps_get_first_fix_timeout(s: Self) -> u32 {
         let _ = s
         0u32
     }
-    fn gps_set_first_fix_timeout(mut s: Self, seconds: u32) { let _ = s; let _ = seconds }
+    fn gps_set_first_fix_timeout(mut s: Self, seconds: u32) { s.gps_trace.push("fix=$seconds;") }
     fn gps_sync_time(mut s: Self) { let _ = s }
     fn gps_start_once(mut s: Self) -> bool {
         let _ = s
@@ -217,13 +220,10 @@ impl meshblood.core.CliSensors for RpTestSensors {
         let _ = s
         ""
     }
-    fn has_guard(s: Self) -> bool {
-        let _ = s
-        false
-    }
-    fn gps_guard_set_reference(mut s: Self, reference: meshblood.core.GuardReference) { let _ = s; let _ = reference }
-    fn gps_guard_set_fence(mut s: Self, metres: u32) { let _ = s; let _ = metres }
-    fn gps_guard_set_enabled(mut s: Self, enabled: bool) { let _ = s; let _ = enabled }
+    fn has_guard(s: Self) -> bool { s.has_gps }
+    fn gps_guard_set_reference(mut s: Self, reference: meshblood.core.GuardReference) { let _ = reference; s.gps_trace.push("ref;") }
+    fn gps_guard_set_fence(mut s: Self, metres: u32) { s.gps_trace.push("fence=$metres;") }
+    fn gps_guard_set_enabled(mut s: Self, enabled: bool) { s.gps_trace.push(if enabled { "guard=1;" } else { "guard=0;" }) }
     fn gps_guard_clock_set_manually(mut s: Self) { let _ = s }
     fn gps_guard_status(mut s: Self) -> str {
         let _ = s
@@ -1913,6 +1913,94 @@ test "repeater app: NRF52 sleeps immediately but queued work blocks both platfor
     rp_pass(mut a, 120002u64)
     assert(a.host.role.mgr.out_next == 0u64 && a.platform.sleeps.len() == 1u64)
     assert(a.platform.radio.send_started.len() == 0u64)
+}
+
+priv fn rp_gps_rig(interval: u32, guard: bool) -> RpRig<meshblood.core.NullBridge> {
+    let rig = rp_rig()
+    rig.role.sensors.has_gps = true
+    rig.role.sensors.legacy_interval = true
+    rig.role.prefs.gps.guard_configured = guard
+    rig.role.prefs.gps.values.gps_interval = interval
+    rig.role.prefs.gps.values.gps_period = 75u32
+    rig.role.prefs.gps.values.gps_first_fix = 42i32
+    rig.role.prefs.gps.values.gps_enabled = 1u8
+    rig.role.prefs.gps.values.gps_fence = 120i32
+    rig.role.prefs.gps.values.gps_guard = 1u8
+    assert(meshblood.core.CommonCli.save_prefs(mut rig.role.prefs, mut rig.role.fs))
+    // Make stale in-memory values distinguishable from the saved configuration.
+    rig.role.prefs.gps.values.gps_interval = 999u32
+    rig.role.prefs.gps.values.gps_period = 1u32
+    rig.role.prefs.gps.values.gps_enabled = 0u8
+    rig
+}
+
+test "repeater: GPS startup is disabled by default" {
+    let rig = rp_gps_rig(300u32, true)
+    assert(!rig.role.env_include_gps)
+    meshblood.core.RepeaterMesh.begin(mut rig.role)
+    assert(rig.role.sensors.gps_trace == "")
+}
+
+test "repeater: GPS startup writes the saved interval before guard and fix settings" {
+    let rig = rp_gps_rig(300u32, true)
+    rig.role.env_include_gps = true
+    meshblood.core.RepeaterMesh.begin(mut rig.role)
+    assert(rig.role.sensors.gps_trace == "gps_interval=300;ref;fence=120;guard=1;fix=42;period=75;on;")
+}
+
+test "repeater: GPS startup writes zero and still applies GPS preferences" {
+    let rig = rp_gps_rig(0u32, false)
+    rig.role.env_include_gps = true
+    meshblood.core.RepeaterMesh.begin(mut rig.role)
+    assert(rig.role.sensors.gps_trace == "gps_interval=0;fix=42;period=75;on;")
+}
+
+test "repeater: GPS startup applies preferences without the legacy setting" {
+    let rig = rp_gps_rig(300u32, false)
+    rig.role.env_include_gps = true
+    rig.role.sensors.legacy_interval = false
+    meshblood.core.RepeaterMesh.begin(mut rig.role)
+    assert(rig.role.sensors.gps_trace == "fix=42;period=75;on;")
+}
+
+test "repeater: GPS startup writes the legacy interval even without GPS hardware" {
+    let rig = rp_gps_rig(300u32, true)
+    rig.role.env_include_gps = true
+    rig.role.sensors.has_gps = false
+    meshblood.core.RepeaterMesh.begin(mut rig.role)
+    assert(rig.role.sensors.gps_trace == "gps_interval=300;")
+}
+
+test "repeater: production pool holds the RTC-stamped boot advert across millis wrap" {
+    let role = meshblood.core.RepeaterMesh.new(move rp_self_id(), move MockRng.new(1u32), move MockClock.new(0xFFFFF000u64),
+        move meshblood.core.StaticPoolPacketManager.new(8u64), move RpTestAirtime.new(), move RpTestRtc.new(1000u32),
+        move RpTestBoard.new(), move RpTestSensors.new(), move RpTestRadio.new(), move RpTestFs.new())
+    let mesh: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(meshblood.routing.SimpleMeshTables.new())
+    mesh.self_id = rp_self_id()
+    let host = meshblood.core.RepeaterHost.new(move role, move mesh)
+    // Start the TX gate at boot too, so it cannot mask an early dequeue before wrap.
+    let d = meshblood.core.Dispatcher.new(0xFFFFF000u64)
+    let radio = MockRadio.new()
+    meshblood.core.RepeaterHost.begin(mut host, mut d, mut radio)
+    assert(host.role.mgr.send_queue.packets.len() == 1u64)
+    assert(host.role.mgr.send_queue.sched[0u64] == 0x00002E80u32)
+    assert(host.role.mgr.send_queue.packets[0u64].payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT)
+    assert(host.role.mgr.send_queue.packets[0u64].payload[32u64] == 0xE8u8)
+    assert(host.role.mgr.send_queue.packets[0u64].payload[33u64] == 0x03u8)
+    assert(host.role.mgr.send_queue.packets[0u64].payload[34u64] == 0u8)
+    assert(host.role.mgr.send_queue.packets[0u64].payload[35u64] == 0u8)
+    let early: [u64; 4] = [0xFFFFF800u64, 0xFFFFFFF0u64, 1u64, 0x2E7Fu64]
+    for i in 0u64..4u64 {
+        host.role.clock.now = early[i]
+        assert(host.role.mgr.get_outbound_count(early[i]) == 0i64)
+        meshblood.core.RepeaterHost.r#loop(mut host, mut d, mut radio)
+        assert(radio.send_started.len() == 0u64)
+        assert(host.role.mgr.send_queue.packets.len() == 1u64)
+    }
+    host.role.clock.now = 0x2E81u64
+    meshblood.core.RepeaterHost.r#loop(mut host, mut d, mut radio)
+    assert(host.role.mgr.send_queue.packets.len() == 0u64)
+    assert(radio.send_started.len() > 0u64)
 }
 
 test "repeater: startup queues one zero-hop advert before a delayed first pass" {

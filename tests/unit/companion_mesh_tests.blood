@@ -184,7 +184,16 @@ impl meshblood.core.AirtimeEstimator for CompanionTestAir {
 
 priv struct CompanionTestWifiCall { ssid: str, pwd: str }
 
+priv struct CompanionTestSetting {
+    key: str,
+    value: str
+}
+
 priv struct CompanionTestPlatform {
+    settings: Vec<CompanionTestSetting>,
+    gps_available: bool,
+    guard_available: bool,
+    gps_trace: str,
     now: u32,
     lat: f64,
     lon: f64,
@@ -289,24 +298,39 @@ impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
 
 impl meshblood.core.CliSensors for CompanionTestPlatform {
     fn location(s: Self) -> meshblood.core.GuardReference { meshblood.core.GuardReference.new(s.lat, s.lon) }
-    fn get_num_settings(s: Self) -> i32 { 0i32 }
-    fn get_setting_name(s: Self, idx: i32) -> Option<str> { Option.None }
-    fn get_setting_value(s: Self, idx: i32) -> Option<str> { Option.None }
-    fn set_setting_value(mut s: Self, key: str, value: str) -> bool { false }
-    fn has_gps(s: Self) -> bool { false }
+    fn get_num_settings(s: Self) -> i32 { s.settings.len().to_i32() }
+    fn get_setting_name(s: Self, idx: i32) -> Option<str> {
+        if idx < 0i32 || idx.to_u64() >= s.settings.len() { return Option.None }
+        Option.Some(s.settings[idx.to_u64()].key.clone())
+    }
+    fn get_setting_value(s: Self, idx: i32) -> Option<str> {
+        if idx < 0i32 || idx.to_u64() >= s.settings.len() { return Option.None }
+        Option.Some(s.settings[idx.to_u64()].value.clone())
+    }
+    fn set_setting_value(mut s: Self, key: str, value: str) -> bool {
+        s.gps_trace.push("$key=$value;")
+        for i in 0u64..s.settings.len() {
+            if s.settings[i].key == key {
+                s.settings[i].value = value.clone()
+                return true
+            }
+        }
+        false
+    }
+    fn has_gps(s: Self) -> bool { s.gps_available }
     fn gps_status(mut s: Self) -> meshblood.core.CliGpsStatus { meshblood.core.CliGpsStatus { on: false, active: false, hardware_enabled: Option.None, period: 0u32, has_valid_fix: false, current_fix_valid: false, lat_e6: 0i32, lon_e6: 0i32, satellites: 0i32, last_fix_age: 0u32, acquisition_age: 0u32 } }
-    fn gps_set_on(mut s: Self, enabled: bool) {  }
-    fn gps_set_period(mut s: Self, seconds: u32) {  }
+    fn gps_set_on(mut s: Self, enabled: bool) { s.gps_trace.push(if enabled { "on;" } else { "off;" }) }
+    fn gps_set_period(mut s: Self, seconds: u32) { s.gps_trace.push("period=$seconds;") }
     fn gps_get_first_fix_timeout(s: Self) -> u32 { 0u32 }
-    fn gps_set_first_fix_timeout(mut s: Self, seconds: u32) {  }
+    fn gps_set_first_fix_timeout(mut s: Self, seconds: u32) { s.gps_trace.push("first=$seconds;") }
     fn gps_sync_time(mut s: Self) {  }
     fn gps_start_once(mut s: Self) -> bool { false }
     fn gps_fix_stats(s: Self) -> meshblood.core.CliGpsFixStats { meshblood.core.CliGpsFixStats { last_ttff_ms: 0u32, max_ttff_ms: 0u32, consecutive_fixes: 0u32, consecutive_misses: 0u32 } }
     fn gps_diagnostics(mut s: Self) -> str { "" }
-    fn has_guard(s: Self) -> bool { false }
-    fn gps_guard_set_reference(mut s: Self, reference: meshblood.core.GuardReference) {  }
-    fn gps_guard_set_fence(mut s: Self, metres: u32) {  }
-    fn gps_guard_set_enabled(mut s: Self, enabled: bool) {  }
+    fn has_guard(s: Self) -> bool { s.guard_available }
+    fn gps_guard_set_reference(mut s: Self, reference: meshblood.core.GuardReference) { s.gps_trace.push("reference;") }
+    fn gps_guard_set_fence(mut s: Self, metres: u32) { s.gps_trace.push("fence=$metres;") }
+    fn gps_guard_set_enabled(mut s: Self, enabled: bool) { s.gps_trace.push(if enabled { "guard=1;" } else { "guard=0;" }) }
     fn gps_guard_clock_set_manually(mut s: Self) {  }
     fn gps_guard_status(mut s: Self) -> str { "" }
     fn gps_guard_has_time_alert(s: Self) -> bool { false }
@@ -363,6 +387,7 @@ priv fn comp_with_serial<Q: meshblood.core.BaseSerialInterface>(move serial: Q) 
     let fs = CompanionTestFs.new()
     let listener = CompanionTestListener { messages: 0u64, queue_size: 0i64, controls: 0u64, confirms: 0u64 }
     let platform = CompanionTestPlatform {
+        settings: [], gps_available: false, guard_available: false, gps_trace: "",
         now: 100u32, lat: 0.0f64, lon: 0.0f64, tx: 0i8, permissions: 0u8,
         adc_default: 2.5f32, adc_effective: 2.5f32, dynamic_prefs: "", dynamic_prefs_tx: 0i8,
         dynamic_prefs_calls: 0u32, console: std.bytes.Bytes.new(), display_ok: false, trace: "",
@@ -1622,11 +1647,121 @@ test "companion: RP2040 retry interval override survives millis rollover" {
     assert n.host.role.chat.app.last_wifi_reconnect_attempt_ms == 1u32
 }
 
+test "companion: GPS excluded by default leaves sensors untouched" {
+    let n = comp_multi_fixture()
+    n.host.role.chat.app.platform.gps_available = true
+    n.host.role.chat.app.platform.settings.push(CompanionTestSetting { key: "gps_interval", value: "7" })
+    n.host.role.chat.app.prefs.gps.gps_interval = 300u32
+    assert !n.host.role.chat.app.features.env_include_gps
+    assert meshblood.core.companion_begin_multi(mut n, "Demo", comp_links())
+    assert n.host.role.chat.app.platform.gps_trace == ""
+    assert n.host.role.chat.app.platform.settings[0u64].value == "7"
+}
+
+test "companion: multi startup applies saved interval then guard timeout period and power once" {
+    let n = comp_multi_fixture()
+    n.host.role.chat.app.features.env_include_gps = true
+    n.host.role.chat.app.features.usb_interface = true
+    n.host.role.chat.app.platform.gps_available = true
+    n.host.role.chat.app.platform.guard_available = true
+    n.host.role.chat.app.platform.settings.push(CompanionTestSetting { key: "other", value: "7" })
+    n.host.role.chat.app.platform.settings.push(CompanionTestSetting { key: "gps_interval", value: "8" })
+    let prefs = meshblood.core.companion_default_prefs()
+    prefs.gps.gps_interval = 300u32
+    prefs.gps.gps_fence = 125i32
+    prefs.gps.gps_guard = 0u8
+    prefs.gps.gps_first_fix = 42i32
+    prefs.gps.gps_period = 90u32
+    prefs.gps.gps_enabled = 1u8
+    assert meshblood.core.CompanionDataStore.save_prefs(mut n.host.role.chat.app.fs, mut prefs)
+    assert meshblood.core.companion_begin_multi(mut n, "Demo", comp_links())
+    assert n.host.role.chat.app.serial.is_enabled()
+    let expected: str = "gps_interval=300;fence=125;guard=0;first=42;period=90;on;"
+    assert n.host.role.chat.app.platform.gps_trace == expected
+    assert n.host.role.chat.app.platform.settings[0u64].value == "7"
+    assert n.host.role.chat.app.platform.settings[1u64].value == "300"
+    let _ = n.r#loop([])
+    let _ = n.r#loop([])
+    n.start_interface()
+    assert n.host.role.chat.app.platform.gps_trace == expected
+}
+
+test "companion: zero GPS interval preserves legacy setting but applies GPS" {
+    let n = comp_multi_fixture()
+    n.host.role.chat.app.features.env_include_gps = true
+    n.host.role.chat.app.platform.gps_available = true
+    n.host.role.chat.app.platform.settings.push(CompanionTestSetting { key: "gps_interval", value: "17" })
+    n.host.role.chat.app.prefs.gps.gps_interval = 0u32
+    n.host.role.chat.app.prefs.gps.gps_period = 60u32
+    n.host.role.chat.app.prefs.gps.gps_fence = 25i32
+    assert meshblood.core.companion_begin_multi(mut n, "Demo", comp_links())
+    assert n.host.role.chat.app.platform.settings[0u64].value == "17"
+    assert n.host.role.chat.app.platform.gps_trace == "period=60;off;"
+}
+
+test "companion: missing GPS interval setting does not suppress GPS apply" {
+    let n = comp_multi_fixture()
+    n.host.role.chat.app.features.env_include_gps = true
+    n.host.role.chat.app.platform.gps_available = true
+    n.host.role.chat.app.platform.settings.push(CompanionTestSetting { key: "gps_interval_extra", value: "17" })
+    n.host.role.chat.app.prefs.gps.gps_interval = 300u32
+    n.host.role.chat.app.prefs.gps.gps_period = 15u32
+    assert meshblood.core.companion_begin_multi(mut n, "Demo", comp_links())
+    assert n.host.role.chat.app.platform.gps_trace == "period=15;off;"
+}
+
+test "companion: unsupported GPS still gets the clamped legacy interval before apply stops" {
+    let n = comp_multi_fixture()
+    n.host.role.chat.app.features.env_include_gps = true
+    n.host.role.chat.app.platform.guard_available = true
+    n.host.role.chat.app.platform.settings.push(CompanionTestSetting { key: "gps_interval", value: "17" })
+    n.host.role.chat.app.prefs.gps.gps_interval = 90000u32
+    n.host.role.chat.app.prefs.gps.gps_first_fix = 12i32
+    assert meshblood.core.companion_begin_multi(mut n, "Demo", comp_links())
+    assert n.host.role.chat.app.platform.gps_trace == "gps_interval=86400;"
+    assert n.host.role.chat.app.platform.settings[0u64].value == "86400"
+}
+
+test "companion: single link defers GPS and display hook until interface start" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.env_include_gps = true
+    n.host.role.chat.app.features.display_class = true
+    n.host.role.chat.app.features.eink_refresh_loop = true
+    n.host.role.chat.app.platform.display_ok = true
+    n.host.role.chat.app.platform.gps_available = true
+    n.host.role.chat.app.platform.guard_available = true
+    n.host.role.chat.app.serial.disable()
+    n.begin("Demo")
+    assert n.host.role.chat.app.platform.gps_trace == ""
+    assert !n.host.role.chat.app.display_busy_hook_installed
+    n.start_interface()
+    assert n.host.role.chat.app.serial.is_enabled()
+    assert n.host.role.chat.app.platform.gps_trace == "guard=1;period=0;off;"
+    assert n.host.role.chat.app.display_busy_hook_installed
+    n.begin("Demo")
+    n.start_interface()
+    assert n.host.role.chat.app.platform.gps_trace == "guard=1;period=0;off;"
+}
+
+test "companion: mDNS requires both build flags regardless of connection" {
+    for i in 0u64..4u64 {
+        let n = comp_multi_fixture()
+        n.host.role.chat.app.features.wifi_interface = i >= 2u64
+        n.host.role.chat.app.features.esp_mdns = i == 1u64 || i == 3u64
+        assert meshblood.core.companion_begin_multi(mut n, "Demo", comp_links())
+        assert !n.host.role.chat.app.platform.wifi_online
+        let expected: bool = i == 3u64
+        assert meshblood.core.companion_has_esp_mdns(n.host.role.chat.app.features) == expected
+        assert meshblood.core.companion_mdns_plan(n.host.role.chat.app).is_some() == expected
+    }
+}
+
 test "companion: mDNS is feature-selected and preserves unsanitized node name in TXT" {
     let n = comp_fixture()
     n.begin("A b.?-C_09!")
     assert meshblood.core.companion_mdns_plan(n.host.role.chat.app).is_none()
-    n.host.role.chat.app.features.has_esp_mdns = true
+    n.host.role.chat.app.features.wifi_interface = true
+    n.host.role.chat.app.features.esp_mdns = true
     n.host.role.chat.app.build_date = "Dec  3 2026"
     n.host.role.chat.app.build_time = "01:02:03"
     let .Some(plan) = meshblood.core.companion_mdns_plan(n.host.role.chat.app) else { assert false

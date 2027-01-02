@@ -218,7 +218,13 @@ pub struct CompanionFeatures {
     pub display_class: bool,
     pub private_key_import: bool, // ENABLE_PRIVATE_KEY_IMPORT
     pub private_key_export: bool, // ENABLE_PRIVATE_KEY_EXPORT
-    pub has_esp_mdns: bool // upstream HAS_ESP_MDNS already includes ENABLE_WIFI_INTERFACE
+    pub esp_mdns: bool, // ENABLE_ESP_MDNS
+    pub env_include_gps: bool // ENV_INCLUDE_GPS == 1 (sensor_base sets 1; undefined is off)
+}
+
+// main.cpp derives HAS_ESP_MDNS at compile time, independent of link state.
+pub fn companion_has_esp_mdns(f: CompanionFeatures) -> bool {
+    f.wifi_interface && f.esp_mdns
 }
 
 // MyMesh.cpp: headless RP2040 WiFi builds leave USB serial free for rescue.
@@ -287,6 +293,7 @@ pub struct CompanionMesh<F: meshblood.core.FileStore + CompanionFileOps + Discar
     pub mdns_tcp_port: u16, // TCP_PORT, shared by WiFi and mDNS
     pub wifi_retry_interval_ms: Option<u32>, // WIFI_RETRY_INTERVAL override, including zero
     pub wifi_retry_timeout_ms: Option<u32>, // WIFI_RETRY_TIMEOUT override
+    priv gps_startup_applied: bool,
     // The M5 display binding installs refresh_step after UI begin iff this is set.
     pub display_busy_hook_installed: bool,
     pub eink_refresh_active: bool,
@@ -358,11 +365,12 @@ pub fn CompanionMesh.new<F: meshblood.core.FileStore + CompanionFileOps, Q: mesh
             pin_buzzer: false, wifi_interface: false, wifi_rp2040: false, display_class: false,
             usb_interface: false, ethernet_interface: false, hardware_serial: false,
             has_external_watchdog: false, nrf52_platform: false, eink_refresh_loop: false,
-            private_key_import: true, private_key_export: true, has_esp_mdns: false
+            private_key_import: true, private_key_export: true, esp_mdns: false, env_include_gps: false
         },
         build_wifi_ssid: "", build_wifi_pwd: "", ble_pin_defined: false, ble_pin_code: 123456u32,
         ble_name_prefix: "MeshCore-", build_firmware_version: COMPANION_FIRMWARE_VERSION,
         build_date: "", build_time: "", mdns_tcp_port: 5000u16,
+        gps_startup_applied: false,
         display_busy_hook_installed: false, eink_refresh_active: false, wifi_retry_timeout_ms: Option.None,
         wifi_boot_plan: Option.None, wifi_retry_interval_ms: Option.None, wifi_needs_reconnect: false,
         wifi_was_connected: false, last_wifi_reconnect_attempt_ms: 0u32, wifi_last_link_event: "",
@@ -501,7 +509,7 @@ pub fn companion_mdns_name(node_name: [u8]) -> str {
 
 // main.cpp:279-306. This is a plan only; no platform DNS registration at M4.
 pub fn companion_mdns_plan<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(a: CompanionMesh<F, Q, L, P>) -> Option<CompanionMdnsPlan> {
-    if !a.features.has_esp_mdns { return Option.None }
+    if !companion_has_esp_mdns(a.features) { return Option.None }
     Option.Some(CompanionMdnsPlan {
         name: companion_mdns_name(a.prefs.node_name),
         node_name: companion_text(a.prefs.node_name),
@@ -1416,7 +1424,37 @@ pub fn CompanionNode.new<G: meshblood.core.Rng, C: meshblood.core.MillisecondClo
     CompanionNode { host: host, d: meshblood.core.Dispatcher.new(0u64), radio: radio }
 }
 
-pub fn CompanionNode.start_interface<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>) { n.host.role.chat.app.serial.enable() }
+// MyMesh.h:180-188. The companion alone leaves a zero legacy interval
+// untouched. This setting belongs to the sensor registry, not the GPS driver:
+// write it before common_gps_apply checks whether GPS hardware is available.
+priv fn companion_apply_gps_prefs<F: meshblood.core.FileStore + CompanionFileOps, Q: BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut a: CompanionMesh<F, Q, L, P>) {
+    if !a.features.env_include_gps || a.gps_startup_applied { return }
+    a.gps_startup_applied = true
+    let interval: u32 = a.prefs.gps.gps_interval
+    if interval > 0u32 {
+        let count: i32 = a.platform.get_num_settings()
+        let i: i32 = 0i32
+        while i < count {
+            if a.platform.get_setting_name(i) is .Some(name) {
+                if name == "gps_interval" {
+                    let _ = a.platform.set_setting_value("gps_interval", "$interval")
+                    break
+                }
+            }
+            i += 1i32
+        }
+    }
+    let guarded: bool = a.platform.has_guard()
+    let _ = meshblood.core.common_gps_apply(a.prefs.gps, mut a.platform, guarded)
+}
+
+// main.cpp:317-330. Both link configurations finish setup here. M5 binds
+// sensors.begin() after serial enable, before the once-per-node GPS application.
+pub fn CompanionNode.start_interface<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>) {
+    n.host.role.chat.app.serial.enable()
+    companion_apply_gps_prefs(mut n.host.role.chat.app)
+    if n.host.role.chat.app.features.env_include_gps { companion_display_hook(mut n.host.role.chat.app) }
+}
 
 // The board needs the fallback keys as well as the dynamic entries, but the
 // persisted custom section intentionally omits radio fallback keys. Serialize a
@@ -1496,13 +1534,14 @@ priv fn companion_begin_mesh<G: meshblood.core.Rng, C: meshblood.core.Millisecon
     let _ = n.host.role.chat.app.platform.attach_dynamic_prefs(custom)
 }
 
-// Single-link callers still invoke start_interface separately. Multi-link
+// Single-link callers invoke start_interface separately. With GPS enabled,
+// defer the display hook until that call; otherwise retain direct setup. Multi-link
 // builds use companion_begin_multi instead so BLE starts before the WiFi join.
 pub fn CompanionNode.begin<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, fallback_name: str) {
     companion_begin_mesh(mut n, fallback_name)
     let _ = companion_ble_setup(mut n.host.role.chat.app, mut n.host.role.chat.rng)
     let _ = companion_wifi_start_plan(mut n.host.role.chat.app)
-    companion_display_hook(mut n.host.role.chat.app)
+    if !n.host.role.chat.app.features.env_include_gps { companion_display_hook(mut n.host.role.chat.app) }
 }
 
 priv fn companion_display_hook<F: meshblood.core.FileStore + CompanionFileOps, Q: BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut a: CompanionMesh<F, Q, L, P>) {
@@ -1574,7 +1613,7 @@ pub fn companion_begin_multi<G: meshblood.core.Rng, C: meshblood.core.Millisecon
         if !companion_attach_link(mut n.host.role.chat.app.serial, move links.hardware_serial, plan) { ok = false }
     }
     CompanionNode.start_interface(mut n)
-    companion_display_hook(mut n.host.role.chat.app)
+    if !features.env_include_gps { companion_display_hook(mut n.host.role.chat.app) }
     ok
 }
 

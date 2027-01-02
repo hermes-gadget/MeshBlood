@@ -4850,7 +4850,7 @@ immediately after the `BaseChatMesh` call returns (so the file is already update
 | `StdRNG::begin(millis())` before the `ENTER` identity draw | M5 RNG binding (see D7) |
 | `rtc_clock.tick()` in `loop()` | M5 RTC binding (`SecureChatClock` is the RTClib-equivalent clock; `tick()`/RTClib itself is outside the pinned tree) |
 | `ENABLE_ADVERT_ON_BOOT == 1`: `the_mesh.sendSelfAdvert(1200)` | Handled by `SecureChatNode.begin`: when `role.advert_on_boot` (default true) it creates the advert and queues it flood at 1200 ms against the startup clock. M5 must NOT call `send_self_advert` separately (that would double-send). |
-| `setup()` order | M5 driver: Serial/board/watchdog/radio/RNG/FS → `SecureChatNode.begin(mut node)` (includes the boot advert when `advert_on_boot`) → radio params from getters → `SecureChatRole.show_welcome(mut role)`; `loop()` → `SecureChatNode.r#loop(mut node)` → `rtc_clock.tick()` |
+| `setup()` order | M5 driver: Serial/board/watchdog/radio/RNG/FS → `SecureChatNode.begin(mut node)` (includes the boot advert when `advert_on_boot`) → radio params from getters → `SecureChatRole.show_welcome(mut role)`; `loop()` → `SecureChatNode.app_step(mut node)` (mesh step → RTC tick → watchdog when `has_external_watchdog`) |
 
 ## 9. Deviations from upstream (all documented at the site)
 
@@ -5142,8 +5142,9 @@ and over the M4 review 1 section where they differ.
 
 - `CompanionNode.poll_rescue(input: [u8]) -> CompanionRescuePoll { consumed: u64, command:
   Option<str> }` reproduces upstream `checkCLIRescueCmd` (`MyMesh.cpp:2392-2418`) one loop pass at
-  a time. It is active when `rescue` is true OR `features.rescue_dual_interface` is set; otherwise
-  it consumes nothing. A poll: (1) if `strlen(rescue_line) >= 80` reset the buffer (upstream guard);
+  a time. It is active when `rescue` is true OR `companion_rescue_dual_interface(features)` is true
+  (derived: `wifi_interface && wifi_rp2040 && !usb_interface`, upstream `MyMesh.cpp:2598-2606`);
+  otherwise it consumes nothing. A poll: (1) if `strlen(rescue_line) >= 80` reset the buffer (upstream guard);
   (2) while `consumed < input.len()` and `len < 79`: take a byte, **echo every consumed byte**
   (including LF) through `platform.rescue_write([u8])`, store bytes other than LF; (3) if `len ==
   79`, set `rescue_line[78] = CR`, `[79] = 0`; (4) **only if** `len > 0` and the final stored byte
@@ -5153,8 +5154,8 @@ and over the M4 review 1 section where they differ.
   reply; two CR-terminated lines in one batch do not dispatch twice; mid-CR input waits until the
   final stored byte is CR or the buffer fills.
 - `CompanionNode.r#loop(rescue_input: [u8]) -> CompanionRescuePoll` feeds one rescue poll per
-  pass. With `rescue == false` and `features.rescue_dual_interface` true (upstream
-  `ENABLE_WIFI_INTERFACE && RP2040_PLATFORM && !ENABLE_USB_INTERFACE`, `MyMesh.cpp:2598-2606`) the
+  pass. With `rescue == false` and `companion_rescue_dual_interface(features)` true (derived from
+  `wifi_interface && wifi_rp2040 && !usb_interface`, upstream `MyMesh.cpp:2598-2606`) the
   framed serial path and the rescue poll both run in the same pass; with `rescue == true` the
   framed path is suspended and only the rescue poll runs.
 - The old per-byte `feed_rescue` dispatch and the "160 bytes / 158 characters" comment are gone;
@@ -5162,10 +5163,11 @@ and over the M4 review 1 section where they differ.
 
 ### companion_radio — feature-selected configuration commands (B2)
 
-- `@derive(Copy) CompanionFeatures { pin_buzzer, wifi_interface, display_class,
-  rescue_dual_interface }` (public field `features` on `CompanionMesh`, default all false — the
-  upstream compile flags `PIN_BUZZER`, `ENABLE_WIFI_INTERFACE`, `DISPLAY_CLASS`, headless dual
-  rescue) gates the command groups below. Disabled commands are not handled (`Unknown command`).
+- `@derive(Copy) CompanionFeatures { pin_buzzer, wifi_interface, display_class, ... }` (public
+  field `features` on `CompanionMesh`, default all false — the upstream compile flags
+  `PIN_BUZZER`, `ENABLE_WIFI_INTERFACE`, `DISPLAY_CLASS`; headless dual-interface rescue is
+  derived by `companion_rescue_dual_interface(features)`, not a stored field) gates the command
+  groups below. Disabled commands are not handled (`Unknown command`).
 - Buzzer (`PIN_BUZZER`, `MyMesh.cpp:2121-2136`): `get buzzer` -> `> on|off`;
   `set buzzer on|off` -> set `buzzer_quiet`, save prefs, `OK`; else
   `Error: state must be on or off`.
@@ -5565,9 +5567,10 @@ section records the resulting contract.
 - `advert_on_boot: bool` (default **true**) on `RepeaterMesh`, `RoomMesh`, `SensorMesh` and
   `SecureChatRole`. Each role schedules exactly one boot advertisement at its production startup
   point when enabled, and none when disabled:
-  - `RepeaterMesh.begin` → `send_self_advertisement(16000, false)` (zero-hop, 16 s delay);
-  - `RoomMesh.begin` → `send_self_advertisement(16000, false)`;
-  - `SensorMesh.begin` → `send_self_advertisement(16000, false)`;
+  - `RepeaterHost.begin` → `create_self_advert` + `Mesh.send_zero_hop(…, 16000)` immediately at
+    startup (zero-hop, 16 s delay; anchored to the startup clock);
+  - `RoomMesh.start` and `SensorMesh.start` → `MeshNode.begin` + role `begin` + immediate
+    `create_self_advert` + `Mesh.send_zero_hop(…, 16000)` (zero-hop);
   - `SecureChatNode.begin` (after identity load/sync) → `SecureChatRole.send_self_advert(1200)`
     = `create_self_advert` + `Mesh.send_flood(1200, path hash size 1)` (flood).
 - Host tests assert the scheduled delay and routing (non-flood vs flood) on the pending/outbound
@@ -5636,7 +5639,7 @@ role loops are now production host-tested code:
 - Tests: one ordered-trace test per role (`room app: ...`, `sensor app: ...`,
   `secure_chat: app_step ...` / `default app_step ...`) proving the full order, independent
   feature gates (UI/Ethernet/watchdog skipped when disabled), and that repeated passes do not
-  duplicate the single boot advert from `begin`.
+  duplicate the single boot advert created at startup.
 
 ## Controller contract update — M4 review 7 fixes (supersedes earlier statements where they conflict)
 
@@ -5656,10 +5659,60 @@ role loops are now production host-tested code:
   the production code calls `power_off()` on each held pass (upstream assumes the call never
   returns and has no latch) — both behaviours are pinned by tests, production unchanged.
 - **Secure-chat welcome**: the public-key hex is followed by exactly one newline (upstream
-  `printHex` + `println`); an exact byte-sequence welcome test asserts the full output.
+  `printHex` + `println`); an exact host byte-sequence welcome test asserts the full output. The
+  host console seam emits LF only (`secure_println` → LF); upstream Arduino `Serial.println()`
+  would emit CRLF while `printf("WELCOME  %s\n")` emits LF. The host output preserves the
+  logical lines and spacing with project-wide LF normalization — byte parity against an Arduino
+  UART (mixed CRLF/LF) is a deliberate documented deviation, to be mapped by the M5 transport
+  binding if exact Serial bytes are required.
 - **Naming/boundaries**: the secure-chat app-step bound is `SecureChatClock + SecureChatAppPlatform`;
   the room/sensor seam traits live on the platform parameter while roles separately own board,
   sensor and clock services — M5 must bind both views to the same underlying devices/state.
 - **Docs/ledger**: stale manifest counts and "boot advert deferred to M5" text corrected; removed
   field references cleaned; setup/D17 instructions no longer tell M5 to schedule a separate
   secure-chat advert.
+## Controller contract update — M4 review 8 fixes (supersedes earlier statements where they conflict)
+
+- **GPS startup preference application (`ENV_INCLUDE_GPS == 1`)**: all four roles now implement
+  the host-testable startup policy; physical sensor registry/GPS driver calls remain M5.
+  - Feature flag `env_include_gps: bool` (default **false**; upstream `platformio.ini` defines
+    `-D ENV_INCLUDE_GPS=1` only in `[sensor_base]`, undefined elsewhere = 0).
+  - **Companion** (`examples/companion_radio/main.cpp:317-325`, `MyMesh.h:180-188`):
+    `companion_apply_gps_prefs` runs once per node from `CompanionNode.start_interface` after
+    serial enable (the point M5 binds after interface registration and `sensors.begin()`, before
+    display setup). It writes the legacy `gps_interval` sensor setting **only when
+    `prefs.gps.gps_interval > 0` and the sensor exposes it** (decimal string), then calls
+    `common_gps_apply` with the platform guard state. With `env_include_gps` set, single-link
+    `CompanionNode.begin` defers the display busy-hook installation until `start_interface`;
+    multi-link `companion_begin_multi` finishes with `start_interface`. Tests: default-off no
+    sensor calls; enabled multi-startup writes saved interval then guard/fix/period/on once;
+    zero interval preserves the legacy setting (no write) but still applies GPS; missing legacy
+    setting does not suppress apply; unsupported GPS still gets the clamped legacy interval
+    before apply stops; single-link GPS build defers GPS and display hook until interface start;
+    repeated startup does not reapply (`gps_startup_applied` latch).
+  - **Repeater / room / sensor** (`simple_repeater/MyMesh.h:164-173`, `simple_room_server/
+    MyMesh.h:170-179`, `simple_sensor/SensorMesh.h:175-182`, called at the end of their
+    `MyMesh::begin()`): at the end of `RepeaterMesh.begin` / `RoomMesh.begin` / `SensorMesh.begin`
+    when `env_include_gps` is true, scan the sensor settings for `gps_interval` and write the
+    persisted decimal interval **whenever the setting exists, including zero**, then call
+    `common_gps_apply(prefs.gps, sensors, prefs.gps.guard_configured)`. Tests for each role:
+    disabled by default makes no sensor calls; enabled writes saved interval then guard/fix
+    settings (exact order); zero interval writes `"0"` and still applies; missing legacy setting
+    still applies; GPS hardware absent still writes the legacy interval before apply stops.
+- **Companion mDNS feature derivation** (`main.cpp:5-7`): `HAS_ESP_MDNS` is derived from both
+  `ENABLE_WIFI_INTERFACE` and `ENABLE_ESP_MDNS`. The independently settable `has_esp_mdns` field
+  is replaced by source flag `esp_mdns` (default false); `companion_has_esp_mdns(features)`
+  returns `features.wifi_interface && features.esp_mdns`, independent of connection state.
+  `companion_mdns_plan` uses the derived helper. Tests cover all four combinations and assert
+  the plan at the startup boundary; physical mDNS calls remain M5.
+- **Boot-advert wrap coverage**: added a production `StaticPoolPacketManager` test for the
+  repeater boot advert with distinct RTC (`1000`) and millisecond clock (`0xFFFFF000`), proving
+  the RTC-stamped payload and wrapping queue deadline (`0x00002E80`) hold eligibility across the
+  wrap boundary: passes before wrap do not dispatch early, the pass at `0x00002E81` does.
+- **Welcome newline normalization**: the host console emits LF only; upstream Arduino
+  `Serial.println()` emits CRLF while `printf("…\n")` emits LF. Logical welcome lines/spacing
+  match upstream with project-wide LF normalization — exact Arduino UART byte parity is a
+  documented deviation for the M5 transport binding.
+- **Docs residue**: obsolete `rescue_dual_interface` field references, bare-`begin` boot advert
+  instructions and the old secure-chat setup recipe (`r#loop` + tick) are rewritten in place;
+  duplicate CHANGELOG headings removed; provenance wording includes the gate paragraph change.

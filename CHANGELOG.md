@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.48 — 2027-01-02 (M4 review 8 fixes: GPS startup preference application in all four roles, derived companion mDNS eligibility, production-pool wrap test, docs residue)
+
+- **GPS startup policy** (`env_include_gps`, default off; `ENV_INCLUDE_GPS == 1` only in
+  `[sensor_base]`): companion `companion_apply_gps_prefs` runs once per node at
+  `CompanionNode.start_interface` — writes legacy `gps_interval` only when present and > 0, then
+  `common_gps_apply`; single-link GPS builds defer the display hook until `start_interface`.
+  Repeater/room/sensor at the end of each role `begin` write the persisted decimal interval
+  whenever the sensor exposes `gps_interval` (including zero), then `common_gps_apply` with the
+  guard flag. Mock-sensor tests: default-off no calls, ordered interval → guard/fix → period/on,
+  zero/nonzero, missing setting, GPS hardware absent still writes interval.
+- **Companion mDNS**: `has_esp_mdns` replaced by source flag `esp_mdns`;
+  `companion_has_esp_mdns = wifi_interface && esp_mdns` (independent of connection state);
+  four-combination truth table + plan test.
+- **Boot advert coverage**: production `StaticPoolPacketManager` wrap test — RTC 1000 vs millis
+  `0xFFFFF000`, deadline `0x00002E80`, no early dispatch pre-wrap, dispatch at `0x00002E81`.
+- **Docs**: stale `rescue_dual_interface` refs, bare-`begin` boot-advert instructions and old
+  secure-chat setup recipe rewritten; duplicate CHANGELOG heading removed; welcome LF
+  normalization vs Arduino CRLF documented as a deviation; provenance wording updated.
+- Tests: 599/599 (250 role + 5 helper); check ok; lint 0.
+
 ## 0.0.47 — 2027-01-02 (M4 review 7 fixes: boot adverts queued at composed startup, welcome output, button evidence, docs/ledger)
 
 - **Boot advert timing**: removed deferred boot intents from `RepeaterMesh.begin`, `RoomMesh.begin`
@@ -11,7 +31,9 @@
   pass at 5,000 does not move it; wrap at `0xFFFFF000` → `0x00002E80`. `send_self_advertisement`
   remains the runtime API; secure-chat `begin` unchanged (already immediate).
 - **Welcome output**: removed the extra blank line after the public-key hex (key + exactly one
-  newline, matching `printHex` + `println`); exact byte-sequence test added.
+  newline, matching `printHex` + `println`); exact host LF byte-sequence test added (console
+  seam normalizes newlines to LF; Arduino `Serial.println` CRLF difference documented as a
+  deviation in the contract).
 - **Button tests**: added t=0 sentinel restart test and 1501 ms first-poll firing test (returning
   mock repeats `power_off` on later held passes, matching upstream's never-returns assumption).
 - **Docs**: removed stale `rescue_dual_interface` field references; contract setup/D17 no longer
@@ -21,7 +43,6 @@
   secure chat 21; totals 227 role + 5 helper).
 - Tests: 576/576; check ok; lint 0.
 
-## 0.0.46 — 2027-01-02 (M4 review 6 sweep: room, sensor and secure-chat application steps)
 ## 0.0.46 — 2027-01-02 (M4 review 6 sweep: room, sensor and secure-chat application steps)
 
 - **Room** (`RoomMesh.app_step`): Ethernet maintain/line-read when `ethernet_interface` → mesh

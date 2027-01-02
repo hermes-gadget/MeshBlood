@@ -258,7 +258,8 @@ impl meshblood.core.SecureChatConsole for ScConsole {
 
 priv struct ScRtc {
     pub time: u32,
-    pub trace: str
+    pub trace: str,
+    pub applied: Vec<meshblood.core.SecureChatRadioBuild>
 }
 
 impl meshblood.core.SecureChatClock for ScRtc {
@@ -270,6 +271,7 @@ impl meshblood.core.SecureChatClock for ScRtc {
 }
 
 impl meshblood.core.SecureChatAppPlatform for ScRtc {
+    fn apply_radio(mut c: Self, config: meshblood.core.SecureChatRadioBuild) { c.applied.push(config) }
     fn rtc_tick(mut c: Self) { c.trace.push("tick ") }
     fn watchdog_loop(mut c: Self) { c.trace.push("watchdog ") }
 }
@@ -294,10 +296,14 @@ priv struct ScRig {
 }
 
 priv fn sc_rig_with(move fs: ScFs, move con: ScConsole, rng_next: u32, clock: u64, rtc_time: u32) -> ScRig {
+    sc_radio_rig(move fs, move con, rng_next, clock, rtc_time, meshblood.core.SecureChatRadioBuild.new())
+}
+
+priv fn sc_radio_rig(move fs: ScFs, move con: ScConsole, rng_next: u32, clock: u64, rtc_time: u32, build: meshblood.core.SecureChatRadioBuild) -> ScRig {
     let id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(sc_seed_of(9u8))
-    let rtc: ScRtc = ScRtc { time: rtc_time, trace: "" }
+    let rtc: ScRtc = ScRtc { time: rtc_time, trace: "", applied: [] }
     let air: ScAirtime = ScAirtime { per_byte: 2u32 }
-    let app: meshblood.core.SecureChatMesh<ScFs, ScRtc, ScConsole> = meshblood.core.SecureChatMesh.new(move fs, move rtc, move con)
+    let app: meshblood.core.SecureChatMesh<ScFs, ScRtc, ScConsole> = meshblood.core.SecureChatMesh.new_with_radio(move fs, move rtc, move con, build)
     let role = meshblood.core.SecureChatRole.new(move id, move MockRng.new(rng_next), move MockClock.new(clock), move MockManager.new(), move air, move app)
     let mesh: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(meshblood.routing.SimpleMeshTables.new())
     let mid: meshblood.core.LocalIdentity = role.chat.self_id.clone()
@@ -404,6 +410,48 @@ priv fn sc_host_rx_delay<H: meshblood.core.DispatcherHost>(h: H, score: f32, air
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────
+
+priv fn sc_check_radio(move rig: ScRig, freq: f32, bw: f32, sf: u8, cr: u8, tx: i8) {
+    rig.role.advert_on_boot = false
+    let node = meshblood.core.SecureChatNode.new(move rig.role, meshblood.routing.SimpleMeshTables.new(), MockRadio.new())
+    meshblood.core.SecureChatNode.begin(mut node)
+    assert(node.host.role.get_freq_pref() == freq && node.host.role.get_tx_power_pref() == tx)
+    assert(node.host.role.chat.app.rtc.applied.len() == 1u64)
+    let config = node.host.role.chat.app.rtc.applied[0u64]
+    assert(config.freq_mhz == freq && config.bw_khz == bw)
+    assert(config.sf == sf && config.cr == cr && config.tx_power_dbm == tx)
+}
+
+priv fn sc_first_radio(build: meshblood.core.SecureChatRadioBuild) -> ScRig {
+    sc_radio_rig(move ScFs.new(), move sc_console_enter(), 1u32, 1000u64, 1700000000u32, build)
+}
+
+test "secure_chat: startup applies fallback, PlatformIO, station_g2 and heltec_v4 radio profiles" {
+    let build = meshblood.core.SecureChatRadioBuild.new()
+    sc_check_radio(move sc_first_radio(build), 915.0f32, 250.0f32, 10u8, 5u8, 20i8)
+    build.freq_mhz = 869.618f32
+    build.bw_khz = 62.5f32
+    build.sf = 8u8
+    sc_check_radio(move sc_first_radio(build), 869.618f32, 62.5f32, 8u8, 5u8, 20i8)
+    build.tx_power_dbm = 7i8
+    sc_check_radio(move sc_first_radio(build), 869.618f32, 62.5f32, 8u8, 5u8, 7i8)
+    build.tx_power_dbm = 10i8
+    sc_check_radio(move sc_first_radio(build), 869.618f32, 62.5f32, 8u8, 5u8, 10i8)
+}
+
+test "secure_chat: saved frequency and power override build while bandwidth SF and CR stay fixed" {
+    let rig = sc_rig()
+    rig.role.chat.app.prefs.freq = 433.5f32
+    rig.role.chat.app.prefs.tx_power_dbm = 17i8
+    assert(meshblood.core.SecureChatRole.save_prefs(mut rig.role))
+    let fs = sc_fs_clone(rig.role.chat.app.fs)
+    let build = meshblood.core.SecureChatRadioBuild {
+        freq_mhz: 869.618f32, bw_khz: 62.5f32, sf: 8u8, cr: 7u8, tx_power_dbm: 7i8
+    }
+    let restored = sc_radio_rig(move fs, move sc_console_enter(), 1u32, 1000u64, 1700000000u32, build)
+    assert(restored.role.chat.app.prefs.freq == 869.618f32 && restored.role.chat.app.prefs.tx_power_dbm == 7i8)
+    sc_check_radio(move restored, 433.5f32, 62.5f32, 8u8, 7u8, 17i8)
+}
 
 test "secure_chat: defaults, relative time, UTC clock text, numeric prefixes and the prefs image" {
     let p: meshblood.core.SecureChatPrefs = meshblood.core.SecureChatPrefs.new()
@@ -1158,13 +1206,18 @@ test "secure_chat: disabled boot advert leaves the node queue empty" {
 }
 
 test "secure_chat: node begin adopts its identity, host airtime policy follows prefs, radio advert becomes a contact" {
-    let app: meshblood.core.SecureChatMesh<ScFs, ScRtc, ScConsole> = meshblood.core.SecureChatMesh.new(ScFs.new(), ScRtc { time: 1700000000u32, trace: "" }, sc_console_enter())
+    let app: meshblood.core.SecureChatMesh<ScFs, ScRtc, ScConsole> = meshblood.core.SecureChatMesh.new(ScFs.new(), ScRtc { time: 1700000000u32, trace: "", applied: [] }, sc_console_enter())
     let nid: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.from_seed(sc_seed_of(9u8))
     let air: ScAirtime = ScAirtime { per_byte: 2u32 }
     let role = meshblood.core.SecureChatRole.new(move nid, move MockRng.new(9u32), move MockClock.new(1000u64), move MockManager.new(), move air, move app)
     let node = meshblood.core.SecureChatNode.new(move role, meshblood.routing.SimpleMeshTables.new(), MockRadio.new())
     meshblood.core.SecureChatNode.begin(mut node)
     assert(sc_bytes_eq(node.host.mesh.self_id.pub_key, node.host.role.chat.self_id.pub_key))
+    // The original constructor supplies the C++ fallbacks without a build argument.
+    assert(node.host.role.chat.app.rtc.applied.len() == 1u64)
+    let startup = node.host.role.chat.app.rtc.applied[0u64]
+    assert(startup.freq_mhz == 915.0f32 && startup.bw_khz == 250.0f32)
+    assert(startup.sf == 10u8 && startup.cr == 5u8 && startup.tx_power_dbm == 20i8)
 
     // MyMesh::getAirtimeBudgetFactor returns prefs.airtime_factor; calcRxDelay is 0.
     node.host.role.chat.app.prefs.airtime_factor = 2.0f32

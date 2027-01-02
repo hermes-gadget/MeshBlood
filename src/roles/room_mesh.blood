@@ -560,16 +560,35 @@ pub fn RoomMesh.new_with_options<F: meshblood.core.FileStore + RoomFileOps, B: R
         guest_password, default_flood_scope_name, RoomRadioBuild.new())
 }
 
-// MyMesh constructor flags. An undefined boost override differs from explicit zero.
-@derive(Copy)
+// Build inputs, not persisted state. new() uses the role's C++ #ifndef defaults.
+// Empty name/admin inputs retain those defaults. Pass deployment values at construction.
 pub struct RoomRadioBuild {
+    pub freq_mhz: f32,
+    pub bw_khz: f32,
+    pub sf: u8,
+    pub cr: u8,
+    pub tx_power_dbm: i8,
+    pub advert_name: str,
+    pub advert_lat: f64,
+    pub advert_lon: f64,
+    pub admin_password: str,
+    // ROOM_PASSWORD, including an explicitly empty definition.
+    pub room_password: Option<str>,
     pub use_sx1262: bool,
     pub use_sx1268: bool,
-    pub sx126x_rx_boosted_gain: Option<u8>
+    // An undefined boost override differs from explicit zero.
+    pub sx126x_rx_boosted_gain: Option<u8>,
 }
 
 pub fn RoomRadioBuild.new() -> RoomRadioBuild {
-    RoomRadioBuild { use_sx1262: false, use_sx1268: false, sx126x_rx_boosted_gain: Option.None }
+    RoomRadioBuild {
+        freq_mhz: ROOM_LORA_FREQ, bw_khz: ROOM_LORA_BW,
+        sf: ROOM_LORA_SF, cr: ROOM_LORA_CR, tx_power_dbm: ROOM_LORA_TX_POWER,
+        advert_name: ROOM_ADVERT_NAME, advert_lat: 0.0f64, advert_lon: 0.0f64,
+        admin_password: ROOM_ADMIN_PASSWORD,
+        room_password: Option.None,
+        use_sx1262: false, use_sx1268: false, sx126x_rx_boosted_gain: Option.None,
+    }
 }
 
 // Seed defaults here so begin loads saved preferences over the build selection.
@@ -585,11 +604,11 @@ pub fn RoomMesh.new_with_radio_build<F: meshblood.core.FileStore + RoomFileOps, 
     radio.rx_delay_base = 0.0f32
     radio.tx_delay_factor = 0.5f32
     radio.direct_tx_delay_factor = 0.2f32
-    radio.freq = ROOM_LORA_FREQ
-    radio.sf = ROOM_LORA_SF
-    radio.bw = ROOM_LORA_BW
-    radio.cr = ROOM_LORA_CR
-    radio.tx_power_dbm = ROOM_LORA_TX_POWER
+    radio.freq = build.freq_mhz
+    radio.sf = build.sf
+    radio.bw = build.bw_khz
+    radio.cr = build.cr
+    radio.tx_power_dbm = build.tx_power_dbm
     radio.interference_threshold = 0u8
     radio.cad_enabled = 0u8
     if build.use_sx1262 || build.use_sx1268 {
@@ -607,12 +626,23 @@ pub fn RoomMesh.new_with_radio_build<F: meshblood.core.FileStore + RoomFileOps, 
     p.gps.values.gps_enabled = 0u8
     p.gps.values.gps_interval = 0u32
     p.gps.values.advert_loc_policy = meshblood.core.ADVERT_LOC_PREFS
-    p.gps.node_lat = 0.0f64
-    p.gps.node_lon = 0.0f64
+    p.gps.node_lat = build.advert_lat
+    p.gps.node_lon = build.advert_lon
     p.power.adc_multiplier = 0.0f32
-    meshblood.core.str_helper_strncpy(mut p.node_name, ROOM_ADVERT_NAME)
-    meshblood.core.str_helper_strncpy(mut p.password, ROOM_ADMIN_PASSWORD)
-    if guest_password.len() > 0u64 {
+    if build.advert_name.is_empty() {
+        meshblood.core.str_helper_strncpy(mut p.node_name, ROOM_ADVERT_NAME)
+    } else {
+        meshblood.core.str_helper_strncpy(mut p.node_name, build.advert_name)
+    }
+    if build.admin_password.is_empty() {
+        meshblood.core.str_helper_strncpy(mut p.password, ROOM_ADMIN_PASSWORD)
+    } else {
+        meshblood.core.str_helper_strncpy(mut p.password, build.admin_password)
+    }
+    // The legacy guest_password argument supplies ROOM_PASSWORD only when absent here.
+    if build.room_password is .Some(guest) {
+        meshblood.core.str_helper_strncpy(mut p.guest_password, guest)
+    } else if guest_password.len() > 0u64 {
         meshblood.core.str_helper_strncpy(mut p.guest_password, guest_password)
     }
 

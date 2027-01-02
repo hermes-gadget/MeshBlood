@@ -198,6 +198,7 @@ priv struct CompanionTestPlatform {
     draws: u64,
     build: meshblood.core.CompanionRadioBuild,
     gains: [u8; 3],
+    applied: meshblood.core.RadioPrefs,
     settings: Vec<CompanionTestSetting>,
     gps_available: bool,
     guard_available: bool,
@@ -239,7 +240,6 @@ impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
         id
     }
     fn manufacturer(p: Self) -> str { "Synthetic" }
-    fn max_tx_power(p: Self) -> i8 { 20i8 }
     fn get_epoch(mut p: Self) -> u32 {
         p.trace.push("epoch;")
         p.now
@@ -254,6 +254,7 @@ impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
     fn set_location(mut p: Self, lat: f64, lon: f64) { p.lat = lat
         p.lon = lon }
     fn radio_params_changed(mut p: Self, prefs: meshblood.core.RadioPrefs) {
+        p.applied = prefs
         p.tx = prefs.tx_power_dbm
         p.gains = [prefs.rx_boosted_gain, prefs.radio_fem_rxgain, prefs.radio_fem_txgain]
     }
@@ -408,7 +409,7 @@ priv fn comp_with_serial<Q: meshblood.core.BaseSerialInterface>(move serial: Q, 
     let fs = CompanionTestFs.new()
     let listener = CompanionTestListener { messages: 0u64, queue_size: 0i64, controls: 0u64, confirms: 0u64 }
     let platform = CompanionTestPlatform {
-        candidates: [], draws: 0u64, build: build, gains: [255u8; 3],
+        candidates: [], draws: 0u64, build: build, gains: [255u8; 3], applied: meshblood.core.RadioPrefs.new(),
         settings: [], gps_available: false, guard_available: false, gps_trace: "",
         now: 100u32, lat: 0.0f64, lon: 0.0f64, tx: 0i8, permissions: 0u8,
         adc_default: 2.5f32, adc_effective: 2.5f32, dynamic_prefs: "", dynamic_prefs_tx: 0i8,
@@ -560,6 +561,76 @@ test "companion: timezone CLI uses two decimals only for odd quarter hours" {
     }
     assert n.host.role.chat.app.handle_cli("set tz.offset -13", 0u32) == "Error, must be from -12 to +14"
     assert n.host.role.chat.app.handle_cli("get tz.offset", 0u32) == "> -0.0"
+}
+
+priv fn comp_check_modem(r: meshblood.core.RadioPrefs, freq: f32, bw: f32, sf: u8, cr: u8, tx: i8) {
+    assert(r.freq == freq && r.bw == bw)
+    assert(r.sf == sf && r.cr == cr && r.tx_power_dbm == tx)
+}
+
+priv fn comp_first_radio(build: meshblood.core.CompanionRadioBuild, freq: f32, bw: f32, sf: u8, cr: u8, tx: i8, ceiling: i8) {
+    let serial = comp_serial()
+    let n = comp_with_serial(move serial, build)
+    n.begin("Synthetic")
+    assert(n.host.role.chat.app.max_tx_power_dbm == ceiling)
+    comp_check_modem(n.host.role.chat.app.prefs.get_radio(), freq, bw, sf, cr, tx)
+    comp_check_modem(n.host.role.chat.app.platform.applied, freq, bw, sf, cr, tx)
+    assert(n.host.role.chat.app.platform.dynamic_prefs_tx == tx)
+}
+
+priv fn comp_platformio_radio() -> meshblood.core.CompanionRadioBuild {
+    let build = meshblood.core.CompanionRadioBuild.new()
+    build.freq_mhz = 869.618f32
+    build.bw_khz = 62.5f32
+    build.sf = 8u8
+    build
+}
+
+test "companion: first boot applies fallback, PlatformIO, station_g2 and heltec_v4 radio profiles" {
+    comp_first_radio(meshblood.core.CompanionRadioBuild.new(), 915.0f32, 250.0f32, 10u8, 5u8, 20i8, 20i8)
+    let build = comp_platformio_radio()
+    comp_first_radio(build, 869.618f32, 62.5f32, 8u8, 5u8, 20i8, 20i8)
+    build.tx_power_dbm = 7i8
+    build.max_tx_power_dbm = Option.Some(19i8)
+    comp_first_radio(build, 869.618f32, 62.5f32, 8u8, 5u8, 7i8, 19i8)
+    build.tx_power_dbm = 10i8
+    build.max_tx_power_dbm = Option.Some(22i8)
+    comp_first_radio(build, 869.618f32, 62.5f32, 8u8, 5u8, 10i8, 22i8)
+    build.max_tx_power_dbm = Option.None
+    build.cr = 6u8
+    comp_first_radio(build, 869.618f32, 62.5f32, 8u8, 6u8, 10i8, 10i8)
+}
+
+priv fn comp_saved_radio(build: meshblood.core.CompanionRadioBuild, saved: i8, expected: i8) {
+    let serial = comp_serial()
+    let n = comp_with_serial(move serial, build)
+    let prefs = meshblood.core.companion_default_prefs()
+    let r = prefs.get_radio()
+    r.freq = 433.5f32
+    r.bw = 125.0f32
+    r.sf = 11u8
+    r.cr = 7u8
+    r.tx_power_dbm = saved
+    prefs.set_radio(r)
+    assert(meshblood.core.CompanionDataStore.save_prefs(mut n.host.role.chat.app.fs, mut prefs))
+    n.begin("Synthetic")
+    comp_check_modem(n.host.role.chat.app.prefs.get_radio(), 433.5f32, 125.0f32, 11u8, 7u8, expected)
+    comp_check_modem(n.host.role.chat.app.platform.applied, 433.5f32, 125.0f32, 11u8, 7u8, expected)
+    assert(n.host.role.chat.app.platform.dynamic_prefs_tx == expected)
+}
+
+test "companion: saved modem wins before power is constrained to the effective build range" {
+    let build = comp_platformio_radio()
+    build.tx_power_dbm = 7i8
+    build.max_tx_power_dbm = Option.Some(19i8)
+    comp_saved_radio(build, 17i8, 17i8)
+    comp_saved_radio(build, 24i8, 19i8)
+    comp_saved_radio(build, -12i8, -9i8)
+    build.tx_power_dbm = 10i8
+    build.max_tx_power_dbm = Option.Some(22i8)
+    comp_saved_radio(build, 24i8, 22i8)
+    build.max_tx_power_dbm = Option.None
+    comp_saved_radio(build, 17i8, 10i8)
 }
 
 priv fn comp_check_radio_build(build: meshblood.core.CompanionRadioBuild, boosted: u8, txgain: u8) {

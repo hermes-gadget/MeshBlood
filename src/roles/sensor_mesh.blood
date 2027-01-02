@@ -760,6 +760,39 @@ pub fn SensorMesh.new_with_options<F: meshblood.core.FileStore + SensorFileOps, 
     move self_id: meshblood.core.LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A,
     move rtc: K, move board: B, move sensors: S, move radio_driver: D, move fs: F, move app: P,
     identity_dir: str, default_flood_scope_name: str) -> SensorMesh<F, B, S, K, G, C, M, A, D, P> {
+    SensorMesh.new_with_radio_build(move self_id, move rng, move clock, move mgr, move airtime,
+        move rtc, move board, move sensors, move radio_driver, move fs, move app,
+        identity_dir, default_flood_scope_name, SensorRadioBuild.new())
+}
+
+// Build inputs, not persisted state. new() uses the role's C++ #ifndef defaults.
+// Empty name/admin inputs retain those defaults. Pass deployment values at construction.
+pub struct SensorRadioBuild {
+    pub freq_mhz: f32,
+    pub bw_khz: f32,
+    pub sf: u8,
+    pub cr: u8,
+    pub tx_power_dbm: i8,
+    pub advert_name: str,
+    pub advert_lat: f64,
+    pub advert_lon: f64,
+    pub admin_password: str,
+}
+
+pub fn SensorRadioBuild.new() -> SensorRadioBuild {
+    SensorRadioBuild {
+        freq_mhz: SENSOR_LORA_FREQ, bw_khz: SENSOR_LORA_BW,
+        sf: SENSOR_LORA_SF, cr: SENSOR_LORA_CR, tx_power_dbm: SENSOR_LORA_TX_POWER,
+        advert_name: SENSOR_ADVERT_NAME, advert_lat: 0.0f64, advert_lon: 0.0f64,
+        admin_password: SENSOR_ADMIN_PASSWORD,
+    }
+}
+
+// Seed defaults here so begin loads saved preferences over the build selection.
+pub fn SensorMesh.new_with_radio_build<F: meshblood.core.FileStore + SensorFileOps, B: SensorBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: SensorSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: SensorRadioDriver + meshblood.core.RadioDriverStats, P: SensorApp>(
+    move self_id: meshblood.core.LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A,
+    move rtc: K, move board: B, move sensors: S, move radio_driver: D, move fs: F, move app: P,
+    identity_dir: str, default_flood_scope_name: str, build: SensorRadioBuild) -> SensorMesh<F, B, S, K, G, C, M, A, D, P> {
     // Defaults: SensorMesh::SensorMesh (SensorMesh.cpp 880-923).
     let p: meshblood.core.CliNodePrefs = meshblood.core.CliNodePrefs.new(false)
     let radio: meshblood.core.RadioPrefs = p.custom.fallback.values
@@ -767,11 +800,11 @@ pub fn SensorMesh.new_with_options<F: meshblood.core.FileStore + SensorFileOps, 
     radio.rx_delay_base = 0.0f32
     radio.tx_delay_factor = 0.5f32
     radio.direct_tx_delay_factor = 0.2f32
-    radio.freq = SENSOR_LORA_FREQ
-    radio.sf = SENSOR_LORA_SF
-    radio.bw = SENSOR_LORA_BW
-    radio.cr = SENSOR_LORA_CR
-    radio.tx_power_dbm = SENSOR_LORA_TX_POWER
+    radio.freq = build.freq_mhz
+    radio.sf = build.sf
+    radio.bw = build.bw_khz
+    radio.cr = build.cr
+    radio.tx_power_dbm = build.tx_power_dbm
     radio.interference_threshold = 0u8
     radio.cad_enabled = 0u8
     radio.radio_fem_rxgain = 1u8
@@ -784,10 +817,18 @@ pub fn SensorMesh.new_with_options<F: meshblood.core.FileStore + SensorFileOps, 
     p.gps.values.gps_enabled = 0u8
     p.gps.values.gps_interval = 0u32
     p.gps.values.advert_loc_policy = meshblood.core.ADVERT_LOC_PREFS
-    p.gps.node_lat = 0.0f64
-    p.gps.node_lon = 0.0f64
-    meshblood.core.str_helper_strncpy(mut p.node_name, SENSOR_ADVERT_NAME)
-    meshblood.core.str_helper_strncpy(mut p.password, SENSOR_ADMIN_PASSWORD)
+    p.gps.node_lat = build.advert_lat
+    p.gps.node_lon = build.advert_lon
+    if build.advert_name.is_empty() {
+        meshblood.core.str_helper_strncpy(mut p.node_name, SENSOR_ADVERT_NAME)
+    } else {
+        meshblood.core.str_helper_strncpy(mut p.node_name, build.advert_name)
+    }
+    if build.admin_password.is_empty() {
+        meshblood.core.str_helper_strncpy(mut p.password, SENSOR_ADMIN_PASSWORD)
+    } else {
+        meshblood.core.str_helper_strncpy(mut p.password, build.admin_password)
+    }
 
     let stack: [i64; 8] = [0i64; 8]
     let mpi: [i64; 24] = [0i64; 24]

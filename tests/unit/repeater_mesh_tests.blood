@@ -280,6 +280,10 @@ priv struct RpTestRadio {
     pub params_calls: u32,
     pub tx_power: i8,
     pub last_freq: f32,
+    pub last_bw: f32,
+    pub last_sf: u8,
+    pub last_cr: u8,
+    pub tx_calls: u32,
     pub side_calls: u32,
     pub side_sfs: [u8; 4],
     pub side_num: u8,
@@ -292,6 +296,7 @@ pub fn RpTestRadio.new() -> RpTestRadio {
         gain_calls: 0u32, accept_gain: true, rx_gain: false,
         rssi: -80.0f32, snr: 6.0f32, recv: 0u32, sent: 0u32, errors: 0u32,
         resets: 0u32, params_calls: 0u32, tx_power: 20i8, last_freq: 0.0f32,
+        last_bw: 0.0f32, last_sf: 0u8, last_cr: 0u8, tx_calls: 0u32,
         side_calls: 0u32, side_sfs: [0u8; 4], side_num: 0u8, side_bw: 0.0f32,
         accept_side_config: false,
     }
@@ -299,13 +304,16 @@ pub fn RpTestRadio.new() -> RpTestRadio {
 
 impl meshblood.core.RepeaterRadioDriver for RpTestRadio {
     fn set_params(mut d: Self, freq: f32, bw: f32, sf: u8, cr: u8) {
-        let _ = bw
-        let _ = sf
-        let _ = cr
+        d.last_bw = bw
+        d.last_sf = sf
+        d.last_cr = cr
         d.params_calls += 1u32
         d.last_freq = freq
     }
-    fn set_tx_power(mut d: Self, dbm: i8) { d.tx_power = dbm }
+    fn set_tx_power(mut d: Self, dbm: i8) {
+        d.tx_calls += 1u32
+        d.tx_power = dbm
+    }
     fn set_rx_boosted_gain_mode(mut d: Self, enable: bool) -> bool {
         d.gain_calls += 1u32
         d.rx_gain = enable
@@ -2248,4 +2256,94 @@ test "repeater: disabling startup advert leaves periodic timers independent" {
     rp_pass(mut a, 17001u64)
     assert(a.host.role.pending_sends.len() == 0u64 && a.host.role.mgr.out_packets.len() == 0u64)
     assert(a.platform.radio.send_started.len() == 0u64)
+}
+
+// Check the effective settings and the actual advert queued by production startup.
+priv fn rp_check_build_boot(build: meshblood.core.RepeaterRadioBuild, move fs: RpTestFs,
+    freq: f32, bw: f32, sf: u8, cr: u8, tx: i8, name: str, lat: f64, lon: f64, admin: str) {
+    let role = meshblood.core.RepeaterMesh.new_with_radio_build(move rp_self_id(), move MockRng.new(1u32), move MockClock.new(1000u64),
+        move MockManager.new(), move RpTestAirtime.new(), move RpTestRtc.new(1700000000u32), move RpTestBoard.new(),
+        move RpTestSensors.new(), move RpTestRadio.new(), move fs, move meshblood.core.NullBridge.new(),
+        meshblood.core.REPEATER_BRIDGE_NONE, meshblood.core.REPEATER_MAX_NEIGHBOURS, "/identity", "", build)
+    let mesh = meshblood.core.Mesh.new(meshblood.routing.SimpleMeshTables.new())
+    mesh.self_id = rp_self_id()
+    let d = meshblood.core.Dispatcher.new(0u64)
+    let host = meshblood.core.RepeaterHost.new(move role, move mesh)
+    let radio = MockRadio.new()
+    meshblood.core.RepeaterHost.begin(mut host, mut d, mut radio)
+    let values = host.role.prefs.custom.fallback.values
+    assert(values.freq == freq && values.bw == bw)
+    assert(values.sf == sf && values.cr == cr && values.tx_power_dbm == tx)
+    assert(host.role.radio_driver.params_calls == 1u32 && host.role.radio_driver.tx_calls == 1u32)
+    assert(host.role.radio_driver.last_freq == freq && host.role.radio_driver.last_bw == bw)
+    assert(host.role.radio_driver.last_sf == sf && host.role.radio_driver.last_cr == cr)
+    assert(host.role.radio_driver.tx_power == tx)
+    assert(meshblood.core.repeater_cstr(host.role.prefs.node_name) == name)
+    assert(host.role.prefs.gps.node_lat == lat && host.role.prefs.gps.node_lon == lon)
+    assert(meshblood.core.repeater_cstr(host.role.prefs.password) == admin)
+    assert(host.role.mgr.out_packets.len() == 1u64)
+    let pkt = host.role.mgr.out_packets[0u64].clone()
+    assert(pkt.payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT && pkt.payload_len.to_u64() > 100u64)
+    let end = pkt.payload_len.to_u64()
+    let parser = meshblood.core.AdvertDataParser.new(pkt.payload[100u64..end], (end - 100u64).to_u8())
+    assert(parser.is_valid() && parser.get_type() == meshblood.core.ADV_TYPE_REPEATER)
+    assert(parser.has_name() && parser.name_len() == name.len())
+    for i in 0u64..name.len() { assert(parser.name_byte(i) == name.byte(i)) }
+    assert(parser.get_lat() == lat && parser.get_lon() == lon)
+}
+
+test "repeater: fallback and PlatformIO radio profiles reach the driver and boot advert" {
+    let build = meshblood.core.RepeaterRadioBuild.new()
+    rp_check_build_boot(build, move RpTestFs.new(), 915.0f32, 250.0f32, 10u8, 5u8, 20i8,
+        "repeater", 0.0f64, 0.0f64, "password")
+    build.freq_mhz = 869.618f32
+    build.bw_khz = 62.5f32
+    build.sf = 8u8
+    build.advert_name = ""
+    build.admin_password = ""
+    rp_check_build_boot(build, move RpTestFs.new(), 869.618f32, 62.5f32, 8u8, 5u8, 20i8,
+        "repeater", 0.0f64, 0.0f64, "password")
+    // Apply the Station G2 repeater inputs to this role, then the Heltec V4 inputs.
+    build.use_sx1262 = true
+    build.sx126x_rx_boosted_gain = Option.Some(0u8)
+    build.tx_power_dbm = 7i8
+    build.advert_name = "Station G2 Repeater"
+    build.advert_lat = 0.0f64
+    build.advert_lon = 0.0f64
+    build.admin_password = "password"
+    rp_check_build_boot(build, move RpTestFs.new(), 869.618f32, 62.5f32, 8u8, 5u8, 7i8,
+        "Station G2 Repeater", 0.0f64, 0.0f64, "password")
+    build.tx_power_dbm = 10i8
+    build.advert_name = "Heltec Repeater"
+    rp_check_build_boot(build, move RpTestFs.new(), 869.618f32, 62.5f32, 8u8, 5u8, 10i8,
+        "Heltec Repeater", 0.0f64, 0.0f64, "password")
+}
+
+test "repeater: saved radio and identity override build inputs before the first advert" {
+    let build = meshblood.core.RepeaterRadioBuild.new()
+    build.freq_mhz = 869.618f32
+    build.bw_khz = 62.5f32
+    build.sf = 8u8
+    build.cr = 6u8
+    build.tx_power_dbm = 7i8
+    build.advert_name = "Build node"
+    build.advert_lat = 51.5f64
+    build.advert_lon = -1.25f64
+    build.admin_password = "test-admin"
+    rp_check_build_boot(build, move RpTestFs.new(), 869.618f32, 62.5f32, 8u8, 6u8, 7i8,
+        "Build node", 51.5f64, -1.25f64, "test-admin")
+    let previous = rp_rig()
+    previous.role.prefs.custom.fallback.values.freq = 433.5f32
+    previous.role.prefs.custom.fallback.values.bw = 125.0f32
+    previous.role.prefs.custom.fallback.values.sf = 9u8
+    previous.role.prefs.custom.fallback.values.cr = 7u8
+    previous.role.prefs.custom.fallback.values.tx_power_dbm = 13i8
+    meshblood.core.str_helper_strncpy(mut previous.role.prefs.node_name, "Saved node")
+    previous.role.prefs.gps.node_lat = -33.25f64
+    previous.role.prefs.gps.node_lon = 151.5f64
+    meshblood.core.str_helper_strncpy(mut previous.role.prefs.password, "saved-admin")
+    let fs = RpTestFs.new()
+    assert(meshblood.core.CommonCli.save_prefs(mut previous.role.prefs, mut fs))
+    rp_check_build_boot(build, move fs, 433.5f32, 125.0f32, 9u8, 7u8, 13i8,
+        "Saved node", -33.25f64, 151.5f64, "saved-admin")
 }

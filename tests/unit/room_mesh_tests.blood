@@ -242,6 +242,10 @@ priv struct RmTestRadio {
     pub params_calls: u32,
     pub tx_power: i8,
     pub last_freq: f32,
+    pub last_bw: f32,
+    pub last_sf: u8,
+    pub last_cr: u8,
+    pub tx_calls: u32,
 }
 
 pub fn RmTestRadio.new() -> RmTestRadio {
@@ -249,18 +253,22 @@ pub fn RmTestRadio.new() -> RmTestRadio {
         gain_calls: 0u32, accept_gain: true, rx_gain: false,
         rssi: -80.0f32, snr: 6.0f32, recv: 0u32, sent: 0u32, errors: 0u32,
         resets: 0u32, params_calls: 0u32, tx_power: 20i8, last_freq: 0.0f32,
+        last_bw: 0.0f32, last_sf: 0u8, last_cr: 0u8, tx_calls: 0u32,
     }
 }
 
 impl meshblood.core.RoomRadioDriver for RmTestRadio {
     fn set_params(mut d: Self, freq: f32, bw: f32, sf: u8, cr: u8) {
-        let _ = bw
-        let _ = sf
-        let _ = cr
+        d.last_bw = bw
+        d.last_sf = sf
+        d.last_cr = cr
         d.params_calls += 1u32
         d.last_freq = freq
     }
-    fn set_tx_power(mut d: Self, dbm: i8) { d.tx_power = dbm }
+    fn set_tx_power(mut d: Self, dbm: i8) {
+        d.tx_calls += 1u32
+        d.tx_power = dbm
+    }
     fn set_rx_boosted_gain_mode(mut d: Self, enable: bool) -> bool {
         d.gain_calls += 1u32
         d.rx_gain = enable
@@ -1669,4 +1677,108 @@ test "room app: loop order, independent feature gates and one boot advert" {
     assert(n.host.role.mgr.out_packets.len() == 1u64 && n.host.role.mgr.out_next == 0u64)
     assert(n.host.role.mgr.out_sched[0u64] == 17000u64)
     assert(n.host.role.mgr.out_packets[0u64].payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT)
+}
+
+// Check the effective settings and the actual advert queued by production startup.
+priv fn rm_check_build_boot(build: meshblood.core.RoomRadioBuild, move fs: RmTestFs, legacy_guest: str,
+    freq: f32, bw: f32, sf: u8, cr: u8, tx: i8, name: str, lat: f64, lon: f64, admin: str, guest: str) {
+    let role = meshblood.core.RoomMesh.new_with_radio_build(move rm_self_id(), move MockRng.new(1u32),
+        move MockClock.new(1000u64), move MockManager.new(), move RmTestAirtime.new(),
+        move RmTestRtc.new(1700000000u32), move RmTestBoard.new(), move RmTestSensors.new(),
+        move RmTestRadio.new(), move fs, meshblood.core.ROOM_MAX_UNSYNCED_POSTS, "/identity",
+        legacy_guest, "", build)
+    let mesh = meshblood.core.Mesh.new(meshblood.routing.SimpleMeshTables.new())
+    mesh.self_id = rm_self_id()
+    let d = meshblood.core.Dispatcher.new(0u64)
+    let host = meshblood.core.MeshNodeHost.new(move role, move mesh)
+    let platform = RmAppPlatform { eth: RoleTestEthernet.new(), radio: MockRadio.new() }
+    let n = meshblood.core.MeshNode.new(move host, move d, move platform)
+    meshblood.core.RoomMesh.start(mut n)
+    let values = n.host.role.prefs.custom.fallback.values
+    assert(values.freq == freq && values.bw == bw)
+    assert(values.sf == sf && values.cr == cr && values.tx_power_dbm == tx)
+    assert(n.host.role.radio_driver.params_calls == 1u32 && n.host.role.radio_driver.tx_calls == 1u32)
+    assert(n.host.role.radio_driver.last_freq == freq && n.host.role.radio_driver.last_bw == bw)
+    assert(n.host.role.radio_driver.last_sf == sf && n.host.role.radio_driver.last_cr == cr)
+    assert(n.host.role.radio_driver.tx_power == tx)
+    assert(meshblood.core.room_cstr(n.host.role.prefs.node_name) == name)
+    assert(n.host.role.prefs.gps.node_lat == lat && n.host.role.prefs.gps.node_lon == lon)
+    assert(meshblood.core.room_cstr(n.host.role.prefs.password) == admin)
+    assert(meshblood.core.room_cstr(n.host.role.prefs.guest_password) == guest)
+    assert(n.host.role.mgr.out_packets.len() == 1u64)
+    let pkt = n.host.role.mgr.out_packets[0u64].clone()
+    assert(pkt.payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT && pkt.payload_len.to_u64() > 100u64)
+    let end = pkt.payload_len.to_u64()
+    let parser = meshblood.core.AdvertDataParser.new(pkt.payload[100u64..end], (end - 100u64).to_u8())
+    assert(parser.is_valid() && parser.get_type() == meshblood.core.ADV_TYPE_ROOM)
+    assert(parser.has_name() && parser.name_len() == name.len())
+    for i in 0u64..name.len() { assert(parser.name_byte(i) == name.byte(i)) }
+    assert(parser.get_lat() == lat && parser.get_lon() == lon)
+}
+
+test "room: fallback and PlatformIO radio profiles reach the driver and boot advert" {
+    let build = meshblood.core.RoomRadioBuild.new()
+    rm_check_build_boot(build, move RmTestFs.new(), "", 915.0f32, 250.0f32, 10u8, 5u8, 20i8,
+        "Test BBS", 0.0f64, 0.0f64, "password", "")
+    build.freq_mhz = 869.618f32
+    build.bw_khz = 62.5f32
+    build.sf = 8u8
+    build.advert_name = ""
+    build.admin_password = ""
+    rm_check_build_boot(build, move RmTestFs.new(), "", 869.618f32, 62.5f32, 8u8, 5u8, 20i8,
+        "Test BBS", 0.0f64, 0.0f64, "password", "")
+    // Apply the Station G2 repeater inputs to this role, then the Heltec V4 inputs.
+    build.use_sx1262 = true
+    build.sx126x_rx_boosted_gain = Option.Some(0u8)
+    build.tx_power_dbm = 7i8
+    build.advert_name = "Station G2 Repeater"
+    build.advert_lat = 0.0f64
+    build.advert_lon = 0.0f64
+    build.admin_password = "password"
+    rm_check_build_boot(build, move RmTestFs.new(), "", 869.618f32, 62.5f32, 8u8, 5u8, 7i8,
+        "Station G2 Repeater", 0.0f64, 0.0f64, "password", "")
+    build.tx_power_dbm = 10i8
+    build.advert_name = "Heltec Room"
+    rm_check_build_boot(build, move RmTestFs.new(), "", 869.618f32, 62.5f32, 8u8, 5u8, 10i8,
+        "Heltec Room", 0.0f64, 0.0f64, "password", "")
+}
+
+test "room: saved radio and identity override build inputs before the first advert" {
+    let build = meshblood.core.RoomRadioBuild.new()
+    build.freq_mhz = 869.618f32
+    build.bw_khz = 62.5f32
+    build.sf = 8u8
+    build.cr = 6u8
+    build.tx_power_dbm = 7i8
+    build.advert_name = "Build node"
+    build.advert_lat = 51.5f64
+    build.advert_lon = -1.25f64
+    build.admin_password = "test-admin"
+    build.room_password = Option.Some("test-guest")
+    rm_check_build_boot(build, move RmTestFs.new(), "", 869.618f32, 62.5f32, 8u8, 6u8, 7i8,
+        "Build node", 51.5f64, -1.25f64, "test-admin", "test-guest")
+    let previous = rm_rig()
+    previous.role.prefs.custom.fallback.values.freq = 433.5f32
+    previous.role.prefs.custom.fallback.values.bw = 125.0f32
+    previous.role.prefs.custom.fallback.values.sf = 9u8
+    previous.role.prefs.custom.fallback.values.cr = 7u8
+    previous.role.prefs.custom.fallback.values.tx_power_dbm = 13i8
+    meshblood.core.str_helper_strncpy(mut previous.role.prefs.node_name, "Saved node")
+    previous.role.prefs.gps.node_lat = -33.25f64
+    previous.role.prefs.gps.node_lon = 151.5f64
+    meshblood.core.str_helper_strncpy(mut previous.role.prefs.password, "saved-admin")
+    meshblood.core.str_helper_strncpy(mut previous.role.prefs.guest_password, "saved-guest")
+    let fs = RmTestFs.new()
+    assert(meshblood.core.CommonCli.save_prefs(mut previous.role.prefs, mut fs))
+    rm_check_build_boot(build, move fs, "", 433.5f32, 125.0f32, 9u8, 7u8, 13i8,
+        "Saved node", -33.25f64, 151.5f64, "saved-admin", "saved-guest")
+}
+
+test "room: absent ROOM_PASSWORD retains the legacy argument but explicit empty clears it" {
+    let build = meshblood.core.RoomRadioBuild.new()
+    rm_check_build_boot(build, move RmTestFs.new(), "old-guest", 915.0f32, 250.0f32, 10u8, 5u8, 20i8,
+        "Test BBS", 0.0f64, 0.0f64, "password", "old-guest")
+    build.room_password = Option.Some("")
+    rm_check_build_boot(build, move RmTestFs.new(), "old-guest", 915.0f32, 250.0f32, 10u8, 5u8, 20i8,
+        "Test BBS", 0.0f64, 0.0f64, "password", "")
 }

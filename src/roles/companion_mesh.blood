@@ -143,7 +143,6 @@ pub trait CompanionPlatform {
     // A fresh radio_new_identity() per call, independent of the chat/BLE RNG.
     fn radio_new_identity(mut p: Self) -> meshblood.core.LocalIdentity;
     fn manufacturer(p: Self) -> str;
-    fn max_tx_power(p: Self) -> i8;
     fn get_epoch(mut p: Self) -> u32;
     fn set_epoch(mut p: Self, epoch: u32);
     fn set_location(mut p: Self, lat: f64, lon: f64);
@@ -277,6 +276,7 @@ pub struct CompanionMesh<F: meshblood.core.FileStore + CompanionFileOps + Discar
     pub listener: L,
     pub listen: bool,
     pub platform: P,
+    pub max_tx_power_dbm: i8,
     pub prefs: meshblood.core.NodePrefs,
     pub features: CompanionFeatures,
     // DEFAULT_FLOOD_SCOPE_NAME; empty means the build supplies no default.
@@ -346,6 +346,13 @@ pub struct CompanionMesh<F: meshblood.core.FileStore + CompanionFileOps + Discar
 // MyMesh.cpp constructor inputs. None means the macro is undefined, not zero.
 @derive(Copy)
 pub struct CompanionRadioBuild {
+    pub freq_mhz: f32,
+    pub bw_khz: f32,
+    pub sf: u8,
+    pub cr: u8,
+    pub tx_power_dbm: i8,
+    // MyMesh.h: absent MAX_LORA_TX_POWER inherits the selected LORA_TX_POWER.
+    pub max_tx_power_dbm: Option<i8>,
     pub use_sx1262: bool,
     pub use_sx1268: bool,
     pub sx126x_rx_boosted_gain: Option<u8>,
@@ -354,6 +361,8 @@ pub struct CompanionRadioBuild {
 
 pub fn CompanionRadioBuild.new() -> CompanionRadioBuild {
     CompanionRadioBuild {
+        freq_mhz: 915.0f32, bw_khz: 250.0f32, sf: 10u8, cr: 5u8,
+        tx_power_dbm: 20i8, max_tx_power_dbm: Option.None,
         use_sx1262: false, use_sx1268: false,
         sx126x_rx_boosted_gain: Option.None, radio_fem_txgain: Option.None
     }
@@ -366,11 +375,11 @@ pub fn companion_default_prefs() -> meshblood.core.NodePrefs {
 priv fn companion_build_prefs(build: CompanionRadioBuild) -> meshblood.core.NodePrefs {
     let p = meshblood.core.NodePrefs.new()
     let r = p.get_radio()
-    r.freq = 915.0f32
-    r.bw = 250.0f32
-    r.sf = 10u8
-    r.cr = 5u8
-    r.tx_power_dbm = 20i8
+    r.freq = build.freq_mhz
+    r.bw = build.bw_khz
+    r.sf = build.sf
+    r.cr = build.cr
+    r.tx_power_dbm = build.tx_power_dbm
     r.airtime_factor = 1.0f32
     r.tx_delay_factor = 0.5f32
     r.direct_tx_delay_factor = 0.2f32
@@ -386,10 +395,11 @@ priv fn companion_build_prefs(build: CompanionRadioBuild) -> meshblood.core.Node
 }
 
 pub fn CompanionMesh.new<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(move store: CompanionDataStore, move fs: F, move serial: Q, move listener: L, move platform: P) -> CompanionMesh<F, Q, L, P> {
-    let prefs = companion_build_prefs(platform.radio_build())
+    let build = platform.radio_build()
+    let prefs = companion_build_prefs(build)
     CompanionMesh {
         store: store, fs: fs, serial: serial, listener: listener, listen: true, platform: platform,
-        prefs: prefs,
+        prefs: prefs, max_tx_power_dbm: build.max_tx_power_dbm ?? build.tx_power_dbm,
         features: CompanionFeatures {
             pin_buzzer: false, wifi_interface: false, wifi_rp2040: false, display_class: false,
             usb_interface: false, ethernet_interface: false, hardware_serial: false,
@@ -1574,7 +1584,7 @@ priv fn companion_begin_mesh<G: meshblood.core.Rng, C: meshblood.core.Millisecon
     r.bw = std.num.clamp(r.bw, 7.8f32, 500.0f32)
     r.sf = std.num.clamp(r.sf, 5u8, 12u8)
     r.cr = std.num.clamp(r.cr, 5u8, 8u8)
-    r.tx_power_dbm = std.num.clamp(r.tx_power_dbm, -9i8, n.host.role.chat.app.platform.max_tx_power())
+    r.tx_power_dbm = std.num.clamp(r.tx_power_dbm, -9i8, n.host.role.chat.app.max_tx_power_dbm)
     n.host.role.chat.app.prefs.set_radio(r)
     let mult: f32 = std.num.clamp(n.host.role.chat.app.prefs.companion.adc_multiplier, 0.0f32, 10.0f32)
     let adc: bool = n.host.role.chat.app.platform.adc_multiplier(mult)
@@ -1839,7 +1849,7 @@ pub fn CompanionNode.handle_cmd_frame<G: meshblood.core.Rng, C: meshblood.core.M
     if cmd == CMD_APP_START && len >= 8u64 {
         n.host.role.chat.app.iter_started = false
         let p = n.host.role.chat.app.prefs.get_radio()
-        let max: u8 = n.host.role.chat.app.platform.max_tx_power().to_u8()
+        let max: u8 = n.host.role.chat.app.max_tx_power_dbm.to_u8()
         let b = std.bytes.Bytes.new()
         b.push_bytes([RESP_CODE_SELF_INFO, meshblood.core.ADV_TYPE_CHAT, p.tx_power_dbm.to_u8(), max])
         b.push_bytes(n.host.mesh.self_id.pub_key)
@@ -2459,7 +2469,7 @@ pub fn CompanionNode.handle_radio_cmd<G: meshblood.core.Rng, C: meshblood.core.M
     }
     if cmd == CMD_SET_RADIO_TX_POWER && len >= 2u64 {
         let power: i8 = f[1u64].to_i8()
-        if power < -9i8 || power > n.host.role.chat.app.platform.max_tx_power() {
+        if power < -9i8 || power > n.host.role.chat.app.max_tx_power_dbm {
             companion_err(mut n.host.role.chat.app.serial, ERR_CODE_ILLEGAL_ARG)
         } else {
             n.host.role.chat.app.prefs.custom.fallback.values.tx_power_dbm = power

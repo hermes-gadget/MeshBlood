@@ -103,13 +103,14 @@ impl meshblood.core.CliBoard for RmTestBoard {
 priv struct RmTestSensors {
     pub has_gps: bool,
     pub legacy_interval: bool,
+    pub legacy_value: Option<str>,
     pub gps_trace: str,
     pub value: str,
     pub emit_sensor: bool,
 }
 
 pub fn RmTestSensors.new() -> RmTestSensors {
-    RmTestSensors { has_gps: false, legacy_interval: false, gps_trace: "", value: "old", emit_sensor: false }
+    RmTestSensors { has_gps: false, legacy_interval: false, legacy_value: Option.None, gps_trace: "", value: "old", emit_sensor: false }
 }
 
 impl meshblood.core.RoomSensors for RmTestSensors {
@@ -142,6 +143,7 @@ impl meshblood.core.CliSensors for RmTestSensors {
         if idx == 0i32 { Option.Some("test") } else { Option.None }
     }
     fn get_setting_value(s: Self, idx: i32) -> Option<str> {
+        if idx == 1i32 && s.legacy_interval { return s.legacy_value.clone() }
         if idx == 0i32 { Option.Some(s.value.clone()) } else { Option.None }
     }
     fn set_setting_value(mut s: Self, key: str, value: str) -> bool {
@@ -1034,6 +1036,7 @@ priv fn rm_gps_rig(interval: u32, guard: bool) -> RmRig {
     let rig = rm_rig()
     rig.role.sensors.has_gps = true
     rig.role.sensors.legacy_interval = true
+    rig.role.sensors.legacy_value = Option.Some("60")
     rig.role.prefs.gps.guard_configured = guard
     rig.role.prefs.gps.values.gps_interval = interval
     rig.role.prefs.gps.values.gps_period = 75u32
@@ -1047,6 +1050,37 @@ priv fn rm_gps_rig(interval: u32, guard: bool) -> RmRig {
     rig.role.prefs.gps.values.gps_period = 1u32
     rig.role.prefs.gps.values.gps_enabled = 0u8
     rig
+}
+
+test "room: GPS feature enables setloc and advert despite disabled CLI options" {
+    let rig = rm_rig()
+    rig.role.env_include_gps = true
+    rig.role.cli.gps_aliases = false
+    rig.role.sensors.has_gps = true
+    rig.role.prefs.gps.node_lat = 1.5f64
+    rig.role.prefs.gps.node_lon = -2.25f64
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "gps setloc") == "OK")
+    assert(rig.role.prefs.gps.node_lat == 0.0f64 && rig.role.prefs.gps.node_lon == 0.0f64)
+    assert(rig.role.fs.has_json)
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "gps advert") == "> prefs")
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "gps advert share") == "OK")
+    assert(rig.role.prefs.gps.values.advert_loc_policy == meshblood.core.ADVERT_LOC_SHARE)
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "gps advert") == "> share")
+}
+
+test "room: disabled GPS feature blocks both aliases despite enabled CLI options" {
+    let rig = rm_rig()
+    rig.role.env_include_gps = false
+    rig.role.cli.gps_aliases = true
+    rig.role.sensors.has_gps = true
+    rig.role.prefs.gps.node_lat = 1.5f64
+    rig.role.prefs.gps.node_lon = -2.25f64
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "gps setloc") == "Unknown command")
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "gps advert") == "Unknown command")
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "gps advert share") == "Unknown command")
+    assert(rig.role.prefs.gps.node_lat == 1.5f64 && rig.role.prefs.gps.node_lon == -2.25f64)
+    assert(rig.role.prefs.gps.values.advert_loc_policy == meshblood.core.ADVERT_LOC_PREFS)
+    assert(!rig.role.fs.has_json)
 }
 
 test "room: GPS startup is disabled by default" {
@@ -1076,6 +1110,22 @@ test "room: GPS startup applies preferences without the legacy setting" {
     rig.role.sensors.legacy_interval = false
     meshblood.core.RoomMesh.begin(mut rig.role)
     assert(rig.role.sensors.gps_trace == "fix=42;period=75;on;")
+}
+
+test "room: GPS startup skips a named interval with no value but still applies preferences" {
+    let rig = rm_gps_rig(300u32, false)
+    rig.role.env_include_gps = true
+    rig.role.sensors.legacy_value = Option.None
+    meshblood.core.RoomMesh.begin(mut rig.role)
+    assert(rig.role.sensors.gps_trace == "fix=42;period=75;on;")
+}
+
+test "room: GPS startup replaces an empty legacy value before applying preferences" {
+    let rig = rm_gps_rig(300u32, false)
+    rig.role.env_include_gps = true
+    rig.role.sensors.legacy_value = Option.Some("")
+    meshblood.core.RoomMesh.begin(mut rig.role)
+    assert(rig.role.sensors.gps_trace == "gps_interval=300;fix=42;period=75;on;")
 }
 
 test "room: GPS startup writes the legacy interval even without GPS hardware" {

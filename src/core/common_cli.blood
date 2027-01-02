@@ -832,6 +832,23 @@ pub fn common_gps_on_clock_set_manually<S: CliSensors>(mut sensors: S, guard_con
     if guard_configured && sensors.has_gps() && sensors.has_guard() { sensors.gps_guard_clock_set_manually() }
 }
 
+// SensorManager::getSettingByKey(key) != NULL: true only when the FIRST matching
+// setting name has a value (getSettingValue(i) is non-null). A matching name
+// whose value is absent is treated the same as a missing key.
+pub fn common_setting_present<S: CliSensors>(sensors: S, key: str) -> bool {
+    let count: i32 = sensors.get_num_settings()
+    let i: i32 = 0i32
+    while i < count {
+        if sensors.get_setting_name(i) is .Some(name) {
+            if name == key {
+                return sensors.get_setting_value(i) is .Some(_)
+            }
+        }
+        i += 1i32
+    }
+    false
+}
+
 pub fn common_gps_apply<P: CommonGpsPrefs, S: CliSensors>(p: P, mut sensors: S, guard_configured: bool) -> bool {
     if !sensors.has_gps() { return false }
     common_gps_apply_guard_reference(p, mut sensors, guard_configured)

@@ -3557,8 +3557,10 @@ with zeroed dispatcher stats (stats-* commands are serial-only upstream, gated o
   and the role ignores them; feature bits stay clear. CLI bridge prefs/commands still work
   through `CommonCli` (build options are runtime `CommonCli` fields).
 - `USE_LR2021` `configSideDetectors`: not translated; callback records and returns false.
-- `ENV_INCLUDE_GPS == 1` `applyGpsPrefs()` and the GPS CLI aliases: the CLI part exists in
-  `CommonCli`; `begin` omits the sensor apply (M5).
+- `ENV_INCLUDE_GPS == 1` `applyGpsPrefs()` and the GPS CLI aliases: host-tested startup policy —
+  `RepeaterMesh.begin` (flag `env_include_gps`) writes the legacy `gps_interval` setting when the
+  sensor exposes a value for it (including zero), then `common_gps_apply`; the role CLI derives
+  `gps_aliases` from the same flag. Physical sensor registry/GPS driver calls are M5.
 - `board.attachDynamicPrefs(_prefs.getCustom())`: M5 board binding.
 - Arduino/SPIFFS/LittleFS/InternalFS specifics, `Serial`, display and `main.cpp`: M5.
 - `MESH_DEBUG*` prints: omitted, as elsewhere in the translation.
@@ -3817,8 +3819,10 @@ the same core with zeroed dispatcher stats (stats-* commands are serial-only ups
   serial command loop, `ENABLE_ADVERT_ON_BOOT`, Ethernet command path, `ui_task`/display,
   external watchdog, `board.onBootComplete`, RTC tick. **M5.**
 - `board.attachDynamicPrefs(_prefs.getCustom())`: **M5 board binding** (omitted in `begin`).
-- `ENV_INCLUDE_GPS == 1` `applyGpsPrefs()` and GPS CLI aliases: the CLI part exists in
-  `CommonCli`; `begin` omits the sensor apply (**M5**).
+- `ENV_INCLUDE_GPS == 1` `applyGpsPrefs()` and GPS CLI aliases: host-tested startup policy —
+  `RoomMesh.begin` (flag `env_include_gps`) writes the legacy `gps_interval` setting when the
+  sensor exposes a value for it (including zero), then `common_gps_apply`; the role CLI derives
+  `gps_aliases` from the same flag. Physical sensor registry/GPS driver calls are M5.
 - `MESH_DEBUG*` prints and `MESH_PACKET_LOGGING` (`logRxRaw`): omitted.
 - Arduino `File::open(...,"a")` platform branches: replaced by whole-file read/write.
 - WiFi/BLE/display/buzzer/serial console specifics: **M5**.
@@ -4479,9 +4483,11 @@ dispatcher stats (stats-* commands are serial-only upstream).
   serial command loop, `ENABLE_ADVERT_ON_BOOT`, `ui_task`/display, external watchdog,
   `sensors.loop()`, `rtc_clock.tick()`: **M5**.
 - `ENV_INCLUDE_GPS == 1` `applyGpsPrefs()` (`sensors.setSettingValue("gps_interval", ..)`,
-  `_prefs.getGpsPrefs()->apply(sensors)`) and the GPS CLI aliases: the CLI part exists in
-  `CommonCli`; `begin` omits the sensor apply (**M5**). GPS telemetry itself only arrives
-  through `SensorSensors.query_sensors` / `gps_lat|lon|alt`.
+  `_prefs.getGpsPrefs()->apply(sensors)`) and the GPS CLI aliases: host-tested startup policy —
+  `SensorMesh.begin` (flag `env_include_gps`) writes the legacy `gps_interval` setting when the
+  sensor exposes a value for it (including zero), then `common_gps_apply`; the role CLI derives
+  `gps_aliases` from the same flag. Physical sensor registry/GPS driver calls are M5. GPS
+  telemetry itself only arrives through `SensorSensors.query_sensors` / `gps_lat|lon|alt`.
 - `board.attachDynamicPrefs(_prefs.getCustom())`: **M5 board binding** (omitted in
   `begin`).
 - `Serial` prints (`get acl` output) and `MESH_DEBUG*` prints: omitted / collected in
@@ -4725,7 +4731,7 @@ matching slice 18's `CompanionMesh`/`CompanionRole`/`CompanionHost` (the host's 
 | `save_contacts(mut h) -> bool` | rewrite `/contacts` from the contacts iterator |
 | `save_prefs(mut h) -> bool` | rewrite `/node_prefs` |
 | `begin(mut h)` | role half of `MyMesh::begin`: mkdir identity dir if absolute, identity, prefs, contacts, `add_channel("Public", PUBLIC_GROUP_PSK)` → `public_idx` |
-| `show_welcome(mut h)` | `===== MeshCore Chat Terminal =====`, blank, `WELCOME  <name>`, hex pubkey, blank, `   (enter 'help' for basic commands)`, blank |
+| `show_welcome(mut h)` | `===== MeshCore Chat Terminal =====`, blank, `WELCOME  <name>`, hex pubkey (followed by exactly one newline, no extra blank line), `   (enter 'help' for basic commands)`, blank |
 | `create_self_advert(mut h, mut m, mut d) -> Option<Packet>` | `createSelfAdvert(node_name, node_lat, node_lon)` via `BaseChatMesh.create_self_advert_at` |
 | `send_self_advert(mut h, mut m, mut d, delay)` | create + `Mesh.send_flood(..., delay, 1)` |
 | `import_card(mut h, mut m, mut d, rest)` | `importCard`: skip spaces, require `meshcore://`, trim trailing junk to last hex char, even length ≤512, `fromHex` into the 256-byte scratch, `import_contact`, then the pending-loopback step (`Mesh.on_recv_packet` + `flush_pending`); otherwise `   error: invalid format` |
@@ -5322,8 +5328,10 @@ functions with mockable platform seams; only the physical peripheral calls remai
   at the upstream startup point (the `begin` pass receives the current millis); `companion_wifi_loop`
   runs each outer pass from `CompanionNode.app_step` (via `r#loop`), not from an M5 interface
   binding — see the review 5 contract update, which supersedes this sentence.
-- **mDNS plan** (`companion_mdns_name`, `companion_mdns_plan`): gated by `features.has_esp_mdns`
-  (default false, upstream `HAS_ESP_MDNS`). Name is `"meshcore_"` + `node_name` with only
+- **mDNS plan** (`companion_mdns_name`, `companion_mdns_plan`): gated by derived
+  `companion_has_esp_mdns(features)` = `wifi_interface && esp_mdns` (source flags
+  `ENABLE_WIFI_INTERFACE`/`ENABLE_ESP_MDNS`; no live `has_esp_mdns` field, upstream
+  `HAS_ESP_MDNS`). Name is `"meshcore_"` + `node_name` with only
   `[A-Za-z0-9_-]` kept, capped at 63 characters total; metadata fields: `node-name`, `firmware-
   version`, `protocol-version` (decimal ver code), `build-date`, `build-time`, service `meshcore`
   tcp on `mdns_tcp_port` (upstream `TCP_PORT`). The plan is a pure host function for the M5
@@ -5716,3 +5724,53 @@ role loops are now production host-tested code:
 - **Docs residue**: obsolete `rescue_dual_interface` field references, bare-`begin` boot advert
   instructions and the old secure-chat setup recipe (`r#loop` + tick) are rewritten in place;
   duplicate CHANGELOG headings removed; provenance wording includes the gate paragraph change.
+## Controller contract update — M4 review 9 fixes (supersedes earlier statements where they conflict)
+
+- **Setting-value presence** (`SensorManager::getSettingByKey` returns `getSettingValue(i)`, and the
+  role headers require it non-null): new shared production helper
+  `common_setting_present(sensors, key) -> bool` in `src/core/common_cli.blood` scans settings and
+  returns true only when the **first matching name** has a `Some` value (`Some("")` counts
+  present; a matching name whose value is absent is treated as a missing key, and later duplicates
+  after an absent first match do not resurrect it). `companion_apply_gps_prefs` and the
+  repeater/room/sensor `begin` GPS blocks use the helper before writing the legacy `gps_interval`
+  setting; GPS preference application still runs when the legacy write is skipped. Tests cover
+  absent value, empty present value, missing name, duplicate-after-absent, positive and zero
+  intervals.
+- **Companion `CMD_SET_CUSTOM_VAR` with `ENV_INCLUDE_GPS`** (`MyMesh.cpp:1858-1877`): the sensor
+  setter is always called and success still replies OK (failure replies `ERR_CODE_ILLEGAL_ARG`),
+  but GPS preference mutation and persistence happen **only when `features.env_include_gps`**:
+  `gps` sets `gps_enabled` from `value[0] == '1'` (empty → 0); `gps_interval` uses a C-`atoi`-
+  compatible parse (`companion_interval_seconds`: skip ASCII whitespace, optional sign, decimal
+  digits until first non-digit, saturate 32-bit signed range, cast to `u32`, clamp to 86,400; so
+  `"-5"` → 86400, `"86401"` → 86400, `" 42xyz"` → 42, `"+7"` → 7, `"abc"`/empty → 0), then
+  `save_prefs`. Tests drive the actual command frame path with `/prefs.json` persistence checks
+  and conversion cases, feature on/off, unrelated names and setter failures.
+- **`ENV_INCLUDE_GPS` CLI aliases**: upstream `CommonCLI.cpp:364-390` gates `gps setloc` and
+  `gps advert` behind the same flag. Repeater, room and sensor command dispatchers now derive
+  `cli.gps_aliases = role.env_include_gps` on every `CommonCli.handle_command` call (the stored
+  `CommonCli.gps_aliases` field is not trusted by roles). Tests exercise both aliases through
+  each role's `handle_command` with the feature enabled and disabled (deliberately conflicting
+  stored option), including guard-reference save and `advert` policy persistence.
+- **Ledger/contract deferral removed**: the six repeater/room/sensor `MyMesh`/`SensorMesh`
+  entries and the three contract passages no longer say `ENV_INCLUDE_GPS` apply is deferred to
+  M5; host startup policy and CLI alias derivation are host-tested, while the physical sensor
+  registry/GPS driver calls remain the M5 binding.
+- **Board configurations**: `env_include_gps` defaults false when `ENV_INCLUDE_GPS` is undefined
+  (root `platformio.ini` defines it only in `[sensor_base]`), but board variants that inherit
+  sensor flags and define `ENV_INCLUDE_GPS=1` (e.g. `variants/heltec_v4/platformio.ini`) select
+  the enabled policy — per-board effective configuration is an M5 binding input.
+- **Secure-chat startup ordering (documented deviation)**: upstream setup applies radio
+  parameters, prints `showWelcome()`, then queues the boot advert. `SecureChatNode.begin` creates
+  and queues the 1,200 ms flood advert at its existing startup point, before M5's radio-parameter
+  application and `show_welcome` call. The advert payload is built from identity/name/lat/lon
+  preferences (not radio parameters), and the call cannot move until the transport exists; M5
+  must apply radio parameters and print the welcome immediately after `begin`, before the first
+  loop pass.
+- **M5 adapter obligations**: companion's `platform.has_guard()` is the effective GPS-guard
+  capability and must include both compile-time availability (`GPS_GUARD`) and runtime provider
+  presence, matching `guard_configured` in the other roles. Repeated `CompanionNode.start_interface`
+  calls recompute the display busy-hook boolean even though GPS application is latched; the M5
+  display binding must make hook installation idempotent.
+- **Documentation residue**: `features.has_esp_mdns` live-field wording, the old welcome blank-line
+  table row, the unqualified welcome byte-parity note and the review-8 provenance overstatement are
+  rewritten in place.

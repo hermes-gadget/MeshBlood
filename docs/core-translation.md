@@ -6289,9 +6289,9 @@ role loops are now production host-tested code:
 - **Known boundary — direct contact deletion**: direct `remove_contact` after a failed load is
   not represented as a staged tombstone; the recovery delta covers additions and changes.
   The guarded removal path is the binary `CMD_REMOVE_CONTACT` command path (guard and removal
-  in `CompanionMesh` command handling; `companion_mesh.blood` lines 2565–2569 and 2652–2657
-  at `1c7b8a1`), not rescue `rm` (`:3088–3092` at that revision); the boundary is documented
-  at the staging point.
+  in `CompanionNode.handle_contact_cmd`; `companion_mesh.blood` lines 2565–2569 and
+  2652–2657 at `1c7b8a1`), not rescue `rm` (`companion_rescue_file_command`, `:3088–3092` at
+  that revision); the boundary is documented at the staging point.
 - **API/adaptation**: `DataStoreHost` declared thirteen methods at review 22 (two finish hooks
   plus revised restore signatures; pending-source queries included; later fourteen). Queue coverage adds three
   distinct failed sources, edits between successive advancements, and a failed commit followed
@@ -6365,6 +6365,6 @@ role loops are now production host-tested code:
   reloading it from a fresh store. Comments at the helpers and `start` seam state that
   caller-side application startup owns identity selection before `start` until M5 wiring; no
   production behavior changed. These tests are linked to the respective `main.cpp` rows.
-- Suite totals: 723 tests, 372 role tests (companion 165, repeater 68, room 48, KISS 24,
+- Suite totals: 723 tests, 374 role tests (companion 165, repeater 68, room 48, KISS 24,
   sensor 39 + sensor app 5, secure chat 25) plus 5 helper tests. Module lines: companion
   698 + 3178 = 3876; room 3014; sensor 3324 + sensor app 109 = 3433.

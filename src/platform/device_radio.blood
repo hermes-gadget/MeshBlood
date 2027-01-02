@@ -147,6 +147,31 @@ pub fn device_radio_begin(mut hw: Sx1262) -> bool needs { DeviceAbi } {
     sx1262_start_receive(mut hw)
 }
 
+/// RadioPrefs.freq (MHz, f32) -> Hz for SX1262 setFrequency. Upstream passes
+/// the float to RadioLib unchanged; the Hz integer is the nearest Hz.
+pub fn radio_freq_hz(freq_mhz: f32) -> u32 {
+    let hz: f64 = freq_mhz.to_f64() * 1000000.0f64 + 0.5f64
+    hz.to_i64().to_u32()
+}
+
+/// RadioPrefs.bw (kHz, f32) -> Hz for the SX1262 modulation parameters.
+pub fn radio_bw_hz(bw_khz: f32) -> u32 {
+    let hz: f64 = bw_khz.to_f64() * 1000.0f64 + 0.5f64
+    hz.to_i64().to_u32()
+}
+
+/// MyMesh.cpp:994-996 radio bring-up from the role's loaded preferences:
+/// setParams(freq, bw, sf, cr) + setRxBoostedGainMode(rx_boosted_gain).
+/// setTxPower is not programmed because RF transmit is refused. The chip
+/// returns to continuous receive with the new modulation. Shell-only.
+pub fn device_radio_apply(mut hw: Sx1262, prefs: meshblood.core.RadioPrefs) -> bool needs { DeviceAbi } {
+    if !hw.ok { return false }
+    if !sx1262_set_frequency(mut hw, radio_freq_hz(prefs.freq)) { return false }
+    if !sx1262_set_modulation(mut hw, prefs.sf, radio_bw_hz(prefs.bw), prefs.cr) { return false }
+    if !sx1262_set_rx_boosted_gain(mut hw, prefs.rx_boosted_gain != 0u8) { return false }
+    sx1262_start_receive(mut hw)
+}
+
 /// Poll the chip's IRQ status and move received packets and radio state into
 /// the DeviceRadio the role sees. Shell-only; called once per firmware loop.
 pub fn device_radio_pump(mut hw: Sx1262, mut r: DeviceRadio) needs { DeviceAbi } {

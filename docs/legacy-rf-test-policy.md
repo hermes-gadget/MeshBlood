@@ -17,17 +17,31 @@ transmit.
   occupied bandwidth and duty cycle against the applicable Ofcom technical conditions
   (IR 2030) and the device's limits.
 
-## Default state — requirements (not yet implemented)
+## Default state — implementation status
 
-The following are requirements for the lab firmware and test harnesses once they exist:
+The following are requirements for the lab firmware and test harnesses:
 
 - RF **disabled by default** at boot.
 - Transmit refused unless a verified allowlisted legacy profile is explicitly selected.
 - The refusal validated offline, after cold boot, after reset, after configuration restore and
   after any role change.
 
-**Status: none of this is implemented or validated.** No MeshBlood firmware or test harness exists
-yet, the allowlist below is empty, and no RF transmission is authorised.
+**Status (M5, companion USB firmware on the lab Heltec V4):** MeshBlood's Heltec V4 companion
+build implements the transmit-off default: `DeviceRadio.start_send_raw` returns false for every
+call, no SX1262 TX register or PA path is programmed (the role's TX power preference is stored
+only), and the boot banner reports `(RX on, TX off)`. The behaviour is covered by host tests
+(`tests/unit/heltec_v4_tests.blood`, `sx1262_tests.blood`) and by the board boot logs in
+`docs/evidence/m5-radio-bringup.log`, `m5-board-peripherals.log` and `m5-radio-apply.log`
+(cold boot, DTR/RTS reset and saved-preference restore). The fix-point: every firmware release
+must keep `start_send_raw` false until a profile is added to the allowlist below.
+
+The lab firmware's modem runs the bench profile **915 MHz / 250 kHz / SF10 / CR 4/5** — a
+receive-only bench test configuration that does not overlap the UK main/narrow profile. The
+pinned production env defaults (869.618 MHz / 62.5 kHz / SF8 / CR 5) are **not** used by the lab
+firmware: listening there would decode live UK mesh traffic, which this policy forbids. The
+production defaults remain covered by the role contract tests only.
+
+**The allowlist below is empty — no RF transmission is authorised and none has taken place.**
 
 ## Allowlist
 
@@ -53,7 +67,8 @@ conditions and the lab hardware, and the result is recorded in this table with i
 
 ## Scope of this policy
 
-This is a lab-test restriction. No general MeshBlood release or lab configuration exists yet. A
-general release, when prepared, is intended to preserve upstream configuration parity, including
-support for the narrow profile, with the restriction living in the lab test configuration and the
-test procedure rather than the product feature set.
+This is a lab-test restriction. The lab firmware configuration above is the only lab
+configuration so far; no general MeshBlood release exists yet. A general release, when prepared,
+is intended to preserve upstream configuration parity, including support for the narrow profile,
+with the restriction living in the lab test configuration and the test procedure rather than the
+product feature set.

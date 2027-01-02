@@ -78,11 +78,36 @@ pub fn firmware_run() -> u8 needs { meshblood.platform.DeviceAbi } {
     let batt_marked: bool = false
     let next_batt_ms: u32 = 0u32
     meshblood.core.CompanionNode.begin(mut node, "MeshBlood")
+    // MyMesh.cpp:994-996: the role's loaded prefs drive the SX1262 modem.
+    if radio_ok {
+        let _ = meshblood.platform.device_radio_apply(mut hw, node.host.role.chat.app.platform.applied)
+        shell_radio_cfg_line(mut hw)
+    }
+    let applied_last: meshblood.core.RadioPrefs = node.host.role.chat.app.platform.applied
     meshblood.core.CompanionNode.start_interface(mut node)
     let empty: [u8] = []
     while true {
         let now: u32 = meshblood.platform.DeviceAbi.millis()
         meshblood.platform.device_radio_pump(mut hw, mut node.radio)
+        // CMD_SET_RADIO_PARAMS / CLI prefs change: retune the chip when the
+        // role applies new radio parameters.
+        let applied_now: meshblood.core.RadioPrefs = node.host.role.chat.app.platform.applied
+        if applied_now.freq != applied_last.freq || applied_now.bw != applied_last.bw || applied_now.sf != applied_last.sf || applied_now.cr != applied_last.cr || applied_now.rx_boosted_gain != applied_last.rx_boosted_gain {
+            applied_last = applied_now
+            if meshblood.platform.device_radio_apply(mut hw, applied_now) {
+                shell_radio_cfg_line(mut hw)
+            }
+        }
+        // CommonCli `set radio.rxgain` request (SX126x RX boosted gain).
+        match node.host.role.chat.app.platform.rx_boost_request {
+            .Some(want) => {
+                node.host.role.chat.app.platform.rx_boost_request = Option.None
+                if meshblood.platform.sx1262_set_rx_boosted_gain(mut hw, want) {
+                    shell_radio_cfg_line(mut hw)
+                }
+            }
+            .None => {}
+        }
         // HeltecV4Board::attachDynamicPrefs / setLoRaFemLnaEnabled request.
         match node.host.role.chat.app.platform.lna_request {
             .Some(want) => {
@@ -148,6 +173,23 @@ pub fn firmware_run() -> u8 needs { meshblood.platform.DeviceAbi } {
         meshblood.platform.DeviceAbi.delay_ms(5u32)
     }
     0u8
+}
+
+// MB:RADIO CFG marker for the modem the SX1262 is actually running.
+priv fn shell_radio_cfg_line(mut hw: meshblood.platform.Sx1262) needs { meshblood.platform.DeviceAbi } {
+    let cd: Vec<u8> = []
+    shell_push_str(mut cd, "MB:RADIO CFG sf=")
+    shell_push_u32(mut cd, hw.sf.to_u32())
+    shell_push_str(mut cd, " bw=")
+    shell_push_u32(mut cd, hw.bw_hz)
+    shell_push_str(mut cd, " cr=")
+    shell_push_u32(mut cd, hw.cr.to_u32())
+    shell_push_str(mut cd, " freq=")
+    shell_push_u32(mut cd, hw.freq_hz)
+    shell_push_str(mut cd, " rxgain=")
+    shell_push_str(mut cd, if hw.rx_boosted { "1" } else { "0" })
+    shell_push_str(mut cd, "\n")
+    let _ = meshblood.platform.DeviceAbi.serial_write(cd.view_of(), cd.len().to_u32())
 }
 
 // Boot diagnostics helpers (ASCII bytes into a Vec<u8> for serial_write).

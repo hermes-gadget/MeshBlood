@@ -1,0 +1,57 @@
+M5 radio application — role RadioPrefs drive the SX1262 (modem + RX boosted gain); host CLI / USB retune
+Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (V4.3 OLED, KCT8103L FEM), /dev/ttyACM0 on
+hermes-portable. RF transmit refused (DeviceRadio.start_send_raw returns false; allowlist empty).
+
+Provenance:
+  MeshBlood: branch m5-heltec-companion-wip at d510300 + radio-apply slice working tree
+  compiler/std store: /tmp/blood-m5h2, /tmp/stdstore-m5h2 (Blood-ESP32 main 1c8f0842b)
+  staticlib: BLOOD_STD_STORE=/tmp/stdstore-m5h2 \
+    BLOOD_CC=/home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/clang \
+    /tmp/blood-m5h2 build --target esp32s3 --opt s --emit staticlib \
+      -o firmware/heltec_v4_companion/main/libmeshblood.a
+  IDF: ESP-IDF v6.1.1, IDF_TOOLCHAIN=clang, idf.py build
+  app: meshblood_companion.bin 2,123,680 bytes, MD5 a973a9ae47b614e26d3a5d33a52c649a
+  flash: hermes-portable esptool --no-stub write_flash 0x10000 meshblood_companion.bin
+
+What changed (MeshBlood): DeviceRadio apply path mirrors MyMesh.cpp:994-996 — after the role's
+`CompanionNode.begin` loads prefs and calls `radio_params_changed`, the shell calls
+device_radio_apply(hw, applied): sx1262_set_frequency(radio_freq_hz(prefs.freq)),
+sx1262_set_modulation(sf, radio_bw_hz(prefs.bw), cr), sx1262_set_rx_boosted_gain(rx_boosted_gain),
+then continuous receive. The loop re-applies when the applied prefs change (CMD_SET_RADIO_PARAMS
+or CLI). `set radio.rxgain on|off` (CommonCliCallbacks.set_rx_boosted_gain) now records a request
+the shell writes with sx1262_set_rx_boosted_gain. Each apply prints an MB:RADIO CFG marker with
+the modem the chip actually holds.
+Lab test configuration (docs/legacy-rf-test-policy.md §9.2): HeltecV4Platform.radio_build is the
+bench profile 915 MHz / 250 kHz / SF10 / CR 4/5 (RX only), MAX_CONTACTS 350, OFFLINE_QUEUE_SIZE
+16, TX 10 / max 22, RX boosted gain 1. The pinned production env defaults (869.618 MHz / 62.5 kHz
+/ SF8 / CR5) stay in the role contract tests (companion_mesh_tests comp_first_radio).
+
+Boot 1 after flash (saved prefs from a previous retune were loaded, proving saved prefs win over
+build defaults, as upstream):
+MeshBlood Heltec V4 companion boot (RX on, TX off)
+MB:RADIO OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 errs=0 ptype=1 ver=SX1261 V
+MB:RADIO CFG sf=9 bw=125000 cr=5 freq=915104004 rxgain=1
+MB:BATT raw=245 mv=4279
+MB:RX-READY in_rx=1 noise=-74 raw=154
+
+Restore bench profile with CMD_SET_RADIO_PARAMS (frame 3c 0c 00 0b 38 f6 0d 00 90 d0 03 00 0a 05 00):
+  got 3e 01 00 00 | "MB:RADIO CFG sf=10 bw=250000 cr=5 freq=915000000 rxgain=1"
+  (RESP_CODE_OK; the role saved prefs and re-applied them to the chip)
+
+Host CLI over USB CMD_RUN_CLI_COMMAND (0x42):
+  "set radio.rxgain off" -> RESP_CODE_CLI_REPLY "OK"  + "MB:RADIO CFG ... rxgain=0"
+  "get radio.rxgain"     -> "> off"
+  "set radio.rxgain on"  -> "OK" + "MB:RADIO CFG ... rxgain=1"
+Persistence across a DTR/RTS reset (full boot capture):
+  after "set radio.rxgain off": CFG line at boot shows rxgain=0 (apply from the saved prefs),
+  MB:RX-READY in_rx=1 noise=-75 raw=146; then "set radio.rxgain on" -> OK + CFG rxgain=1.
+
+Retune check earlier in the same slice (CMD_SET_RADIO_PARAMS 0b a0 f6 0d 00 48 e8 01 00 09 05 00 =
+freq 915104 kHz / bw 125000 Hz / SF9 / CR5):
+  got 3e 01 00 00 | "MB:RADIO CFG sf=9 bw=125000 cr=5 freq=915104004 rxgain=1"
+
+Host tests: tests/unit 753/753 (750 + 3 new: Hz conversion, radio_build lab profile + env
+capacities, set_rx_boosted_gain request). Lint: see below.
+
+Not covered: transmit (refused), TX power register programming (no TX), side detectors / CAD
+params, display, GPS, Wi-Fi, BLE, other role shells.

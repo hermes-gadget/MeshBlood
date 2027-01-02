@@ -1,18 +1,18 @@
 # Platform support
 
-Status at the M0 baseline (2027-01-01). Every cell is `not started` until there is evidence for
-it. A build-only result is never recorded as a device result, and simulation is never recorded as
-RF interoperability.
+Status at M5 (2027-01-02). Every cell is `not started` until there is evidence for it. A
+build-only result is never recorded as a device result, and simulation is never recorded as RF
+interoperability.
 
 | Board / target | compile-link | host simulation | device boot | peripherals | real functionality | RF interoperability | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Heltec WiFi LoRa 32 V4 (ESP32-S3) — priority target | not started | not started | not started | not started | not started | not started | Lab board on the Raspberry Pi; RF-off required for future lab firmware, not implemented or validated; no RF transmission authorised. Toolchain evidence only (see docs/toolchain-feasibility.md): Blood-ESP32 compiles, links and runs small Blood programs on the board after a chip reset — no MeshBlood code exists yet |
+| Heltec WiFi LoRa 32 V4 (ESP32-S3) — priority target | done — Blood-ESP32 `esp32s3` staticlib linked into an ESP-IDF v6.1.1 app | not a simulator: 753 host unit/golden tests cover the role logic; no device simulator | done — cold boot, DTR/RTS reset and saved-preference restore on the lab board (evidence `m5-usb-device-info.log`, `m5-radio-bringup.log`, `m5-board-peripherals.log`, `m5-radio-apply.log`) | partial — SX1262 RX + noise floor + RX boosted gain, KCT8103L LNA control, battery ADC, USB Serial/JTAG; NOT display/GPS/Wi-Fi/BLE/user button/sensors | partial — companion role over USB (device query, time, battery/storage, CLI commands, radio params apply/retune, `set radio.rxgain`, `get/set radio.fem.rxgain`, prefs persistence); no radio messaging, display UI or BLE/Wi-Fi transports; repeater/room/sensor/secure-chat/KISS firmware shells not bound yet | not started — RF transmit refused, allowlist empty | Lab test configuration (§9.2): bench modem 915 MHz / 250 kHz / SF10 / CR4/5, RX only; pinned production env defaults (869.618/62.5/SF8) are not used on the lab board. Evidence only for the companion USB role; other Heltec V4 env variants (BLE/Wi-Fi/TFT/R8/repeater/room/sensor/secure-chat/KISS) not started |
 | Other upstream ESP32 variants (44 other variant directories) | not started | not started | not started | not started | not started | not started | No hardware allocated |
 | STM32 variants | not started | not started | not started | not started | not started | not started | No hardware allocated |
 | nRF52 variants | not started | not started | not started | not started | not started | not started | No hardware allocated |
 | rp2040 variants | not started | not started | not started | not started | not started | not started | No hardware allocated |
 | Host simulation (deterministic virtual radio) | — | not started | — | — | not started | — | Simulator results are labelled simulator results |
-| Linux host build of translated core/tests | not started | — | — | — | not started | — | Host tests only; not firmware evidence |
+| Linux host build of translated core/tests | done — `blood check` clean; unit/golden/differential suites 753/753 | — | — | — | done — host-testable role logic | — | Host tests only; not firmware evidence |
 
 ## Upstream target families
 
@@ -20,9 +20,10 @@ The pinned upstream tree contains 97 variant directories under `variants/` (45 E
 6 STM32, 4 RP2040) and 51 board JSON definitions plus 4 linker scripts under `boards/` (see
 `parity-manifest.json` entries `VAR-*` and `BOARD-*`).
 
-Per-role applicability is **not recorded yet**: every ledger entry is `inventoried` and its
-`roles`, `platforms`, `build_flags` and `requirement` fields are empty. Populating them is required
-work before the affected subsystems are translated (execution brief §4).
+Requirement text, behaviour, destinations, symbols, tests, build flags and per-role applicability
+are recorded in `parity-manifest.json` for the translated entries (M4 sign-off); files left
+inventoried keep empty metadata with `notes` naming what is still missing. The Heltec V4 firmware
+binding is the only board binding with device evidence so far.
 
 ## Evidence rules
 

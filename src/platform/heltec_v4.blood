@@ -28,7 +28,9 @@ pub struct HeltecV4Platform {
     pub lna_can_control: bool,
     pub lna_enabled: bool,
     /// Pending LoRa FEM RX gain request for the firmware shell to drive.
-    pub lna_request: Option<bool>
+    pub lna_request: Option<bool>,
+    /// Pending `set radio.rxgain` (SX126x RX boosted gain) request.
+    pub rx_boost_request: Option<bool>
 }
 
 pub fn HeltecV4Platform.new() -> HeltecV4Platform {
@@ -36,7 +38,8 @@ pub fn HeltecV4Platform.new() -> HeltecV4Platform {
         now: 0u32, lat: 0.0f64, lon: 0.0f64, display_ok: false, adc_effective: 5.42f32,
         dynamic_prefs: "", applied: meshblood.core.RadioPrefs.new(), tx_dbm: 0i8,
         seeds: [[0u8; 32]; 16], draws: 0u64, battery: 0u16, now_ms: 0u32, reboot_requested: false, rescue_out: [],
-        fem_kct: false, lna_can_control: false, lna_enabled: false, lna_request: Option.None
+        fem_kct: false, lna_can_control: false, lna_enabled: false, lna_request: Option.None,
+        rx_boost_request: Option.None
     }
 }
 
@@ -51,6 +54,10 @@ impl meshblood.core.CompanionPlatform for HeltecV4Platform {
     fn radio_build(p: Self) -> meshblood.core.CompanionRadioBuild {
         // heltec_v4_companion_radio_usb: MAX_CONTACTS=350, OFFLINE_QUEUE_SIZE
         // default 16, LORA_TX_POWER=10, MAX_LORA_TX_POWER=22, SX1262 gain flag.
+        // Lab test configuration (docs/legacy-rf-test-policy.md 9.2): the modem
+        // sits on the bench profile 915 MHz / 250 kHz / SF10 / CR4/5 (not the UK
+        // main/narrow profile), RX only. The production env defaults
+        // (869.618 MHz / 62.5 kHz / SF8 / CR5) stay in the role contract tests.
         meshblood.core.CompanionRadioBuild {
             max_contacts: 350u64, offline_queue_size: 16u64,
             freq_mhz: 915.0f32, bw_khz: 250.0f32, sf: 10u8, cr: 5u8,
@@ -231,8 +238,12 @@ impl meshblood.core.CommonCliCallbacks for HeltecV4Platform {
     fn on_default_region_changed(mut c: Self, entry: Option<meshblood.core.RegionEntry>) { let _ = entry }
     fn set_bridge_state(mut c: Self, enable: bool) { let _ = enable }
     fn restart_bridge(mut c: Self, bridge: meshblood.core.CliBridgePrefs) { let _ = bridge }
-    fn set_rx_boosted_gain(mut c: Self, enable: bool) -> bool { let _ = enable
-        false }
+    // CommonCli `set radio.rxgain [on|off]` -> radio_driver.setRxBoostedGainMode:
+    // SX1262 supports RX boosted gain, so record the request for the shell.
+    fn set_rx_boosted_gain(mut c: Self, enable: bool) -> bool {
+        c.rx_boost_request = Option.Some(enable)
+        true
+    }
     fn config_side_detectors(mut c: Self, side_det_sfs: [u8], num: u8, bw: f32) -> bool {
         let _ = side_det_sfs
         let _ = num

@@ -95,3 +95,38 @@ test "heltec v4: radio.fem.rxgain parses the suffix like the upstream memcmp che
     assert hv_cli_cmd(mut p, "get radio.fem.txgain", mut prefs) == "<none>"
     assert hv_cli_cmd(mut p, "get radio.rxgain", mut prefs) == "<none>"
 }
+
+// ── radio parameters: Hz conversion, build defaults, RX gain request ─────────
+
+test "heltec v4: RadioPrefs MHz/kHz convert to the SX1262 Hz integers" {
+    assert meshblood.platform.radio_freq_hz(915.0f32) == 915000000u32
+    assert meshblood.platform.radio_freq_hz(869.618f32) == 869617981u32
+    assert meshblood.platform.radio_freq_hz(915.5f32) == 915500000u32
+    assert meshblood.platform.radio_bw_hz(250.0f32) == 250000u32
+    assert meshblood.platform.radio_bw_hz(62.5f32) == 62500u32
+    assert meshblood.platform.radio_bw_hz(125.0f32) == 125000u32
+}
+
+test "heltec v4: companion radio build keeps the lab bench profile and env capacities" {
+    let p: meshblood.platform.HeltecV4Platform = meshblood.platform.HeltecV4Platform.new()
+    let b: meshblood.core.CompanionRadioBuild = meshblood.core.CompanionPlatform.radio_build(p)
+    assert b.max_contacts == 350u64
+    assert b.offline_queue_size == 16u64
+    // Lab test configuration (docs/legacy-rf-test-policy.md 9.2): bench profile,
+    // not the pinned production env defaults 869.618/62.5/SF8.
+    assert b.freq_mhz == 915.0f32 && b.bw_khz == 250.0f32 && b.sf == 10u8 && b.cr == 5u8
+    assert b.tx_power_dbm == 10i8
+    assert b.max_tx_power_dbm is .Some(22i8)
+    assert b.use_sx1262 && !b.use_sx1268
+    assert b.sx126x_rx_boosted_gain is .Some(1u8)
+    assert b.radio_fem_txgain is .None
+}
+
+test "heltec v4: set radio.rxgain records an SX1262 RX boosted gain request" {
+    let p: meshblood.platform.HeltecV4Platform = meshblood.platform.HeltecV4Platform.new()
+    assert p.rx_boost_request is .None
+    assert meshblood.core.CommonCliCallbacks.set_rx_boosted_gain(mut p, false)
+    assert p.rx_boost_request is .Some(false)
+    assert meshblood.core.CommonCliCallbacks.set_rx_boosted_gain(mut p, true)
+    assert p.rx_boost_request is .Some(true)
+}

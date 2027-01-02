@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.69 — 2027-01-02 (M5 slice 4: role RadioPrefs applied to the SX1262, RX boosted gain CLI)
+
+- **Radio apply path**: `device_radio_apply(hw, prefs)` mirrors MyMesh.cpp:994-996 — sets frequency
+  (`radio_freq_hz`), modulation (`radio_bw_hz`, sf, cr), RX boosted gain from the role's loaded
+  prefs and restarts continuous receive. The shell calls it after `CompanionNode.begin`, prints an
+  `MB:RADIO CFG sf=.. bw=.. cr=.. freq=.. rxgain=..` marker with what the chip holds, and
+  re-applies whenever the role's applied `RadioPrefs` change (USB `CMD_SET_RADIO_PARAMS` or CLI).
+- **`set radio.rxgain on|off`** (`CommonCliCallbacks.set_rx_boosted_gain`): HeltecV4Platform now
+  records the request (returns true, SX1262 supports RX boosted gain) and the shell writes it
+  with `sx1262_set_rx_boosted_gain`, printing the CFG marker.
+- **Lab test configuration documented** in `radio_build`: bench profile 915 MHz / 250 kHz / SF10 /
+  CR4/5 (RX only, §9.2) with the pinned env capacities (350 contacts, queue 16, TX 10/max 22,
+  RX boosted gain 1). Pinned production env defaults (869.618/62.5/SF8/CR5) remain covered by the
+  role contract tests.
+- **Tests**: `tests/unit/heltec_v4_tests.blood` +3 (Hz conversion, build defaults, rxgain request);
+  unit suite **753/753**.
+- **Board evidence** `docs/evidence/m5-radio-apply.log`: app 2,123,680 bytes, MD5
+  `a973a9ae47b614e26d3a5d33a52c649a`; boot loaded saved prefs and retuned the chip
+  (`CFG sf=9 bw=125000 freq=915104004`), `CMD_SET_RADIO_PARAMS` restored the bench profile with
+  RESP_CODE_OK + CFG line, `set/get radio.rxgain` replies, and the rxgain state persisted across
+  a DTR/RTS reset.
+
 ## 0.0.68 — 2027-01-02 (M5 slice 3: Heltec V4 board peripherals — battery ADC, FEM name, LNA control)
 
 - **Battery ADC**: C shim `mb_adc_battery_raw` (ESP-IDF `adc_oneshot`, ADC1 channel 0 = GPIO1,

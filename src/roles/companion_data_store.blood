@@ -47,6 +47,8 @@ pub trait DataStoreHost {
     fn restore_channel_image(mut h: Self, move source: CompanionTableRead, mut commit: Option<CompanionTableCommit>) -> Option<u64>;
     fn finish_contact_commit(mut h: Self, move commit: CompanionTableCommit, published: bool);
     fn finish_channel_commit(mut h: Self, move commit: CompanionTableCommit, published: bool);
+    // Notify on the host, but return per-file removals to the reader that owns the volume.
+    fn finish_contact_overwrites(mut h: Self) -> Vec<[u8; 32]>;
     fn contact_capacity(h: Self) -> u64;
     fn on_contact_loaded(mut h: Self, contact: meshblood.core.ContactInfo) -> bool;
     fn get_contact_for_save(h: Self, idx: u32, mut contact: meshblood.core.ContactInfo) -> bool;
@@ -415,6 +417,10 @@ priv fn companion_apply_contact_read<F: meshblood.core.FileStore + CompanionFile
         host.finish_contact_commit(move plan, ok)
         if !ok { return Option.None }
     }
+    if result.is_some() && !host.contacts_pending() {
+        let removals = host.finish_contact_overwrites()
+        for key in removals { companion_remove_blob_file(mut fs, key) }
+    }
     result
 }
 
@@ -618,8 +624,12 @@ pub fn CompanionDataStore.put_blob_by_key<F: meshblood.core.FileStore + Companio
     companion_write_data(mut fs, "/adv_blobs", buf.view_of())
 }
 
+priv fn companion_remove_blob_file<F: CompanionFileOps>(mut fs: F, key: [u8]) {
+    let _ = fs.remove_file(companion_blob_path(key), false)
+}
+
 pub fn CompanionDataStore.delete_blob_by_key<F: CompanionFileOps>(s: CompanionDataStore, mut fs: F, key: [u8]) -> bool {
-    if s.packed_blob_records == 0u64 { let _ = fs.remove_file(companion_blob_path(key), false) }
+    if s.packed_blob_records == 0u64 { companion_remove_blob_file(mut fs, key) }
     true
 }
 

@@ -7,7 +7,10 @@ pub const COMPANION_CHANNEL_FILE: str = "/channels2"
 pub const COMPANION_PREFS_FILE: str = "/prefs.json"
 pub const COMPANION_CONTACT_BYTES: u64 = 152u64
 pub const COMPANION_CHANNEL_BYTES: u64 = 68u64
-// Compatibility alias for the fallback only. Live I/O uses the selected capacity.
+// Bound whole-image reads independently of the destination build. FileStore
+// has no seek; allow larger source profiles without allocating the ceiling.
+pub const COMPANION_TABLE_IMAGE_MAX: u64 = 131072u64
+// Compatibility alias for the fallback only.
 pub const COMPANION_CONTACT_LIMIT: u64 = COMPANION_MAX_CONTACTS
 pub const COMPANION_CHANNEL_LIMIT: u64 = 40u64
 
@@ -41,7 +44,7 @@ pub trait CompanionFileOps {
 
 pub struct CompanionDataStore {
     pub identity_dir: str,
-    // Migration runs without a DataStoreHost, sometimes before mesh construction.
+    // Destination roster capacity only, never a limit on source images.
     pub contact_limit: u64,
     // 0: per-blob files. 20/100: fixed /adv_blobs records (ARM LittleFS).
     pub packed_blob_records: u64
@@ -157,7 +160,7 @@ pub fn companion_contacts_image<H: DataStoreHost>(host: H, keep: |meshblood.core
 }
 
 pub fn companion_read_contacts<H: DataStoreHost>(mut host: H, bytes: [u8]) -> u64 {
-    let n: u64 = std.num.min(bytes.len() / COMPANION_CONTACT_BYTES, host.contact_capacity())
+    let n: u64 = bytes.len() / COMPANION_CONTACT_BYTES
     let accepted: u64 = 0u64
     for i in 0u64..n {
         let off: u64 = i * COMPANION_CONTACT_BYTES
@@ -189,8 +192,29 @@ pub fn companion_read_image<F: meshblood.core.FileStore>(mut fs: F, path: str, c
     buf
 }
 
-pub fn CompanionDataStore.load_contacts<F: meshblood.core.FileStore, H: DataStoreHost>(mut fs: F, mut host: H) -> u64 {
-    let bytes = companion_read_image(mut fs, COMPANION_CONTACT_FILE, COMPANION_CONTACT_BYTES * host.contact_capacity())
+// All migrated files live in the root. Check size before allocating, then
+// probe one byte past it so growth or a short read cannot migrate a prefix.
+priv fn companion_root_image<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F, path: str, cap: u64) -> Option<Vec<u8>> {
+    let entries = fs.list_dir("/", false)
+    for i in 0u64..entries.len() {
+        if entries[i].is_dir { continue }
+        let name: str = entries[i].name.clone()
+        if name != path && "/$name" != path { continue }
+        let size: u64 = entries[i].size.to_u64()
+        if size > cap { return Option.None }
+        let data = companion_read_image(mut fs, path, size + 1u64)
+        if data.len() != size { return Option.None }
+        return Option.Some(data)
+    }
+    Option.None
+}
+
+pub fn companion_contact_image_from_file<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F) -> Vec<u8> {
+    companion_root_image(mut fs, COMPANION_CONTACT_FILE, COMPANION_TABLE_IMAGE_MAX) ?? []
+}
+
+pub fn CompanionDataStore.load_contacts<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, mut host: H) -> u64 {
+    let bytes = companion_contact_image_from_file(mut fs)
     companion_read_contacts(mut host, bytes.view_of())
 }
 
@@ -359,14 +383,14 @@ pub fn CompanionDataStore.delete_blob_by_key<F: CompanionFileOps>(s: CompanionDa
 priv fn companion_move_file<A: meshblood.core.FileStore + CompanionFileOps, B: meshblood.core.FileStore>(mut src: A, mut dst: B, path: str, cap: u64, overwrite: bool) -> bool {
     if !src.exists(path) { return true }
     if !overwrite && dst.exists(path) { return src.remove_file(path, false) }
-    let data = companion_read_image(mut src, path, cap + 1u64)
-    if data.len() > cap || !dst.write_file(path, data.view_of()) { return false }
+    let .Some(data) = companion_root_image(mut src, path, cap) else { return false }
+    if !dst.write_file(path, data.view_of()) { return false }
     src.remove_file(path, false)
 }
 
 pub fn CompanionDataStore.migrate_secondary<A: meshblood.core.FileStore + CompanionFileOps, B: meshblood.core.FileStore + CompanionFileOps>(s: CompanionDataStore, mut primary: A, mut secondary: B) -> bool {
-    let contacts: bool = companion_move_file(mut primary, mut secondary, COMPANION_CONTACT_FILE, COMPANION_CONTACT_BYTES * s.contact_limit, false)
-    let channels: bool = companion_move_file(mut primary, mut secondary, COMPANION_CHANNEL_FILE, COMPANION_CHANNEL_BYTES * COMPANION_CHANNEL_LIMIT, false)
+    let contacts: bool = companion_move_file(mut primary, mut secondary, COMPANION_CONTACT_FILE, COMPANION_TABLE_IMAGE_MAX, false)
+    let channels: bool = companion_move_file(mut primary, mut secondary, COMPANION_CHANNEL_FILE, COMPANION_TABLE_IMAGE_MAX, false)
     let identity: bool = companion_move_file(mut secondary, mut primary, "/_main.id", 128u64, true)
     let prefs: bool = companion_move_file(mut secondary, mut primary, "/new_prefs", 8192u64, true)
     let blobs: bool = true

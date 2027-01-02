@@ -1812,6 +1812,18 @@ priv fn sm_check_build_boot(build: meshblood.core.SensorRadioBuild, move fs: SmT
     assert(parser.get_lat() == lat && parser.get_lon() == lon)
 }
 
+test "sensor: empty build strings are copied verbatim" {
+    let build = meshblood.core.SensorRadioBuild.new()
+    build.advert_name = ""
+    build.admin_password = ""
+    let role = meshblood.core.SensorMesh.new_with_radio_build(move sm_self_id(), move MockRng.new(1u32),
+        move MockClock.new(1000u64), move MockManager.new(), move SmTestAirtime.new(),
+        move SmTestRtc.new(1700000000u32), move SmTestBoard.new(), move SmTestSensors.new(),
+        move SmTestRadio.new(), move SmTestFs.new(), move meshblood.core.NoSensorApp.new(), "/identity", "", build)
+    assert(meshblood.core.sensor_cstr(role.prefs.node_name) == "")
+    assert(meshblood.core.sensor_cstr(role.prefs.password) == "")
+}
+
 test "sensor: fallback and PlatformIO radio profiles reach the driver and boot advert" {
     let build = meshblood.core.SensorRadioBuild.new()
     sm_check_build_boot(build, move SmTestFs.new(), 915.0f32, 250.0f32, 10u8, 5u8, 20i8,

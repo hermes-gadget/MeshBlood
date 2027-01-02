@@ -1,0 +1,28 @@
+# M4 review 14 fixes — full host validation, uncached (BLOOD_NO_VERDICT_CACHE=1)
+# date: 2027-01-02T03:32:01Z
+# tested tree commit: 656585e8e26d10f5f8228adbebaeec4522f3e8c9
+# tested tree object: 560cd8606d13ab6535b95698659acce33436d616
+# worktree state at run: M parity-manifest.json (manifest/docs parity updates follow in the ledger commit, no source/test changes)
+# compiler: blood 0.0.29 (store vintage #2fd8df65)  binary sha256 7a49cc47c4b08f3a7a0d497f702d7f3536d64f4c045f3f2abab7417ad911a6a4
+# compiler source (Blood-ESP32): a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b
+# upstream MeshCore pin: 0ec908371c9e3e6c9244edff323990cfcf794a88
+# provenance note: this tested source/test tree commit precedes the PR's later commits, which change only parity-manifest.json, docs/PARITY.md and this log — never source or tests.
+# review 14 scope: (B1) companion load_contacts separates source-image length from destination roster capacity: complete /contacts3 read with file size + one probe byte and 128 KiB safety ceiling, every complete record fed through production onContactLoaded/allocator until refusal/EOF; 350→100 overwrite retains newest 100, overwrite disabled keeps prefix, favourites preserved, all-favourite refusal, partial EOF ignored, boot and identity reload same path; bounded memory; transient save exclusion intact; load_contacts requires CompanionFileOps. (B2) migrate_secondary copies complete contacts/channels images in chunks independent of roster capacity, no-clobber, incomplete-read rejection, source removed only after complete copy, source preserved on failed write; 350→100 byte-identical migration test + subsequent load policy. (B3) secure-chat M5 binding rows require SecureChatAppPlatform.apply_radio(config) applying five effective values once inside begin, no post-begin setters or SECURE_CHAT_LORA_* fallback constants. Non-blocking: MAX_NEIGHBOURS restored as build-selectable (variants 50/8, repeater constructor capacity); live capacity/loader prose corrected (gate, contract, ledger) and review-1 paragraph labelled historical; ledger attribution symbols/notes rewritten (mDNS→main.cpp, console/Ethernet→main.cpp, sensor GPS apply/SensorMesh.begin→ROLE-SENSOR-0001, DataStoreHost five methods); gate lint provenance corrected to eleven changed Blood files; companion device-query/channel boundary tests at 40 and 8 channels; Heltec repeater RX test asserts preference and driver against independent expected value 1; explicit empty-string build advert_name/admin_password constructor tests for repeater/room/sensor.
+
+## TEST
+$ cd /home/ben/projects/MeshBlood && BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb test tests/unit/ tests/golden/
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+ok listed=0 picked=664 executed=664 passed=664 failed=0 skipped=0 refused=0
+
+## CHECK
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb check src/core/*.blood src/routing/*.blood src/roles/*.blood
+ok: check
+
+## LINT
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb lint src/roles/companion_mesh.blood src/roles/companion_data_store.blood src/roles/secure_chat.blood src/roles/repeater_mesh.blood src/roles/room_mesh.blood src/roles/sensor_mesh.blood tests/unit/companion_mesh_tests.blood tests/unit/secure_chat_tests.blood tests/unit/repeater_mesh_tests.blood tests/unit/room_mesh_tests.blood tests/unit/sensor_mesh_tests.blood
+ok: 0 lint findings
+
+## LEDGER
+$ cd /home/ben/projects/MeshBlood && python3 tools/check_ledger.py --tree-root /home/ben/meshblood-work/meshcore-upstream
+ledger check ok: 988 entries, 128411 lines, statuses {'inventoried': 934, 'host verified': 54}

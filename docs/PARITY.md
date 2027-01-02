@@ -7,7 +7,7 @@ Generated from `parity-manifest.json`, the machine-readable ledger of record. Ev
 - Repository: https://github.com/meshcore-dev/MeshCore
 - Pinned commit: `0ec908371c9e3e6c9244edff323990cfcf794a88` (2026-12-10T12:44:40+11:00)
 - Pinned ref: `main`
-- Latest observed: `0ec908371c9e3e6c9244edff323990cfcf794a88` (checked 2027-01-02T03:20:32Z)
+- Latest observed: `0ec908371c9e3e6c9244edff323990cfcf794a88` (checked 2027-01-02T03:32:25Z)
 
 ## Status legend
 

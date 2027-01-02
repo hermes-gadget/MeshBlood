@@ -1741,6 +1741,19 @@ test "room: fallback and PlatformIO radio profiles reach the driver and boot adv
         "Heltec Room", 0.0f64, 0.0f64, "password", "")
 }
 
+test "room: empty build strings are copied verbatim" {
+    let build = meshblood.core.RoomRadioBuild.new()
+    build.advert_name = ""
+    build.admin_password = ""
+    let role = meshblood.core.RoomMesh.new_with_radio_build(move rm_self_id(), move MockRng.new(1u32),
+        move MockClock.new(1000u64), move MockManager.new(), move RmTestAirtime.new(),
+        move RmTestRtc.new(1700000000u32), move RmTestBoard.new(), move RmTestSensors.new(),
+        move RmTestRadio.new(), move RmTestFs.new(), meshblood.core.ROOM_MAX_UNSYNCED_POSTS, "/identity",
+        "", "", build)
+    assert(meshblood.core.room_cstr(role.prefs.node_name) == "")
+    assert(meshblood.core.room_cstr(role.prefs.password) == "")
+}
+
 test "room: saved radio and identity override build inputs before the first advert" {
     let build = meshblood.core.RoomRadioBuild.new()
     build.freq_mhz = 869.618f32

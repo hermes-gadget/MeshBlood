@@ -2260,7 +2260,7 @@ test "repeater: disabling startup advert leaves periodic timers independent" {
 
 // Check the effective settings and the actual advert queued by production startup.
 priv fn rp_check_build_boot(build: meshblood.core.RepeaterRadioBuild, move fs: RpTestFs,
-    freq: f32, bw: f32, sf: u8, cr: u8, tx: i8, name: str, lat: f64, lon: f64, admin: str) {
+    freq: f32, bw: f32, sf: u8, cr: u8, tx: i8, rx: u8, name: str, lat: f64, lon: f64, admin: str) {
     let role = meshblood.core.RepeaterMesh.new_with_radio_build(move rp_self_id(), move MockRng.new(1u32), move MockClock.new(1000u64),
         move MockManager.new(), move RpTestAirtime.new(), move RpTestRtc.new(1700000000u32), move RpTestBoard.new(),
         move RpTestSensors.new(), move RpTestRadio.new(), move fs, move meshblood.core.NullBridge.new(),
@@ -2278,7 +2278,8 @@ priv fn rp_check_build_boot(build: meshblood.core.RepeaterRadioBuild, move fs: R
     assert(host.role.radio_driver.last_freq == freq && host.role.radio_driver.last_bw == bw)
     assert(host.role.radio_driver.last_sf == sf && host.role.radio_driver.last_cr == cr)
     assert(host.role.radio_driver.tx_power == tx)
-    assert(host.role.radio_driver.rx_gain == (values.rx_boosted_gain != 0u8))
+    assert(values.rx_boosted_gain == rx)
+    assert(host.role.radio_driver.rx_gain == (rx != 0u8))
     assert(meshblood.core.repeater_cstr(host.role.prefs.node_name) == name)
     assert(host.role.prefs.gps.node_lat == lat && host.role.prefs.gps.node_lon == lon)
     assert(meshblood.core.repeater_cstr(host.role.prefs.password) == admin)
@@ -2295,12 +2296,12 @@ priv fn rp_check_build_boot(build: meshblood.core.RepeaterRadioBuild, move fs: R
 
 test "repeater: fallback and PlatformIO radio profiles reach the driver and boot advert" {
     let build = meshblood.core.RepeaterRadioBuild.new()
-    rp_check_build_boot(build, move RpTestFs.new(), 915.0f32, 250.0f32, 10u8, 5u8, 20i8,
+    rp_check_build_boot(build, move RpTestFs.new(), 915.0f32, 250.0f32, 10u8, 5u8, 20i8, 0u8,
         "repeater", 0.0f64, 0.0f64, "password")
     build.freq_mhz = 869.618f32
     build.bw_khz = 62.5f32
     build.sf = 8u8
-    rp_check_build_boot(build, move RpTestFs.new(), 869.618f32, 62.5f32, 8u8, 5u8, 20i8,
+    rp_check_build_boot(build, move RpTestFs.new(), 869.618f32, 62.5f32, 8u8, 5u8, 20i8, 0u8,
         "repeater", 0.0f64, 0.0f64, "password")
     // Apply the Station G2 repeater inputs to this role, then the Heltec V4 inputs.
     build.use_sx1262 = true
@@ -2310,13 +2311,25 @@ test "repeater: fallback and PlatformIO radio profiles reach the driver and boot
     build.advert_lat = 0.0f64
     build.advert_lon = 0.0f64
     build.admin_password = "password"
-    rp_check_build_boot(build, move RpTestFs.new(), 869.618f32, 62.5f32, 8u8, 5u8, 7i8,
+    rp_check_build_boot(build, move RpTestFs.new(), 869.618f32, 62.5f32, 8u8, 5u8, 7i8, 0u8,
         "Station G2 Repeater", 0.0f64, 0.0f64, "password")
     build.sx126x_rx_boosted_gain = Option.Some(1u8)
     build.tx_power_dbm = 10i8
     build.advert_name = "Heltec Repeater"
-    rp_check_build_boot(build, move RpTestFs.new(), 869.618f32, 62.5f32, 8u8, 5u8, 10i8,
+    rp_check_build_boot(build, move RpTestFs.new(), 869.618f32, 62.5f32, 8u8, 5u8, 10i8, 1u8,
         "Heltec Repeater", 0.0f64, 0.0f64, "password")
+}
+
+test "repeater: empty build strings are copied verbatim" {
+    let build = meshblood.core.RepeaterRadioBuild.new()
+    build.advert_name = ""
+    build.admin_password = ""
+    let role = meshblood.core.RepeaterMesh.new_with_radio_build(move rp_self_id(), move MockRng.new(1u32), move MockClock.new(1000u64),
+        move MockManager.new(), move RpTestAirtime.new(), move RpTestRtc.new(1700000000u32), move RpTestBoard.new(),
+        move RpTestSensors.new(), move RpTestRadio.new(), move RpTestFs.new(), move meshblood.core.NullBridge.new(),
+        meshblood.core.REPEATER_BRIDGE_NONE, meshblood.core.REPEATER_MAX_NEIGHBOURS, "/identity", "", build)
+    assert(meshblood.core.repeater_cstr(role.prefs.node_name) == "")
+    assert(meshblood.core.repeater_cstr(role.prefs.password) == "")
 }
 
 test "repeater: saved radio and identity override build inputs before the first advert" {
@@ -2330,7 +2343,7 @@ test "repeater: saved radio and identity override build inputs before the first 
     build.advert_lat = 51.5f64
     build.advert_lon = -1.25f64
     build.admin_password = "test-admin"
-    rp_check_build_boot(build, move RpTestFs.new(), 869.618f32, 62.5f32, 8u8, 6u8, 7i8,
+    rp_check_build_boot(build, move RpTestFs.new(), 869.618f32, 62.5f32, 8u8, 6u8, 7i8, 0u8,
         "Build node", 51.5f64, -1.25f64, "test-admin")
     let previous = rp_rig()
     previous.role.prefs.custom.fallback.values.freq = 433.5f32
@@ -2344,6 +2357,6 @@ test "repeater: saved radio and identity override build inputs before the first 
     meshblood.core.str_helper_strncpy(mut previous.role.prefs.password, "saved-admin")
     let fs = RpTestFs.new()
     assert(meshblood.core.CommonCli.save_prefs(mut previous.role.prefs, mut fs))
-    rp_check_build_boot(build, move fs, 433.5f32, 125.0f32, 9u8, 7u8, 13i8,
+    rp_check_build_boot(build, move fs, 433.5f32, 125.0f32, 9u8, 7u8, 13i8, 0u8,
         "Saved node", -33.25f64, 151.5f64, "saved-admin")
 }

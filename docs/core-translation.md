@@ -3332,7 +3332,7 @@ The controller must run the host tests before folding this contract into the mai
 
 ## Public surface
 
-- `CompanionDataStore.new(identity_dir: str, packed_blob_records: u64)` selects per-blob files (`0`) or a fixed ARM record count (`20` or `100`). `begin`, `load_main_identity`/`save_main_identity`, `get_blob_by_key`/`put_blob_by_key`/`delete_blob_by_key`, and `migrate_secondary` use explicit generic storage parameters. `load_contacts`/`save_contacts`, `load_channels`/`save_channels`, `load_prefs`/`save_prefs` reuse `FileStore`; `CompanionFileOps` adds removal, format, and used/total KiB. The four `DataStoreHost` methods load or emit one contact/channel. Standalone image codecs let an owning role read/write its own storage without passing that role beside a borrow of its `fs` field.
+- `CompanionDataStore.new(identity_dir: str, packed_blob_records: u64)` selects per-blob files (`0`) or a fixed ARM record count (`20` or `100`). `begin`, `load_main_identity`/`save_main_identity`, `get_blob_by_key`/`put_blob_by_key`/`delete_blob_by_key`, and `migrate_secondary` use explicit generic storage parameters. `load_contacts`/`save_contacts`, `load_channels`/`save_channels`, `load_prefs`/`save_prefs` reuse `FileStore`; `CompanionFileOps` adds removal, format, and used/total KiB. The five `DataStoreHost` methods (including `contact_capacity`) load or emit one contact/channel and report the selected capacity. Standalone image codecs let an owning role read/write its own storage without passing that role beside a borrow of its `fs` field.
 - `CompanionMesh<F,Q,L,P>.new(store, fs, serial, listener, platform)` implements `ChatMeshApp`. `prefs` is the canonical companion `NodePrefs`; the CLI drives shared radio/GPS helpers directly against it, not a second `CliNodePrefs`. `handle_cli` handles correlation prefixes; `add_offline` and `queue_message` implement the serial mailbox. `listen` allows suppressing the listener without moving it out of the app.
 - `CompanionRole<G,C,M,A,F,Q,L,P>.new(id, rng, clock, mgr, airtime, app, channels)` owns `BaseChatMesh` and implements `MeshHooks`, `HostServices`, `DataStoreHost`. Hooks pass short-lived contact/channel context into `ChatMeshApp`, whose signatures only otherwise expose indexes or group keys. ACKs store the destination public key, not a pointer or a mutable roster index; role lookup remaps after contact removal. A direct ACK gets a multipart predecessor when `multi_acks != 0` because the base helper otherwise calls its own zero-count hook.
 - `CompanionHost<…,T>` owns `role` and `Mesh<T>`. Its `DispatcherHost` override supplies airtime budget, receive delay, interference threshold, CAD, AGC, and raw RX logging. `CompanionNode<…,T,R>.new(role,tables,radio)` owns this host, Dispatcher, and radio. `begin(fallback_name)`, `start_interface`, `r#loop`, `has_pending_work`, `handle_cmd_frame(frame)`, `advance_contacts`, `create_self_advert`, and `poll_rescue` (originally `feed_rescue`; superseded — see the review 2 contract update) form the driver API. Hooks queue base pending sends; the driver flushes after the Dispatcher pass. The underlying `MeshNode` can drive `CompanionRole`, but its fixed dispatcher defaults omit companion logging and timing.
@@ -4865,8 +4865,7 @@ immediately after the `BaseChatMesh` call returns (so the file is already update
 | `board.begin()`, display, keyboard, trackball/LED | M5 board binding; not modelled by this role (upstream main.cpp's `board.begin()` only) |
 | `external_watchdog.begin()/loop()` | M5 |
 | `radio_init()`, `radio_driver` | M5 `Radio` impl; `Dispatcher`/`Mesh` already own the radio seam |
-| `radio_driver.setParams(getFreqPref(), LORA_BW, LORA_SF, LORA_CR)` | M5 driver calls `radio.set_params(role.get_freq_pref(), SECURE_CHAT_LORA_BW, SECURE_CHAT_LORA_SF, SECURE_CHAT_LORA_CR)` |
-| `radio_driver.setTxPower(getTxPowerPref())` | M5 driver calls `radio.set_tx_power(role.get_tx_power_pref())` |
+| `radio_driver.setParams(getFreqPref(), LORA_BW, LORA_SF, LORA_CR)` and `radio_driver.setTxPower(getTxPowerPref())` | M5 binds `SecureChatAppPlatform.apply_radio(config)`: apply the five supplied effective values (freq/bw/sf/cr/tx_power produced by `SecureChatNode.begin`'s build-selected + saved-pref overlay) **once inside `begin`, before the advert**. Do not use `SECURE_CHAT_LORA_*` fallback constants and do not add standalone post-begin radio setters; no second application. |
 | `fast_rng.begin(radio_driver.getRngSeed())` | M5 RNG binding (`Rng` has no `begin`) |
 | `InternalFS/LittleFS/SPIFFS.begin(); the_mesh.begin(fs)` | M5 mounts the `FileStore`; `identity_dir` is `""` for NRF52, `"/identity"` otherwise |
 | `StdRNG::begin(millis())` before the `ENTER` identity draw | M5 RNG binding (see D7) |
@@ -4947,10 +4946,12 @@ immediately after the `BaseChatMesh` call returns (so the file is already update
 - **D15 — contact capacity (superseded by the M4 review 1 fix).** Originally the example's
   `#define MAX_CONTACTS 100` was treated as an informational constant and the shared
   `BaseChatMesh` stayed at 8 anonymous + 32 permanent slots. It is now a runtime capacity:
-  `BaseChatMesh.max_contacts` + `set_capacity()`, secure chat calls `set_capacity(…, 100)`
-  before loading and its `/contacts` loader reads 16,384 bytes (100 × 140 = 14,000); tests
-  cover >32 contacts and the 100-contact boundary. See the contract update at the end of this
-  document.
+  `BaseChatMesh.max_contacts` + `set_capacity()`; companion and secure chat use the
+  build-selected capacity (default 100; heltec_v4/station_g2 companion 350; heltec_v4 terminal
+  chat 350) before loading, and secure chat's `/contacts` loader uses a capacity-sized heap
+  buffer (140 × capacity: 14,000 bytes at 100, 49,000 at 350); companion supports 350
+  permanent records (152 bytes each = 53,200 bytes). Tests cover >32, 100 and 350 boundaries;
+  see the contract update at the end of this document.
 - **D16 — `public` body assembly.** `BaseChatMesh.send_group_message` performs the
   upstream `sprintf("%s: %s")` + `temp[5 + MAX_TEXT_LEN] = 0` truncation exactly
   (`name_len + 2 + min(text_len, 160 - name_len - 2)` bytes) and sends with
@@ -5866,7 +5867,8 @@ role loops are now production host-tested code:
   `ROLE-KISS-0003` no longer claims a boot advert (KISS `main.cpp` has none); the companion
   constructor radio defaults and first-boot identity selection are attributed to
   `ROLE-COMPANION-0003` (`MyMesh.cpp:903-943`) and removed from `ROLE-COMPANION-0005`
-  (`main.cpp`). Stale ledger counts fixed (`companion_mesh.blood` 2721 lines, KISS 24 tests).
+  (`main.cpp`). Stale ledger counts fixed (historical count at review 11: `companion_mesh.blood`
+  2721 lines; current counts are in the gate table; KISS 24 tests).
 - **KISS sequence tests strengthened**: the exhaustion test reloads the persisted identity and
   verifies it equals the eleventh candidate with zero further draws; the reserved→valid test
   stores the valid seed at index 3 (the fourth draw slot) and compares that same seed.
@@ -5963,9 +5965,13 @@ role loops are now production host-tested code:
   `advert_name`/`admin_password` strings verbatim (empty string is a valid explicit value, as
   upstream macro copy does); `Build.new()` carries the role fallback defaults.
 - **Fallback-only constants**: upstream timing/firmware strings (`SERVER_RESPONSE_DELAY`,
-  `TXT_ACK_DELAY`, sensor read intervals, firmware version/date, `MAX_NEIGHBOURS`, etc.) are not
-  active variant overrides in the pinned tree; they remain hard-coded to the pinned C++ fallback
-  values and are explicitly fallback-only, not build-selectable inputs.
+  `TXT_ACK_DELAY`, sensor read intervals, firmware version/date, etc.) are not active variant
+  overrides in the pinned tree; they remain hard-coded to the pinned C++ fallback values and are
+  explicitly fallback-only, not build-selectable inputs. `MAX_NEIGHBOURS` is **not** in this
+  list: variants override it (e.g. `variants/heltec_v4/platformio.ini:96` = 50,
+  `variants/thinknode_m2/platformio.ini:51` = 8) and Blood already accepts a constructor-selected
+  neighbour capacity (`repeater_mesh.blood` constructor capacity; see the repeater contract
+  slice).
 - **Metadata and residue**: stale counts fixed (companion mesh 2746 lines after this revision,
   secure chat 25 tests); attribution separated between role files and `main.cpp` composition
   (companion mDNS policy in main.cpp; repeater/room console/Ethernet routing and boot scheduling
@@ -5973,3 +5979,48 @@ role loops are now production host-tested code:
   boost defaults and rxgain ordering prose already corrected; evidence hygiene wording updated;
   Heltec V4 repeater profile test resets the build RX boost override to 1 and asserts the driver
   value.
+
+## Controller contract update — M4 review 14 fixes (supersedes earlier statements where they conflict)
+
+- **Companion cross-build contact loading**: `load_contacts` now separates source-image length
+  from destination roster capacity (upstream `DataStore.cpp:259-285`). The complete `/contacts3`
+  image is read using the listed file size plus one probe byte with a 128 KiB safety ceiling
+  (bounded memory) and every complete record is fed through the production
+  `onContactLoaded`/allocator path until refusal or EOF. Loading 350 permanent non-favourite
+  records under a 100-contact build with overwrite enabled (`autoadd_config & 1`) now retains
+  the newest 100; overwrite disabled retains the first 100 (prefix); favourites are preserved
+  and an all-favourite roster refuses further records; partial/EOF records are ignored; normal
+  boot and identity-import reload share the same reader and policy. Transient contacts remain
+  excluded on save. `load_contacts` requires `CompanionFileOps` alongside `FileStore` for size
+  discovery.
+- **Secondary-volume migration**: `migrate_secondary` copies the complete existing contacts
+  and channels images in chunks independent of the selected roster capacity (upstream
+  `DataStore.cpp:416-430`), preserving destination no-clobber rules, rejecting incomplete
+  reads, removing the source only after a successful complete copy and preserving source data
+  on failed writes. A 350-record/53,200-byte source migrates byte-identically under a
+  100-contact build; subsequent loading applies the selected overwrite/prefix policy.
+- **Secure-chat M5 radio binding**: the remaining binding rows now require
+  `SecureChatAppPlatform.apply_radio(config)` — apply the five supplied effective values
+  (freq/bw/sf/cr/tx_power from `SecureChatNode.begin`'s build-selected + saved-pref overlay)
+  once inside `begin`, before the advert. Standalone post-begin `set_params`/`set_tx_power`
+  calls and `SECURE_CHAT_LORA_*` fallback constants are forbidden; no second application.
+  Caller-side `show_welcome` ordering remains the sole documented deviation.
+- **`MAX_NEIGHBOURS`**: removed from the fallback-only list; it is build-selectable (pinned
+  variants contain 159 active `=50` and four `=8` definitions, e.g.
+  `variants/heltec_v4/platformio.ini:96`, `variants/thinknode_m2/platformio.ini:51`) and
+  Blood's repeater constructor already accepts a selected capacity.
+- **Metadata and docs**: secure-chat ledger/notes replace the fixed 16,384-byte loader wording
+  with the capacity-sized heap loader (14,000/49,000 bytes); gate live capacity summaries use
+  build-selected 100/350 contacts, 40/1 channels and 16/256 queue, and the review-1 capacity
+  paragraph is labelled historical. Ownership-specific ledger symbols/notes moved/rewritten:
+  `companion_mdns_plan` belongs to companion main.cpp (ROLE-COMPANION-0005); repeater/room
+  console/Ethernet routing belongs to their main.cpp rows; sensor GPS apply and
+  `SensorMesh.begin` belong to ROLE-SENSOR-0001, not the sensor main.cpp row. `DataStoreHost`
+  now has five methods (including `contact_capacity`). Gate lint provenance lists the eleven
+  changed Blood files actually linted.
+- **Tests**: companion device-query/channel-boundary tests at 40 and 8 channels (Heltec V4 /
+  Heltec V2 profiles); Heltec repeater RX-boost test asserts both the effective preference and
+  driver against the independent expected value (1); explicit empty-string build
+  `advert_name`/`admin_password` constructor tests for repeater, room and sensor prove
+  verbatim copies. Suite totals: 664 tests, 315 role tests (companion 112, repeater 68,
+  room 45, KISS 24, sensor 36 + sensor app 5, secure chat 25) plus 5 helper tests.

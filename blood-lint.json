@@ -1,0 +1,6 @@
+{
+  "affine": [
+    "meshblood.core.CompanionLinkEndpoints",
+    "meshblood.core.RegisteredInterface"
+  ]
+}

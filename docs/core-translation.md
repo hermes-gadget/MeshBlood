@@ -5431,3 +5431,86 @@ fixed. This section records the resulting contract.
   `ENABLE_USB_INTERFACE`, `HELP-0074` `ETHERNET_CLI_BANNER`/`ETHERNET_TCP_PORT`).
 - **N3**: the gate distinguishes the tested source/test tree commit from the final ledger revision
   (the final commit differs only in `parity-manifest.json`, `docs/PARITY.md` and the evidence log).
+## Controller contract update — M4 review 5 fixes (supersedes earlier statements where they conflict)
+
+Astra M4 review 5 (on `862cde6`, source tree of `a4d3cfc`) returned FAIL on two companion
+omissions and two non-blocking notes. This section records the resulting contract.
+
+### MultiSerialInterface multiplexer and companion interface registration (help 0035)
+
+- New production module `src/core/multi_serial_interface.blood` translates
+  `src/helpers/MultiSerialInterface.h`: `MAX_INTERFACES = 4`, the six `InterfaceType` tags
+  (`INTERFACE_NONE` 0, `INTERFACE_BLUETOOTH` 1, `INTERFACE_USB` 2, `INTERFACE_WIFI` 3,
+  `INTERFACE_ETHERNET` 4, `INTERFACE_HARDWARE_SERIAL` 5), `RegisteredInterface<E>` and
+  `MultiSerialInterface<E>`. `add_interface(kind, Option<E>)` refuses `Option.None` ("null"
+  endpoint), takes the first free slot (a removal leaves a reusable hole, iteration stays in
+  slot order) and returns `Option<u64>` (the stable slot handle; `None` when the table is full);
+  Blood has no pointers, so `remove_interface(slot)` removes by that handle instead of by
+  pointer identity. `interface_type(slot)` reads the tag.
+- `enable_bluetooth()` / `disable_bluetooth()` call `enable()`/`disable()` on **every**
+  registered Bluetooth entry (upstream iterates all matching entries), while
+  `is_bluetooth_enabled()` returns the **first** Bluetooth entry's state (upstream early
+  return), false when none.
+- `impl BaseSerialInterface for MultiSerialInterface<E>`: `enable`/`disable` set the manager flag
+  then forward to every registered entry (regardless of child state); `is_enabled` is the
+  manager flag; `is_connected` is false while disabled else true if any entry reports connected
+  (child enable state is deliberately ignored, as upstream); `r#loop` loops every entry;
+  `is_write_busy` is false while disabled else true if any entry that is enabled is busy;
+  `write_frame` returns 0 when disabled or empty, writes to every enabled entry (a short or
+  failed write clears the all-success flag but the remaining entries are **still** written) and
+  returns `len` only if all enabled entries returned `len`; `check_recv_frame` returns 0 when
+  disabled else scans slots in order and returns the first non-zero size from an enabled entry.
+  `loop_with(after)` is a test/observation helper calling `after(entry)` after each entry loop.
+- **Companion registration policy** (`companion_mesh.blood`): `CompanionSerialEndpoint::begin`
+  is the hardware/transport `begin()` seam (M5 adapters; mocks record the setup);
+  `CompanionLinkEndpoints<E> { bluetooth, wifi, usb, ethernet, hardware_serial }` holds the
+  optionally available adapters. `companion_begin_multi(node, fallback_name, move links)`
+  registers in upstream setup order — Bluetooth iff `ble_pin_defined` (with the
+  `companion_ble_setup` prefix/name/pin), Wi-Fi iff `features.wifi_interface` and the boot start
+  plan actually started (with `mdns_tcp_port`), USB iff `features.usb_interface`, Ethernet iff
+  `features.ethernet_interface`, HardwareSerial iff `features.hardware_serial`. Each present
+  endpoint receives `begin(setup)` then is added; a missing endpoint (null) or a full table
+  clears the returned `ok` flag, while later links and `start_interface` still run. The function
+  ends with `CompanionNode.start_interface` (sets the role's serial interface and enables the
+  manager). New features: `usb_interface`, `ethernet_interface`, `hardware_serial` (all default
+  false, matching the base builds). A function-pointer `open_link` parameter was rejected by the
+  compiler (a fn pointer returning a generic `E` makes `E` possibly borrow-carrying, refusing
+  mutation); the owned `CompanionLinkEndpoints<E>` value replaces it.
+- Driver-level tests route a command queued on the second endpoint through `r#loop`, broadcast
+  the reply to all enabled endpoints, honour `disable_bluetooth`, and cover disabled features,
+  the no-started-Wi-Fi case and fifth-link rejection.
+
+### Companion loopCore, outer step and guarded e-ink refresh (main.cpp:324-401)
+
+- `CompanionNode.core_step(rescue_input)` is the host-testable `loopCore()`: the mesh step
+  (companion sync, `Dispatcher.r#loop`, pending flush, `check_loop`, then **after** that the
+  serial receive: `serial.check_recv_frame` + `handle_cmd_frame` or contacts-iterator advance
+  when not rescue, rescue poll per mode, dirty-contacts save), then the interface-manager loop
+  (`serial.r#loop()`, i.e. every registered endpoint), then the sensors loop
+  (`platform.sensors_loop()`). This fixes the earlier order that looped the serial interface
+  before receiving frames and only outside rescue mode.
+- `CompanionNode.app_step(rescue_input)` is the outer `loop()` application step:
+  `core_step` → `ui_loop` (only when `features.display_class`) → `rtc_tick` → `board_loop` →
+  `watchdog_loop` (only when `features.has_external_watchdog`) → `board_sleep(0)` when
+  `!has_pending_work()` and `features.nrf52_platform` → **last** the Wi-Fi retry
+  (`companion_wifi_loop`). Wi-Fi retry moved out of the mesh step into `app_step`, so the
+  refresh-only path never runs it. `CompanionNode.r#loop` is `app_step` (driver entry).
+- New `CompanionPlatform` seams `sensors_loop`, `ui_loop`, `rtc_tick`, `board_loop`,
+  `watchdog_loop`, `board_sleep`; new features `eink_refresh_loop`, `has_external_watchdog`,
+  `nrf52_platform` (default false). `has_pending_work()` mirrors upstream
+  (`outbound total > 0 || dirty_contacts_expiry != 0`).
+- **Guarded refresh**: `companion_display_hook` sets `display_busy_hook_installed` iff
+  `features.display_class && features.eink_refresh_loop && platform.display_ready()` (the M5
+  display binding installs its busy hook when this flag is set);
+  `refresh_step_with(rescue_input, on_complete)` returns immediately when the hook is not
+  installed or `eink_refresh_active` is already set; otherwise sets the guard, runs **only**
+  `core_step` (no UI, RTC, board, watchdog, sleep or Wi-Fi retry), invokes `on_complete` while
+  the guard is still held, then clears it. `refresh_step(rescue_input)` is the no-callback
+  form. Tests prove core order with ordered mock traces, normal/rescue servicing, hook gating
+  (display flag, failed display init, e-ink flag), nested callback suppression (core runs
+  once), and that a due Wi-Fi retry does not run during refresh.
+- **N1**: `CompanionMesh.wifi_retry_timeout_ms: Option<u32>` is the `WIFI_RETRY_TIMEOUT`
+  override (None → 5000 ms), used for the RP2040 `setTimeout` before `begin_no_block`; the
+  override and default are tested. **N2**: `companion_wifi_loop` is called from `app_step`
+  (through `r#loop`), not deferred to the M5 interface binding; the gate wording that said
+  otherwise is corrected.

@@ -104,15 +104,40 @@ impl meshblood.core.CompanionFileOps for CompanionTestFs {
     fn storage_total_kb(s: Self) -> u32 { 96u32 }
 }
 
-priv struct CompanionTestSerial { online: bool, tx: Vec<Vec<u8>>, rx: Vec<u8> }
+priv struct CompanionTestSerial {
+    online: bool, tx: Vec<Vec<u8>>, rx: Vec<u8>, trace: str,
+    prefix: str, name: str, pin: u32, port: u16
+}
+priv fn comp_serial() -> CompanionTestSerial {
+    CompanionTestSerial { online: true, tx: [], rx: [], trace: "", prefix: "", name: "", pin: 0u32, port: 0u16 }
+}
+priv fn comp_links() -> meshblood.core.CompanionLinkEndpoints<CompanionTestSerial> {
+    meshblood.core.CompanionLinkEndpoints {
+        bluetooth: Option.Some(comp_serial()),
+        wifi: Option.Some(comp_serial()),
+        usb: Option.Some(comp_serial()),
+        ethernet: Option.Some(comp_serial()),
+        hardware_serial: Option.Some(comp_serial())
+    }
+}
+impl meshblood.core.CompanionSerialEndpoint for CompanionTestSerial {
+    fn begin(mut s: Self, plan: meshblood.core.CompanionInterfaceSetup) {
+        s.online = false
+        s.prefix = plan.name_prefix.clone()
+        s.name = plan.name.clone()
+        s.pin = plan.pin
+        s.port = plan.tcp_port
+    }
+}
 impl meshblood.core.BaseSerialInterface for CompanionTestSerial {
     fn enable(mut s: Self) { s.online = true }
     fn disable(mut s: Self) { s.online = false }
     fn is_enabled(s: Self) -> bool { s.online }
     fn is_connected(s: Self) -> bool { s.online }
-    fn r#loop(mut s: Self) {}
+    fn r#loop(mut s: Self) { s.trace.push("loop;") }
     fn is_write_busy(s: Self) -> bool { false }
     fn write_frame(mut s: Self, src: [u8], len: u64) -> u64 {
+        s.trace.push("write;")
         if !s.online { return 0u64 }
         let b: Vec<u8> = []
         for i in 0u64..len { b.push(src[i]) }
@@ -120,6 +145,7 @@ impl meshblood.core.BaseSerialInterface for CompanionTestSerial {
         len
     }
     fn check_recv_frame(mut s: Self, mut dest: [u8]) -> u64 {
+        s.trace.push("read;")
         let n: u64 = std.num.min(dest.len(), s.rx.len())
         for i in 0u64..n { dest[i] = s.rx[i] }
         s.rx.truncate(0u64)
@@ -164,6 +190,7 @@ priv struct CompanionTestPlatform {
     dynamic_prefs_calls: u32,
     console: std.bytes.Bytes,
     display_ok: bool,
+    trace: str,
     wifi_online: bool,
     wifi_ms: u32,
     wifi_block_ms: u32,
@@ -179,7 +206,16 @@ priv struct CompanionTestPlatform {
 impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
     fn manufacturer(p: Self) -> str { "Synthetic" }
     fn max_tx_power(p: Self) -> i8 { 20i8 }
-    fn get_epoch(mut p: Self) -> u32 { p.now }
+    fn get_epoch(mut p: Self) -> u32 {
+        p.trace.push("mesh;")
+        p.now
+    }
+    fn sensors_loop(mut p: Self) { p.trace.push("sensors;") }
+    fn ui_loop(mut p: Self) { p.trace.push("ui;") }
+    fn rtc_tick(mut p: Self) { p.trace.push("rtc;") }
+    fn board_loop(mut p: Self) { p.trace.push("board;") }
+    fn watchdog_loop(mut p: Self) { p.trace.push("watchdog;") }
+    fn board_sleep(mut p: Self, seconds: u32) { p.trace.push("sleep:$seconds;") }
     fn set_epoch(mut p: Self, epoch: u32) { p.now = epoch }
     fn set_location(mut p: Self, lat: f64, lon: f64) { p.lat = lat
         p.lon = lon }
@@ -218,6 +254,7 @@ impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
         p.wifi_ms = p.wifi_ms.wrapping_add(p.wifi_block_ms)
     }
     fn wifi_set_timeout(mut p: Self, ms: u32) {
+        p.trace.push("retry;")
         p.wifi_ops.push("timeout;")
         p.wifi_timeout_ms = ms
     }
@@ -227,6 +264,7 @@ impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
         p.wifi_ms = p.wifi_ms.wrapping_add(p.wifi_block_ms)
     }
     fn wifi_connected(mut p: Self) -> bool {
+        p.trace.push("poll;")
         p.wifi_polls += 1u32
         p.wifi_online
     }
@@ -305,13 +343,22 @@ impl meshblood.core.CommonCliCallbacks for CompanionTestPlatform {
 }
 
 priv fn comp_fixture() -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, CompanionTestSerial, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
+    let s = comp_serial()
+    comp_with_serial(move s)
+}
+
+priv fn comp_multi_fixture() -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, meshblood.core.MultiSerialInterface<CompanionTestSerial>, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
+    let s: meshblood.core.MultiSerialInterface<CompanionTestSerial> = meshblood.core.MultiSerialInterface.new()
+    comp_with_serial(move s)
+}
+
+priv fn comp_with_serial<Q: meshblood.core.BaseSerialInterface>(move serial: Q) -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, Q, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
     let fs = CompanionTestFs.new()
-    let serial = CompanionTestSerial { online: true, tx: [], rx: [] }
     let listener = CompanionTestListener { messages: 0u64, queue_size: 0i64, controls: 0u64, confirms: 0u64 }
     let platform = CompanionTestPlatform {
         now: 100u32, lat: 0.0f64, lon: 0.0f64, tx: 0i8, permissions: 0u8,
         adc_default: 2.5f32, adc_effective: 2.5f32, dynamic_prefs: "", dynamic_prefs_tx: 0i8,
-        dynamic_prefs_calls: 0u32, console: std.bytes.Bytes.new(), display_ok: false,
+        dynamic_prefs_calls: 0u32, console: std.bytes.Bytes.new(), display_ok: false, trace: "",
         wifi_online: false, wifi_ms: 1000u32, wifi_block_ms: 0u32, wifi_events: [], wifi_cursor: 0u64,
         wifi_polls: 0u32, wifi_ops: "", wifi_timeout_ms: 0u32, wifi_starts: [], wifi_joins: [], reboots: 0u32
     }
@@ -1571,4 +1618,142 @@ test "companion: mDNS label caps the filtered name at 63 bytes including prefix"
     let name = meshblood.core.companion_mdns_name(std.bytes.of_str("!ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789"))
     assert name.len() == 63u64
     assert name == "meshcore_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01"
+}
+
+test "companion: BLE WiFi USB setup routes a second-link command before service and broadcasts" {
+    let n = comp_multi_fixture()
+    n.host.role.chat.app.ble_pin_defined = true
+    n.host.role.chat.app.ble_pin_code = 654321u32
+    n.host.role.chat.app.features.wifi_interface = true
+    n.host.role.chat.app.build_wifi_ssid = "synthetic"
+    n.host.role.chat.app.mdns_tcp_port = 5123u16
+    n.host.role.chat.app.features.usb_interface = true
+    assert meshblood.core.companion_begin_multi(mut n, "Demo", comp_links())
+    assert n.host.role.chat.app.serial.is_enabled()
+    assert n.host.role.chat.app.serial.entries.len() == 3u64
+    assert n.host.role.chat.app.serial.interface_type(0u64) == meshblood.core.INTERFACE_BLUETOOTH
+    assert n.host.role.chat.app.serial.interface_type(1u64) == meshblood.core.INTERFACE_WIFI
+    assert n.host.role.chat.app.serial.interface_type(2u64) == meshblood.core.INTERFACE_USB
+    assert n.host.role.chat.app.serial.entries[0u64].instance.prefix == "MeshCore-"
+    assert n.host.role.chat.app.serial.entries[0u64].instance.name == "Demo"
+    assert n.host.role.chat.app.serial.entries[0u64].instance.pin == 654321u32
+    assert n.host.role.chat.app.serial.entries[1u64].instance.port == 5123u16
+    n.host.role.chat.app.serial.entries[1u64].instance.rx = [meshblood.core.CMD_DEVICE_QUERY, 14u8]
+    n.host.role.chat.app.serial.entries[2u64].instance.rx = [meshblood.core.CMD_DEVICE_QUERY, 3u8]
+    let _ = n.r#loop([])
+    assert n.host.role.chat.app.app_target_ver == 14u8
+    for i in 0u64..3u64 {
+        assert n.host.role.chat.app.serial.entries[i].instance.tx.len() == 1u64
+        assert n.host.role.chat.app.serial.entries[i].instance.tx[0u64][0u64] == meshblood.core.RESP_CODE_DEVICE_INFO
+    }
+    assert n.host.role.chat.app.serial.entries[0u64].instance.trace == "read;write;loop;"
+    assert n.host.role.chat.app.serial.entries[1u64].instance.trace == "read;write;loop;"
+    assert n.host.role.chat.app.serial.entries[2u64].instance.trace == "write;loop;"
+    n.host.role.chat.app.serial.disable_bluetooth()
+    let _ = n.r#loop([])
+    assert n.host.role.chat.app.app_target_ver == 3u8
+    assert n.host.role.chat.app.serial.entries[0u64].instance.trace == "read;write;loop;loop;"
+    assert n.host.role.chat.app.serial.entries[1u64].instance.tx.len() == 2u64
+    assert n.host.role.chat.app.serial.entries[2u64].instance.tx.len() == 2u64
+}
+
+test "companion: registration skips absent features and WiFi without a started plan" {
+    let n = comp_multi_fixture()
+    assert meshblood.core.companion_begin_multi(mut n, "Empty", comp_links())
+    assert n.host.role.chat.app.serial.entries.is_empty() && n.host.role.chat.app.serial.is_enabled()
+    let h = comp_multi_fixture()
+    h.host.role.chat.app.features.wifi_interface = true
+    h.host.role.chat.app.features.ethernet_interface = true
+    h.host.role.chat.app.features.hardware_serial = true
+    assert meshblood.core.companion_begin_multi(mut h, "Wired", comp_links())
+    assert h.host.role.chat.app.serial.entries.len() == 2u64
+    assert h.host.role.chat.app.serial.interface_type(0u64) == meshblood.core.INTERFACE_ETHERNET
+    assert h.host.role.chat.app.serial.interface_type(1u64) == meshblood.core.INTERFACE_HARDWARE_SERIAL
+}
+
+test "companion: fifth transport reports failure and starts the first four" {
+    let n = comp_multi_fixture()
+    n.host.role.chat.app.ble_pin_defined = true
+    n.host.role.chat.app.features.wifi_interface = true
+    n.host.role.chat.app.build_wifi_ssid = "synthetic"
+    n.host.role.chat.app.features.usb_interface = true
+    n.host.role.chat.app.features.ethernet_interface = true
+    n.host.role.chat.app.features.hardware_serial = true
+    assert !meshblood.core.companion_begin_multi(mut n, "Full", comp_links())
+    assert n.host.role.chat.app.serial.entries.len() == 4u64
+    assert n.host.role.chat.app.serial.interface_type(3u64) == meshblood.core.INTERFACE_ETHERNET
+    for i in 0u64..4u64 { assert n.host.role.chat.app.serial.entries[i].instance.online }
+}
+
+test "companion: outer service order, pending work sleep gate and RP2040 timeout override" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.display_class = true
+    n.host.role.chat.app.features.has_external_watchdog = true
+    n.host.role.chat.app.features.nrf52_platform = true
+    n.host.role.chat.app.features.wifi_interface = true
+    n.host.role.chat.app.features.wifi_rp2040 = true
+    n.host.role.chat.app.build_wifi_ssid = "synthetic"
+    n.host.role.chat.app.wifi_retry_timeout_ms = Option.Some(725u32)
+    n.begin("Demo")
+    n.host.role.chat.app.platform.wifi_ms = 40000u32
+    let _ = n.app_step([])
+    assert n.host.role.chat.app.serial.trace == "read;loop;"
+    assert n.host.role.chat.app.platform.trace == "mesh;sensors;ui;rtc;board;watchdog;sleep:0;poll;retry;"
+    assert n.host.role.chat.app.platform.wifi_timeout_ms == 725u32
+    n.host.role.chat.app.dirty_contacts_expiry = 5000u32
+    n.host.role.chat.app.platform.trace = ""
+    let _ = n.r#loop([])
+    assert n.host.role.chat.app.platform.trace == "mesh;sensors;ui;rtc;board;watchdog;poll;"
+}
+
+test "companion: rescue still services interfaces and sensors without framed receive" {
+    let n = comp_fixture()
+    n.host.role.chat.app.enter_cli_rescue()
+    n.host.role.chat.app.serial.rx = [meshblood.core.CMD_DEVICE_QUERY, 14u8]
+    let poll = n.r#loop(std.bytes.of_str("board\r"))
+    assert (poll.command ?? "") == "board"
+    assert n.host.role.chat.app.serial.trace == "loop;"
+    assert n.host.role.chat.app.serial.rx.len() == 2u64
+    assert n.host.role.chat.app.platform.trace == "mesh;sensors;rtc;board;"
+}
+
+test "companion: e-ink hook requires the display build, successful begin and refresh flag" {
+    for i in 0u64..3u64 {
+        let n = comp_fixture()
+        n.host.role.chat.app.features.display_class = i != 0u64
+        n.host.role.chat.app.platform.display_ok = i != 1u64
+        n.host.role.chat.app.features.eink_refresh_loop = i != 2u64
+        n.begin("Demo")
+        assert !n.host.role.chat.app.display_busy_hook_installed
+        assert n.refresh_step([1u8]).consumed == 0u64
+        assert n.host.role.chat.app.platform.trace == "" && n.host.role.chat.app.serial.trace == ""
+    }
+}
+
+test "companion: nested busy callback suppressed and refresh runs only core even with retry due" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.display_class = true
+    n.host.role.chat.app.platform.display_ok = true
+    n.host.role.chat.app.features.eink_refresh_loop = true
+    n.host.role.chat.app.features.nrf52_platform = true
+    n.host.role.chat.app.features.has_external_watchdog = true
+    n.host.role.chat.app.features.wifi_interface = true
+    n.host.role.chat.app.features.wifi_rp2040 = true
+    n.host.role.chat.app.build_wifi_ssid = "synthetic"
+    n.begin("Panel")
+    assert n.host.role.chat.app.display_busy_hook_installed
+    n.host.role.chat.app.platform.wifi_ms = 40000u32
+    let nested: bool = false
+    let _ = n.refresh_step_with([], { mut node => {
+        let before: bool = node.host.role.chat.app.eink_refresh_active
+        let _ = node.refresh_step([])
+        nested = before && node.host.role.chat.app.eink_refresh_active
+    } })
+    assert nested && !n.host.role.chat.app.eink_refresh_active
+    assert n.host.role.chat.app.serial.trace == "read;loop;"
+    assert n.host.role.chat.app.platform.trace == "mesh;sensors;"
+    let _ = n.refresh_step([])
+    assert n.host.role.chat.app.serial.trace == "read;loop;read;loop;"
+    assert n.host.role.chat.app.platform.trace == "mesh;sensors;mesh;sensors;"
+    assert n.host.role.chat.app.platform.wifi_ops == "join;"
 }

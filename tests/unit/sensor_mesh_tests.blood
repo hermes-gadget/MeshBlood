@@ -1819,8 +1819,6 @@ test "sensor: fallback and PlatformIO radio profiles reach the driver and boot a
     build.freq_mhz = 869.618f32
     build.bw_khz = 62.5f32
     build.sf = 8u8
-    build.advert_name = ""
-    build.admin_password = ""
     sm_check_build_boot(build, move SmTestFs.new(), 869.618f32, 62.5f32, 8u8, 5u8, 20i8,
         "sensor", 0.0f64, 0.0f64, "password")
     // Apply the Station G2 repeater inputs to this role, then the Heltec V4 inputs.

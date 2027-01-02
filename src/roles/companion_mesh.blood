@@ -308,6 +308,9 @@ pub struct CompanionMesh<F: meshblood.core.FileStore + CompanionFileOps + Discar
     // main.cpp keeps the boot credential pair for the whole session. Live CLI
     // preference changes affect readback but don't retarget the running link.
     wifi_boot_plan: Option<CompanionWifiStartPlan>,
+    // Fixed logical slot count; only occupied frames allocate payload bytes.
+    // Keep up to OFFLINE_QUEUE_SIZE * MAX_FRAME_SIZE off the role's stack.
+    pub offline_queue_size: u64,
     pub offline_queue: Vec<Vec<u8>>,
     pub dirty_contacts_expiry: u32,
     pub send_scope: meshblood.core.TransportKey,
@@ -346,6 +349,10 @@ pub struct CompanionMesh<F: meshblood.core.FileStore + CompanionFileOps + Discar
 // MyMesh.cpp constructor inputs. None means the macro is undefined, not zero.
 @derive(Copy)
 pub struct CompanionRadioBuild {
+    // Independent overrides: Heltec V4 and Station G2 select 350 contacts
+    // for USB, BLE and Wi-Fi, but only BLE and Wi-Fi select a 256-frame queue.
+    pub max_contacts: u64,
+    pub offline_queue_size: u64,
     pub freq_mhz: f32,
     pub bw_khz: f32,
     pub sf: u8,
@@ -361,6 +368,7 @@ pub struct CompanionRadioBuild {
 
 pub fn CompanionRadioBuild.new() -> CompanionRadioBuild {
     CompanionRadioBuild {
+        max_contacts: COMPANION_MAX_CONTACTS, offline_queue_size: COMPANION_OFFLINE_QUEUE_LIMIT,
         freq_mhz: 915.0f32, bw_khz: 250.0f32, sf: 10u8, cr: 5u8,
         tx_power_dbm: 20i8, max_tx_power_dbm: Option.None,
         use_sx1262: false, use_sx1268: false,
@@ -396,9 +404,12 @@ priv fn companion_build_prefs(build: CompanionRadioBuild) -> meshblood.core.Node
 
 pub fn CompanionMesh.new<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(move store: CompanionDataStore, move fs: F, move serial: Q, move listener: L, move platform: P) -> CompanionMesh<F, Q, L, P> {
     let build = platform.radio_build()
+    let configured_store = store
+    configured_store.contact_limit = build.max_contacts
+    let queue: Vec<Vec<u8>> = Vec.with_capacity(build.offline_queue_size)
     let prefs = companion_build_prefs(build)
     CompanionMesh {
-        store: store, fs: fs, serial: serial, listener: listener, listen: true, platform: platform,
+        store: configured_store, fs: fs, serial: serial, listener: listener, listen: true, platform: platform,
         prefs: prefs, max_tx_power_dbm: build.max_tx_power_dbm ?? build.tx_power_dbm,
         features: CompanionFeatures {
             pin_buzzer: false, wifi_interface: false, wifi_rp2040: false, display_class: false,
@@ -418,7 +429,8 @@ pub fn CompanionMesh.new<F: meshblood.core.FileStore + CompanionFileOps, Q: mesh
             CompanionFrequencyRange { lo: 869495u32, hi: 869495u32 },
             CompanionFrequencyRange { lo: 918000u32, hi: 918000u32 }
         ],
-        app_target_ver: 0u8, active_ble_pin: 0u32, offline_queue: [], dirty_contacts_expiry: 0u32,
+        app_target_ver: 0u8, active_ble_pin: 0u32, offline_queue_size: build.offline_queue_size,
+        offline_queue: queue, dirty_contacts_expiry: 0u32,
         send_scope: meshblood.core.TransportKey.new(), send_unscoped: false, pending_login: 0u32, pending_status: 0u32,
         pending_telemetry: 0u32, pending_discovery: 0u32, pending_req: 0u32,
         expected: [CompanionAck { tag: 0u32, sent_ms: 0u32, dst: meshblood.core.Identity.new() }; 8], next_ack: 0u64,
@@ -670,7 +682,7 @@ priv fn companion_append_clipped(mut b: std.bytes.Bytes, data: [u8]) {
 
 pub fn CompanionMesh.add_offline<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut a: CompanionMesh<F, Q, L, P>, frame: [u8]) {
     if frame.len() == 0u64 || frame.len() > meshblood.core.MAX_FRAME_SIZE { return }
-    if a.offline_queue.len() >= COMPANION_OFFLINE_QUEUE_LIMIT {
+    if a.offline_queue.len() >= a.offline_queue_size {
         let pos: u64 = 0u64
         while pos < a.offline_queue.len() {
             let kind: u8 = a.offline_queue[pos][0u64]
@@ -680,7 +692,7 @@ pub fn CompanionMesh.add_offline<F: meshblood.core.FileStore + CompanionFileOps,
         if pos == a.offline_queue.len() { return }
         let _ = a.offline_queue.try_remove(pos)
     }
-    let b: Vec<u8> = []
+    let b: Vec<u8> = Vec.with_capacity(frame.len())
     for v in frame { b.push(v) }
     a.offline_queue.push(move b)
 }
@@ -1261,11 +1273,13 @@ pub fn CompanionRole.new<G: meshblood.core.Rng, C: meshblood.core.MillisecondClo
     move airtime: A, move app: CompanionMesh<F, Q, L, P>, channels: u64) -> CompanionRole<G, C, M, A, F, Q, L, P> {
     let chat = meshblood.core.BaseChatMesh.new_with_channel_capacity(move id, move rng, move clock, move mgr, move airtime, move app, channels)
     let h = CompanionRole { chat: chat }
-    meshblood.core.BaseChatMesh.set_capacity(mut h.chat, COMPANION_MAX_CONTACTS)
+    let limit: u64 = h.chat.app.store.contact_limit
+    meshblood.core.BaseChatMesh.set_capacity(mut h.chat, limit)
     h
 }
 
 impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks> DataStoreHost for CompanionRole<G, C, M, A, F, Q, L, P> {
+    fn contact_capacity(h: Self) -> u64 { h.chat.max_contacts }
     fn on_contact_loaded(mut h: Self, contact: meshblood.core.ContactInfo) -> bool { h.chat.add_contact(contact) }
     fn get_contact_for_save(h: Self, idx: u32, mut contact: meshblood.core.ContactInfo) -> bool { h.chat.get_contact_by_idx(idx, mut contact) }
     fn on_channel_loaded(mut h: Self, idx: u8, channel: meshblood.core.ChannelDetails) -> bool { h.chat.set_channel(idx.to_i64(), channel) }
@@ -1286,7 +1300,8 @@ pub fn CompanionRole.save_channels<G: meshblood.core.Rng, C: meshblood.core.Mill
 
 priv fn CompanionRole.reload_contacts<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) {
     h.chat.reset_contacts()
-    let contacts = companion_read_image(mut h.chat.app.fs, COMPANION_CONTACT_FILE, COMPANION_CONTACT_BYTES * COMPANION_CONTACT_LIMIT)
+    let capacity: u64 = COMPANION_CONTACT_BYTES * h.chat.max_contacts
+    let contacts = companion_read_image(mut h.chat.app.fs, COMPANION_CONTACT_FILE, capacity)
     let _ = companion_read_contacts(mut h, contacts.view_of())
 }
 

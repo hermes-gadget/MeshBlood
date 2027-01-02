@@ -813,6 +813,163 @@ test "companion: MeshNode can use the real role hook for raw control" {
     assert comp_eq(node.host.role.chat.app.serial.tx[0u64].view_of(), [142u8, 0u8, 0u8, 0u8, 128u8])
 }
 
+// Keep the sequence number wider than one byte: frame 256 must not alias frame 0.
+priv fn comp_queue_kind(i: u64, mixed: bool) -> u8 {
+    if mixed && i == 2u64 { return meshblood.core.RESP_CODE_CHANNEL_MSG_RECV }
+    if mixed && i == 5u64 { return meshblood.core.RESP_CODE_CHANNEL_DATA_RECV }
+    meshblood.core.RESP_CODE_CONTACT_MSG_RECV
+}
+
+priv fn comp_queue_boundary(build: meshblood.core.CompanionRadioBuild, limit: u64, mixed: bool, incoming: u8) {
+    let serial = comp_serial()
+    let n = comp_with_serial(move serial, build)
+    n.begin("Synthetic")
+    for i in 0u64..limit {
+        let kind = comp_queue_kind(i, mixed)
+        n.host.role.chat.app.add_offline([kind, (i % 256u64).to_u8(), (i / 256u64).to_u8()])
+        assert(n.host.role.chat.app.offline_queue.len() == i + 1u64)
+    }
+    let lo = (limit % 256u64).to_u8()
+    let hi = (limit / 256u64).to_u8()
+    n.host.role.chat.app.add_offline([incoming, lo, hi])
+    assert(n.host.role.chat.app.offline_queue.len() == limit)
+    for pos in 0u64..limit {
+        n.handle_cmd_frame([meshblood.core.CMD_SYNC_NEXT_MESSAGE])
+        let i: u64 = if mixed && pos >= 2u64 { pos + 1u64 } else { pos }
+        let kind: u8 = if i == limit { incoming } else { comp_queue_kind(i, mixed) }
+        assert(comp_eq(n.host.role.chat.app.serial.tx[pos].view_of(), [kind, (i % 256u64).to_u8(), (i / 256u64).to_u8()]))
+        assert(n.host.role.chat.app.listener.queue_size == (limit - pos - 1u64).to_i64())
+    }
+    n.handle_cmd_frame([meshblood.core.CMD_SYNC_NEXT_MESSAGE])
+    assert(comp_eq(n.host.role.chat.app.serial.tx[limit].view_of(), [meshblood.core.RESP_CODE_NO_MORE_MESSAGES]))
+}
+
+priv fn comp_queue_cases(build: meshblood.core.CompanionRadioBuild, limit: u64) {
+    comp_queue_boundary(build, limit, false, meshblood.core.RESP_CODE_CONTACT_MSG_RECV)
+    comp_queue_boundary(build, limit, false, meshblood.core.RESP_CODE_CHANNEL_MSG_RECV_V3)
+    comp_queue_boundary(build, limit, true, meshblood.core.RESP_CODE_CHANNEL_MSG_RECV_V3)
+    comp_queue_boundary(build, limit, true, meshblood.core.RESP_CODE_CONTACT_MSG_RECV)
+}
+
+test "companion: selected offline queue preserves FIFO and protects direct frames at 16, 128 and 256" {
+    let build = meshblood.core.CompanionRadioBuild.new()
+    comp_queue_cases(build, 16u64)
+    build.offline_queue_size = 128u64
+    comp_queue_cases(build, 128u64)
+    build.offline_queue_size = 256u64
+    comp_queue_cases(build, 256u64)
+}
+
+priv fn comp_keep_permanent(c: meshblood.core.ContactInfo) -> bool {
+    c.typ != meshblood.core.ADV_TYPE_NONE
+}
+
+priv fn comp_roster_entry(i: u64) -> meshblood.core.ContactInfo {
+    let c = comp_contact()
+    c.id.pub_key[2u64] = (i % 256u64).to_u8()
+    c.id.pub_key[3u64] = (i / 256u64).to_u8()
+    c.lastmod = i.to_u32() + 1u32
+    c
+}
+
+priv fn comp_roster_boundary(build: meshblood.core.CompanionRadioBuild, limit: u64, reported: u8, size: u64) {
+    let serial = comp_serial()
+    let n = comp_with_serial(move serial, build)
+    n.begin("Synthetic")
+    for i in 0u64..limit { assert(n.host.role.chat.add_contact(comp_roster_entry(i))) }
+    assert(!n.host.role.chat.add_contact(comp_roster_entry(limit)))
+    assert(n.host.role.save_contacts())
+    let image = n.host.role.chat.app.fs.read_whole_file("/contacts3", false) ?? []
+    assert(image.len() == size)
+
+    // Pre-mesh migration also needs the selected limit, without a role attached.
+    let standalone = meshblood.core.CompanionDataStore.new_with_build("", 0u64, build)
+    let source = CompanionTestFs.new()
+    let target = CompanionTestFs.new()
+    assert(meshblood.core.CompanionDataStore.save_contacts(mut source, n.host.role, comp_keep_permanent))
+    assert(standalone.migrate_secondary(mut source, mut target))
+    let copied = target.read_whole_file("/contacts3", false) ?? []
+    assert(comp_eq(copied.view_of(), image.view_of()))
+
+    // ExtraFS migration moves the roster out and legacy preferences back.
+    let secondary = CompanionTestFs.new()
+    let legacy: [u8; 140] = [0u8; 140]
+    legacy[4u64] = 77u8
+    legacy[63u64] = 1u8
+    assert(secondary.write_file("/new_prefs", legacy))
+    assert(n.host.role.chat.app.store.migrate_secondary(mut n.host.role.chat.app.fs, mut secondary))
+    assert(!n.host.role.chat.app.fs.exists("/contacts3"))
+    let moved = secondary.read_whole_file("/contacts3", false) ?? []
+    assert(comp_eq(moved.view_of(), image.view_of()))
+    let prefs = n.host.role.chat.app.fs.read_whole_file("/new_prefs", false) ?? []
+    assert(comp_eq(prefs.view_of(), legacy))
+
+    // The host fixture has one FileStore: present both migrated files on restart.
+    let next_serial = comp_serial()
+    let restarted = comp_with_serial(move next_serial, build)
+    assert(restarted.host.role.chat.app.fs.write_file("/contacts3", moved.view_of()))
+    assert(restarted.host.role.chat.app.fs.write_file("/new_prefs", prefs.view_of()))
+    restarted.begin("Other")
+    assert(restarted.host.role.chat.app.fs.exists("/prefs.json"))
+    assert(restarted.host.role.chat.app.prefs.node_name[0u64] == 77u8)
+    assert(restarted.host.role.chat.app.prefs.companion.manual_add_contacts == 1u8)
+    restarted.handle_cmd_frame([meshblood.core.CMD_DEVICE_QUERY, 14u8])
+    assert(comp_eq(restarted.host.role.chat.app.serial.tx[0u64].view_of()[0u64..4u64], [13u8, 14u8, reported, 4u8]))
+    assert(restarted.host.role.chat.contacts.len() == meshblood.core.MAX_ANON_CONTACTS + limit)
+    assert(restarted.host.role.chat.get_num_contacts() == limit.to_i64())
+    for i in 0u64..limit {
+        let expected = comp_roster_entry(i)
+        let c = meshblood.core.ContactInfo.new()
+        assert(restarted.host.role.chat.get_contact_by_idx((meshblood.core.MAX_ANON_CONTACTS + i).to_u32(), mut c))
+        assert(comp_eq(c.id.pub_key, expected.id.pub_key) && c.lastmod == expected.lastmod)
+    }
+    assert(!restarted.host.role.chat.add_contact(comp_roster_entry(limit)))
+    restarted.host.role.chat.reset_contacts()
+    assert(meshblood.core.CompanionDataStore.load_contacts(mut secondary, mut restarted.host.role) == limit)
+    assert(restarted.host.role.save_contacts())
+    let saved = restarted.host.role.chat.app.fs.read_whole_file("/contacts3", false) ?? []
+    assert(comp_eq(saved.view_of(), image.view_of()))
+}
+
+test "companion: default and selected full rosters survive migration and restart with legacy prefs" {
+    let build = meshblood.core.CompanionRadioBuild.new()
+    comp_roster_boundary(build, 100u64, 50u8, 15200u64)
+    build.max_contacts = 350u64
+    comp_roster_boundary(build, 350u64, 175u8, 53200u64)
+}
+
+priv fn comp_wire_power(build: meshblood.core.CompanionRadioBuild, initial: u8, ceiling: u8) {
+    let serial = comp_serial()
+    let n = comp_with_serial(move serial, build)
+    n.begin("Synthetic")
+    n.handle_cmd_frame([meshblood.core.CMD_DEVICE_QUERY, 14u8])
+    assert(n.host.role.chat.app.serial.tx[0u64][0u64] == meshblood.core.RESP_CODE_DEVICE_INFO)
+    n.handle_cmd_frame([meshblood.core.CMD_APP_START, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    assert(comp_eq(n.host.role.chat.app.serial.tx[1u64].view_of()[0u64..4u64], [meshblood.core.RESP_CODE_SELF_INFO, meshblood.core.ADV_TYPE_CHAT, initial, ceiling]))
+    n.handle_cmd_frame([meshblood.core.CMD_SET_RADIO_TX_POWER, ceiling])
+    assert(comp_eq(n.host.role.chat.app.serial.tx[2u64].view_of(), [meshblood.core.RESP_CODE_OK]))
+    assert(n.host.role.chat.app.platform.tx == ceiling.to_i8())
+    assert(n.host.role.chat.app.prefs.get_radio().tx_power_dbm == ceiling.to_i8())
+    n.handle_cmd_frame([meshblood.core.CMD_SET_RADIO_TX_POWER, ceiling + 1u8])
+    assert(comp_eq(n.host.role.chat.app.serial.tx[3u64].view_of(), [meshblood.core.RESP_CODE_ERR, meshblood.core.ERR_CODE_ILLEGAL_ARG]))
+    assert(n.host.role.chat.app.platform.tx == ceiling.to_i8())
+    assert(n.host.role.chat.app.prefs.get_radio().tx_power_dbm == ceiling.to_i8())
+    let saved = meshblood.core.companion_default_prefs()
+    assert(meshblood.core.CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut saved))
+    assert(saved.get_radio().tx_power_dbm == ceiling.to_i8())
+}
+
+test "companion: self info and set TX power enforce fallback, station_g2 and heltec_v4 ceilings" {
+    comp_wire_power(meshblood.core.CompanionRadioBuild.new(), 20u8, 20u8)
+    let build = comp_platformio_radio()
+    build.tx_power_dbm = 7i8
+    build.max_tx_power_dbm = Option.Some(19i8)
+    comp_wire_power(build, 7u8, 19u8)
+    build.tx_power_dbm = 10i8
+    build.max_tx_power_dbm = Option.Some(22i8)
+    comp_wire_power(build, 10u8, 22u8)
+}
+
 test "companion: offline overflow evicts the oldest channel entry before any direct message" {
     let n = comp_fixture()
     n.host.role.chat.app.add_offline([meshblood.core.RESP_CODE_CONTACT_MSG_RECV, 1u8])

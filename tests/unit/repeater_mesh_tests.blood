@@ -2278,6 +2278,7 @@ priv fn rp_check_build_boot(build: meshblood.core.RepeaterRadioBuild, move fs: R
     assert(host.role.radio_driver.last_freq == freq && host.role.radio_driver.last_bw == bw)
     assert(host.role.radio_driver.last_sf == sf && host.role.radio_driver.last_cr == cr)
     assert(host.role.radio_driver.tx_power == tx)
+    assert(host.role.radio_driver.rx_gain == (values.rx_boosted_gain != 0u8))
     assert(meshblood.core.repeater_cstr(host.role.prefs.node_name) == name)
     assert(host.role.prefs.gps.node_lat == lat && host.role.prefs.gps.node_lon == lon)
     assert(meshblood.core.repeater_cstr(host.role.prefs.password) == admin)
@@ -2299,8 +2300,6 @@ test "repeater: fallback and PlatformIO radio profiles reach the driver and boot
     build.freq_mhz = 869.618f32
     build.bw_khz = 62.5f32
     build.sf = 8u8
-    build.advert_name = ""
-    build.admin_password = ""
     rp_check_build_boot(build, move RpTestFs.new(), 869.618f32, 62.5f32, 8u8, 5u8, 20i8,
         "repeater", 0.0f64, 0.0f64, "password")
     // Apply the Station G2 repeater inputs to this role, then the Heltec V4 inputs.
@@ -2313,6 +2312,7 @@ test "repeater: fallback and PlatformIO radio profiles reach the driver and boot
     build.admin_password = "password"
     rp_check_build_boot(build, move RpTestFs.new(), 869.618f32, 62.5f32, 8u8, 5u8, 7i8,
         "Station G2 Repeater", 0.0f64, 0.0f64, "password")
+    build.sx126x_rx_boosted_gain = Option.Some(1u8)
     build.tx_power_dbm = 10i8
     build.advert_name = "Heltec Repeater"
     rp_check_build_boot(build, move RpTestFs.new(), 869.618f32, 62.5f32, 8u8, 5u8, 10i8,

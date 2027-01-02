@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.53 — 2027-01-02 (M4 review 13 fixes: companion queue/contact capacity, secure-chat capacities, startup recipe retirement)
+
+- **Companion queue**: `CompanionRadioBuild.offline_queue_size` (16 default; 256 in
+  heltec_v4/station_g2 BLE/Wi-Fi envs) with exact upstream channel-first eviction, all-direct
+  drop and FIFO semantics; tests at 16/128/256.
+- **Contact capacity**: companion `max_contacts` (100 default, 350 variants) through
+  BaseChatMesh, DataStore reads/saves/migration (53,200 bytes), allocation and device query
+  (50/175); secure chat `max_contacts` (100/350) and `max_group_channels` (40/1) with
+  14,000/49,000-byte heap contact buffers, full-roster restart/overflow/query and channel tests.
+- **Secure-chat startup**: retired old apply-radio-after-begin recipe; `begin` applies the
+  effective radio config once before the boot advert; `show_welcome` ordering is the only
+  remaining difference; M5 must not reapply.
+- **Tests**: 653/653 (304 role + 5 helper; companion 104, repeater 67, room 44, KISS 24,
+  sensor 35, sensor app 5, secure chat 25); wire-level TX power ceiling tests; Heltec profile
+  RX boost reset + driver assert.
+- **Ledger/docs**: metadata attribution/count fixes, fallback-only constants note, evidence
+  wording, contract update.
+
 ## 0.0.52 — 2027-01-02 (M4 review 12 fixes: build-supplied radio parameters and first-boot identity across all five firmware roles)
 
 - **Companion**: `CompanionRadioBuild` gains frequency/bandwidth/SF/CR/TX power + optional max

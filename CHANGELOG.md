@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.0.74 — 2027-01-02 (M5 slice 9: Heltec V4 sensor firmware shell)
+
+- **New firmware shell** `src/platform/sensor_firmware.blood` (`meshblood_sensor_firmware_run`)
+  for `heltec_v4_sensor`: SensorBoard/SensorSensors/SensorRadioDriver/SensorFileOps/
+  SensorAppPlatform impls on the repeater platform types, MeshNodeHost + MeshNode over
+  `SensorMesh` with `SensorAppState` (battery time series, low/critical triggers, `magic`
+  command), `SensorConsole`, identity load_or_create before `SensorMesh.start`, loaded typed
+  `fem_rxgain` drives the KCT8103L LNA (build default 1), build 915/250/SF10/CR5 tx 10,
+  "Heltec v4 Sensor".
+- **Loop**: USB bytes → `SensorConsole.read` (echo consumed prefix incl. LF, command →
+  `SensorMesh.handle_command` timestamp 0 → `SensorConsole.format_reply`), radio pump +
+  driver shadow sync, `SensorMesh.app_step` (board_loop first), `role.serial_log` flushed raw
+  (`get acl`), rtc tick request, 1 Hz battery/MCU sample, `MB:SENSOR` markers (incl. `lna=`).
+  Display UI not bound.
+- **New IDF project** `firmware/heltec_v4_sensor` (app `meshblood_sensor.bin`, 2,180,656
+  bytes, MD5 `e1ae7a78f8bf9b4ce8ed60bfab3b3157`); `package.blood` ffi symbols add
+  `meshblood_sensor_firmware_run`.
+- **Tests**: `tests/unit/sensor_platform_tests.blood` +5; unit suite **783/783**.
+- **Board evidence** `docs/evidence/m5-sensor.log`: boot markers (`MB:SENSOR OK … lna=1
+  id=ok idp=189 rtc=… reset=Unknown reset reason (11)`, `MB:BATT`, `MB:SENSOR RX-READY
+  in_rx=1 rx=0 mcu_c10=259`), CLI `get role` → `> sensor`, `get name/public.key/radio`,
+  `magic` → `**Magic now done**`, `get acl` (`ACL:` raw), `stats-core` (`queue_len:1` = the
+  queued boot advert, TX refused), `stats-radio` JSON.
+
 ## 0.0.73 — 2027-01-02 (M5 slice 8: Heltec V4 room server firmware shell)
 
 - **New firmware shell** `src/platform/room_firmware.blood` (`meshblood_room_firmware_run`)

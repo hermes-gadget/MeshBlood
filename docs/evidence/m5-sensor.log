@@ -1,0 +1,62 @@
+M5 Heltec V4 sensor firmware shell (examples/simple_sensor, heltec_v4_sensor env, display UI
+not bound). Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (V4.3 OLED, KCT8103L FEM),
+/dev/ttyACM0 on hermes-portable. RF transmit refused (DeviceRadio.start_send_raw returns false;
+allowlist empty).
+
+Provenance:
+  MeshBlood: branch m5-heltec-companion-wip at 53549ff + sensor slice working tree
+  compiler/std store: /tmp/blood-m5h2, /tmp/stdstore-m5h2 (Blood-ESP32 main 1c8f0842b)
+  staticlib: BLOOD_STD_STORE=/tmp/stdstore-m5h2 \
+    BLOOD_CC=/home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/clang \
+    /tmp/blood-m5h2 build --target esp32s3 --opt s --emit staticlib \
+      -o firmware/heltec_v4_sensor/main/libmeshblood.a
+  IDF: ESP-IDF v6.1.1, IDF_TOOLCHAIN=clang, idf.py build (firmware/heltec_v4_sensor)
+  app: meshblood_sensor.bin 2,180,656 bytes, MD5 e1ae7a78f8bf9b4ce8ed60bfab3b3157
+  entry: Blood @export("meshblood_sensor_firmware_run") in src/platform/sensor_firmware.blood
+  flash: hermes-portable esptool --no-stub write_flash 0x10000 meshblood_sensor.bin
+
+What this adds (Blood, namespace meshblood.platform):
+  - Sensor* trait impls on the repeater platform types: SensorBoard for HeltecV4RepeaterBoard
+    (MCU temperature; MainBoard getGpio()/setGpio() defaults -> 0 / ignored), SensorSensors for
+    HeltecV4RepeaterSensors (query 0, gps_lat/lon/alt 0.0 without a fix), SensorRadioDriver
+    for DeviceRadio (set_rx_boosted_gain_mode + request, set_params request, set_tx_power
+    stored), SensorFileOps for DeviceFileStore (format_filesystem), SensorAppPlatform for
+    HeltecV4RepeaterPlatform (loop no-ops + rtc_tick request flag).
+  - Shell meshblood_sensor_firmware_run for heltec_v4_sensor: MeshNodeHost + MeshNode over
+    SensorMesh with SensorAppState (battery TimeSeriesData + low/critical triggers + the
+    `magic` custom command), SensorConsole; identity load_or_create before
+    SensorMesh.start (MeshNode.begin + SensorMesh.begin + immediate 16 s zero-hop advert);
+    board default / loaded typed fem_rxgain (SensorMesh.cpp:919/957) drives the KCT8103L LNA
+    (MB:SENSOR reports lna=); build 915/250/SF10/CR5 tx 10, "Heltec v4 Sensor", ADMIN_PASSWORD
+    "password".
+  - Loop per pass: RTC cache, USB bytes -> SensorConsole.read (echo the consumed prefix
+    verbatim incl. LF, CR-terminated command -> SensorMesh.handle_command with timestamp 0 ->
+    SensorConsole.format_reply line), radio pump + driver shadow sync, SensorMesh.app_step
+    (board_loop, sync_radio, MeshNode.r#loop, role r#loop, flush, sensors_loop, ui_loop if
+    display, rtc_tick, watchdog_loop), role.serial_log flushed raw (`get acl`), rtc tick
+    request, 1 Hz battery + MCU sample, MB:SENSOR markers. Display UI is not bound.
+
+Boot capture after DTR/RTS reset:
+MeshBlood Heltec V4 sensor boot (RX on, TX off)
+MB:SENSOR OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 lna=1 id=ok idp=189 rtc=1772324293 reset=Unknown reset reason (11)
+MB:BATT raw=244 mv=4261
+MB:SENSOR RX-READY in_rx=1 rx=0 mcu_c10=259
+
+Console probe (CR-terminated lines; echo then "  -> " reply):
+  get role -> "> sensor"
+  get name -> "> MB-RPT"   (saved /prefs.json from the earlier shells)
+  get public.key -> "> BD0869FC981FCA0CF70A497FF6ACD6053122F518F4F313BEAB9959922BD6260F"
+  get radio -> "> 915.0,250,10,5"
+  magic -> "**Magic now done**"   (SensorAppState.handle_custom_command)
+  get acl -> direct "ACL:" line from role.serial_log (no ACL entries yet)
+  stats-core -> {"battery_mv":4261,"uptime_secs":9,"errors":0,"queue_len":1}
+               (queue_len 1: the boot zero-hop advert is queued, TX refused)
+  stats-radio -> {"noise_floor":-77,"last_rssi":0,"last_snr":0.00,"tx_air_secs":0,"rx_air_secs":0}
+
+Host tests: tests/unit 783/783 (778 + 5 new tests/unit/sensor_platform_tests.blood).
+
+Not covered: RF reception/telemetry sync on air (TX refused; bench profile 915/250/SF10/CR5
+has no peers), display UI (display_class false), Ethernet, GPS, Wi-Fi/BLE, sensor drivers
+(no I2C sensors bound; the `io` command reads the MainBoard default 0), packet-log growth past
+the 8 KiB preload cap; a fresh-filesystem default for radio_fem_rxgain (the sensor build
+defaults it to 1 and the saved pref on the board was also 1, so lna=1 does not distinguish them).

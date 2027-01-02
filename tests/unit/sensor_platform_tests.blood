@@ -1,0 +1,57 @@
+// Host tests for the Heltec V4 sensor platform bindings: the Sensor* trait
+// implementations layered on the repeater platform types.
+namespace meshblood.tests;
+
+test "sensor platform: board temperature and GPIO defaults" {
+    let b: meshblood.platform.HeltecV4RepeaterBoard = meshblood.platform.HeltecV4RepeaterBoard.new()
+    b.mcu_c10 = 248i32
+    assert meshblood.core.SensorBoard.get_mcu_temperature(b) == 24.8f32
+    // MainBoard::getGpio()/setGpio() defaults (no ESP32 override).
+    assert meshblood.core.SensorBoard.get_gpio(b) == 0u32
+    meshblood.core.SensorBoard.set_gpio(mut b, 0xFFFFu32)
+    assert meshblood.core.SensorBoard.get_gpio(b) == 0u32
+}
+
+test "sensor platform: sensor seam appends nothing and reports no GPS" {
+    let s: meshblood.platform.HeltecV4RepeaterSensors = meshblood.platform.HeltecV4RepeaterSensors.new()
+    let dest: [u8; 4] = [0x77u8; 4]
+    assert meshblood.core.SensorSensors.query_sensors(mut s, 0xFFu8, mut dest) == 0u64
+    assert dest[0u64] == 0x77u8 && dest[3u64] == 0x77u8
+    assert meshblood.core.SensorSensors.gps_lat(s) == 0.0f64
+    assert meshblood.core.SensorSensors.gps_lon(s) == 0.0f64
+    assert meshblood.core.SensorSensors.gps_alt(s) == 0.0f64
+}
+
+test "sensor platform: radio driver requests and RX gain mode" {
+    let d: meshblood.platform.DeviceRadio = meshblood.platform.DeviceRadio.new()
+    assert d.rx_boosted
+    assert meshblood.core.SensorRadioDriver.set_rx_boosted_gain_mode(mut d, false)
+    assert !d.rx_boosted && d.rxgain_request is .Some(false)
+    assert meshblood.core.SensorRadioDriver.set_rx_boosted_gain_mode(mut d, true)
+    assert d.rx_boosted && d.rxgain_request is .Some(true)
+    meshblood.core.SensorRadioDriver.set_params(mut d, 915.0f32, 250.0f32, 10u8, 5u8)
+    assert d.params_request && d.req_freq == 915.0f32 && d.req_bw == 250.0f32 && d.req_sf == 10u8 && d.req_cr == 5u8
+    meshblood.core.SensorRadioDriver.set_tx_power(mut d, 10i8)
+    assert d.tx_power_setting == 10u8
+}
+
+test "sensor platform: erase formats the backing store" {
+    let fs: meshblood.platform.DeviceFileStore = meshblood.platform.DeviceFileStore.new()
+    let b: [u8; 3] = [1u8, 2u8, 3u8]
+    assert fs.write_file("/prefs.json", b)
+    assert meshblood.core.SensorFileOps.format_filesystem(mut fs)
+    assert fs.clear_all
+    assert !fs.exists("/prefs.json")
+}
+
+test "sensor platform: app platform loop calls the rtc tick request" {
+    let p: meshblood.platform.HeltecV4RepeaterPlatform = meshblood.platform.HeltecV4RepeaterPlatform.new()
+    meshblood.core.SensorAppPlatform.board_loop(mut p)
+    meshblood.core.SensorAppPlatform.sensors_loop(mut p)
+    meshblood.core.SensorAppPlatform.ui_loop(mut p)
+    meshblood.core.SensorAppPlatform.watchdog_loop(mut p)
+    assert !p.rtc_tick_requested
+    meshblood.core.SensorAppPlatform.rtc_tick(mut p)
+    assert p.rtc_tick_requested
+    assert !p.button_pressed && !p.power_off_requested && p.sleep_request is .None
+}

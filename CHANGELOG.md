@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.57 — 2027-01-02 (M4 review 17 fixes: failed-load recovery state, marker fault tests)
+
+- **Failed-load recovery**: contacts/channels loaders distinguish missing/empty from
+  failed/short/oversized reads; independent recovery flags; mutations/saves retry complete
+  restore then apply accepted updates (staged additions preserved), else I/O errors/defer with
+  no write; rescue rebuild refuses unresolved tables; startup→failed restore→mutation→delayed
+  save→restart tests for both tables.
+- **Markers/tests**: marker create/delete/staging-cleanup fault injection; abandoned .moving
+  cleanup; documented failed-`/_main.id.pending` limitation; secondary_exists access counting;
+  zero-record packed file wording qualification.
+- **Ledger**: GPS/CLI/RX-gain notes moved to MyMesh rows; companion_interval_seconds on
+  MyMesh.cpp row. 688/688 (339 role + 5 helper; companion 136, repeater 68, room 45, KISS 24,
+  sensor 36, sensor app 5, secure chat 25).
+
 ## 0.0.56 — 2027-01-02 (M4 review 16 fixes: rescue gating, migration recovery publication, packed blob extent)
 
 - **Rescue**: secondary ls/cat/rm gated on secondary_available; enforcing fixture; mounted
@@ -10,7 +24,8 @@
   /new_prefs; recovery tests.
 - **Packed blobs**: migration keeps actual copied extent (max 20×180 = 3,600 bytes, no zero
   padding); missing-file preallocation unchanged; put replaces matching key or oldest existing
-  record without growing short files; tests.
+  record without growing short files that contain at least one complete record (zero-record
+  file grows to 180 bytes); tests.
 - **Docs/tests**: oversized secondary direct-load and per-volume storage reporting; ledger
   sensor/KISS symbol ownership and linked tests; room 45 count; contract residue fixed
   (required CompanionFileOps methods, historical draft note, MAX_GROUP_CHANNELS attribution,

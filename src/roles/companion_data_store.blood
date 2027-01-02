@@ -36,7 +36,7 @@ pub trait CompanionFileOps {
     // list_dir/read_whole_file/remove_file(true); availability is fixed for
     // the mounted session, not inferred from file presence or read success.
     fn secondary_available(fs: Self) -> bool;
-    fn secondary_exists(fs: Self, path: str) -> bool;
+    fn secondary_exists(mut fs: Self, path: str) -> bool;
     fn read_secondary(mut fs: Self, path: str, mut dest: [u8]) -> u64;
     fn write_secondary(mut fs: Self, path: str, data: [u8]) -> bool;
     // Atomic same-volume publication: never replace an existing destination.
@@ -75,7 +75,7 @@ pub fn CompanionDataStore.begin<F: meshblood.core.FileStore + CompanionFileOps>(
     let secondary: bool = fs.secondary_available()
     if s.packed_blob_records == 0u64 {
         let _ = fs.mkdir("/bl")
-    } else if !companion_volume_exists(fs, "/adv_blobs", secondary) &&
+    } else if !companion_volume_exists(mut fs, "/adv_blobs", secondary) &&
         !(secondary && fs.exists("/adv_blobs") && fs.exists("/adv_blobs.retry")) {
         // DataStore.cpp:56-58 checks the packed file BEFORE migration. A
         // successful preallocation therefore wins over a stale primary cache.
@@ -227,18 +227,18 @@ pub fn companion_read_image<F: meshblood.core.FileStore>(mut fs: F, path: str, c
     buf
 }
 
-priv fn companion_volume_exists<F: meshblood.core.FileStore + CompanionFileOps>(fs: F, path: str, secondary: bool) -> bool {
+priv fn companion_volume_exists<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F, path: str, secondary: bool) -> bool {
     if secondary { fs.secondary_exists(path) } else { fs.exists(path) }
 }
 
 // A published destination wins, even when deleting the source failed.
 // Until publication both reads and ordinary saves stay on the legacy file.
-priv fn companion_data_secondary<F: meshblood.core.FileStore + CompanionFileOps>(fs: F, path: str) -> bool {
+priv fn companion_data_secondary<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F, path: str) -> bool {
     fs.secondary_available() && (fs.secondary_exists(path) || !fs.exists(path))
 }
 
 pub fn companion_write_data<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F, path: str, data: [u8]) -> bool {
-    if companion_data_secondary(fs, path) { fs.write_secondary(path, data) } else { fs.write_file(path, data) }
+    if companion_data_secondary(mut fs, path) { fs.write_secondary(path, data) } else { fs.write_file(path, data) }
 }
 
 // Reserved staging names are never data files. Even a failed cleanup of a
@@ -277,23 +277,32 @@ priv fn companion_root_image<F: meshblood.core.FileStore + CompanionFileOps>(mut
     Option.None
 }
 
-pub fn companion_contact_image_from_file<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F) -> Vec<u8> {
-    let secondary: bool = companion_data_secondary(fs, COMPANION_CONTACT_FILE)
-    companion_root_image(mut fs, COMPANION_CONTACT_FILE, COMPANION_TABLE_IMAGE_MAX, secondary) ?? []
+// Only a missing file is an implicit empty table. Once a file exists, a
+// failed listing, over-limit image or short read must inhibit replacement.
+priv fn companion_table_image<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F, path: str) -> Option<Vec<u8>> {
+    let secondary: bool = fs.secondary_available() && fs.secondary_exists(path)
+    if !secondary && !fs.exists(path) {
+        let empty: Vec<u8> = []
+        return Option.Some(empty)
+    }
+    companion_root_image(mut fs, path, COMPANION_TABLE_IMAGE_MAX, secondary)
 }
 
-pub fn companion_channel_image_from_file<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F) -> Vec<u8> {
-    let secondary: bool = companion_data_secondary(fs, COMPANION_CHANNEL_FILE)
-    companion_volume_image(mut fs, COMPANION_CHANNEL_FILE, secondary, COMPANION_CHANNEL_BYTES * COMPANION_CHANNEL_LIMIT)
+pub fn companion_contact_image_from_file<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F) -> Option<Vec<u8>> {
+    companion_table_image(mut fs, COMPANION_CONTACT_FILE)
+}
+
+pub fn companion_channel_image_from_file<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F) -> Option<Vec<u8>> {
+    companion_table_image(mut fs, COMPANION_CHANNEL_FILE)
 }
 
 pub fn CompanionDataStore.load_contacts<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, mut host: H) -> u64 {
-    let bytes = companion_contact_image_from_file(mut fs)
+    let .Some(bytes) = companion_contact_image_from_file(mut fs) else { return 0u64 }
     companion_read_contacts(mut host, bytes.view_of())
 }
 
 pub fn CompanionDataStore.load_channels<F: meshblood.core.FileStore + CompanionFileOps, H: DataStoreHost>(mut fs: F, mut host: H) -> u64 {
-    let bytes = companion_channel_image_from_file(mut fs)
+    let .Some(bytes) = companion_channel_image_from_file(mut fs) else { return 0u64 }
     companion_read_channels(mut host, bytes.view_of())
 }
 
@@ -404,7 +413,7 @@ pub fn CompanionDataStore.get_blob_by_key<F: meshblood.core.FileStore + Companio
         return std.num.min(n, cap).to_u8()
     }
     if key.len() < 7u64 { return 0u8 }
-    let secondary: bool = companion_data_secondary(fs, "/adv_blobs")
+    let secondary: bool = companion_data_secondary(mut fs, "/adv_blobs")
     let .Some(buf) = companion_root_image(mut fs, "/adv_blobs", COMPANION_TABLE_IMAGE_MAX, secondary) else { return 0u8 }
     for i in 0u64..buf.len() / 180u64 {
         let off: u64 = i * 180u64
@@ -427,10 +436,10 @@ pub fn CompanionDataStore.put_blob_by_key<F: meshblood.core.FileStore + Companio
         return false
     }
     if key.len() < 7u64 || src.len() < 100u64 || src.len() > 166u64 { return false }
-    let secondary: bool = companion_data_secondary(fs, "/adv_blobs")
+    let secondary: bool = companion_data_secondary(mut fs, "/adv_blobs")
     // Only a missing file gets the build capacity. Existing files retain
-    // their physical extent, including across changes of build profile.
-    let buf: Vec<u8> = if companion_volume_exists(fs, "/adv_blobs", secondary) {
+    // their physical extent if they have at least one complete record.
+    let buf: Vec<u8> = if companion_volume_exists(mut fs, "/adv_blobs", secondary) {
         let .Some(image) = companion_root_image(mut fs, "/adv_blobs", COMPANION_TABLE_IMAGE_MAX, secondary) else { return false }
         image
     } else { Vec.filled(s.packed_blob_records * 180u64, 0u8) }
@@ -468,7 +477,7 @@ pub fn CompanionDataStore.delete_blob_by_key<F: CompanionFileOps>(s: CompanionDa
 // primary files. Require one all-or-nothing whole-image write per copy; unlike
 // unconditional cleanup upstream, retain the source on read/write failure.
 priv fn companion_move_file<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F, path: str, cap: u64, from_secondary: bool) -> bool {
-    if !companion_volume_exists(fs, path, from_secondary) { return true }
+    if !companion_volume_exists(mut fs, path, from_secondary) { return true }
     if !from_secondary && fs.secondary_exists(path) { return fs.remove_file(path, false) }
     let .Some(data) = companion_root_image(mut fs, path, cap, from_secondary) else { return false }
     let copied: bool = if from_secondary { fs.write_file(path, data.view_of()) } else { companion_publish(mut fs, path, data.view_of()) }
@@ -489,6 +498,12 @@ priv fn companion_move_packed<F: meshblood.core.FileStore + CompanionFileOps>(s:
 
 pub fn CompanionDataStore.migrate_secondary<F: meshblood.core.FileStore + CompanionFileOps>(s: CompanionDataStore, mut fs: F) -> bool {
     if !fs.secondary_available() { return true }
+    // Reserved staging files never win, even if the prior boot could not
+    // remove a partial write. Sweep orphans even without a remaining source.
+    let staging_paths: [str; 3] = ["/contacts3.moving", "/channels2.moving", "/adv_blobs.moving"]
+    for staged in staging_paths {
+        if fs.secondary_exists(staged) { let _ = fs.remove_file(staged, true) }
+    }
     let blobs: bool = companion_move_packed(s, mut fs)
     // Once a copy was attempted, do not let preallocation win on retry.
     // This hint is best effort if the primary itself is not writable.
@@ -501,7 +516,8 @@ pub fn CompanionDataStore.migrate_secondary<F: meshblood.core.FileStore + Compan
     let channels: bool = companion_move_file(mut fs, COMPANION_CHANNEL_FILE, COMPANION_TABLE_IMAGE_MAX, false)
     let identity: bool = companion_move_file(mut fs, "/_main.id", 128u64, true)
     // Do not accept an import on an intervening primary-only boot while a
-    // failed reverse move can still be replayed when ExtraFS returns.
+    // failed reverse move can still be replayed when ExtraFS returns. If
+    // writing the marker itself fails, a primary-only boot cannot enforce it.
     if !identity {
         let _ = fs.write_file("/_main.id.pending", [1u8])
     } else if fs.exists("/_main.id.pending") { let _ = fs.remove_file("/_main.id.pending", false) }

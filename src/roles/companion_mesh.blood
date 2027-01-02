@@ -1267,12 +1267,16 @@ impl<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSeria
 }
 
 
-pub struct CompanionRole<G: meshblood.core.Rng + Discard, C: meshblood.core.MillisecondClock + Discard, M: meshblood.core.PacketManager + Discard, A: meshblood.core.AirtimeEstimator + Discard, F: meshblood.core.FileStore + CompanionFileOps + Discard, Q: meshblood.core.BaseSerialInterface + Discard, L: meshblood.core.MeshEventListener + Discard, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks + Discard> { pub chat: meshblood.core.BaseChatMesh<G, C, M, A, CompanionMesh<F, Q, L, P>> }
+pub struct CompanionRole<G: meshblood.core.Rng + Discard, C: meshblood.core.MillisecondClock + Discard, M: meshblood.core.PacketManager + Discard, A: meshblood.core.AirtimeEstimator + Discard, F: meshblood.core.FileStore + CompanionFileOps + Discard, Q: meshblood.core.BaseSerialInterface + Discard, L: meshblood.core.MeshEventListener + Discard, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks + Discard> {
+    pub chat: meshblood.core.BaseChatMesh<G, C, M, A, CompanionMesh<F, Q, L, P>>,
+    pub contacts_recovery_pending: bool,
+    pub channels_recovery_pending: bool
+}
 
 pub fn CompanionRole.new<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(move id: meshblood.core.LocalIdentity, move rng: G, move clock: C, move mgr: M,
     move airtime: A, move app: CompanionMesh<F, Q, L, P>, channels: u64) -> CompanionRole<G, C, M, A, F, Q, L, P> {
     let chat = meshblood.core.BaseChatMesh.new_with_channel_capacity(move id, move rng, move clock, move mgr, move airtime, move app, channels)
-    let h = CompanionRole { chat: chat }
+    let h = CompanionRole { chat: chat, contacts_recovery_pending: false, channels_recovery_pending: false }
     let limit: u64 = h.chat.app.store.contact_limit
     meshblood.core.BaseChatMesh.set_capacity(mut h.chat, limit)
     h
@@ -1289,31 +1293,87 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
 priv fn companion_keep_contact(c: meshblood.core.ContactInfo) -> bool { c.typ != meshblood.core.ADV_TYPE_NONE }
 
 pub fn CompanionRole.save_contacts<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) -> bool {
+    if !h.ensure_contacts() { return false }
     let bytes = companion_contacts_image(h, companion_keep_contact)
     companion_write_data(mut h.chat.app.fs, COMPANION_CONTACT_FILE, bytes.view_of())
 }
 
 pub fn CompanionRole.save_channels<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) -> bool {
+    if !h.ensure_channels() { return false }
     let bytes = companion_channels_image(h)
     companion_write_data(mut h.chat.app.fs, COMPANION_CHANNEL_FILE, bytes.view_of())
 }
 
 priv fn CompanionRole.reload_contacts<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) {
-    h.chat.reset_contacts()
-    let contacts = companion_contact_image_from_file(mut h.chat.app.fs)
-    let _ = companion_read_contacts(mut h, contacts.view_of())
+    // Never retain cached secrets across identity changes. On a failed read
+    // these empty slots are staging space, not an authoritative empty roster.
+    if !h.contacts_recovery_pending { h.chat.reset_contacts() }
+    h.contacts_recovery_pending = true
+    let _ = h.ensure_contacts()
+}
+
+priv fn CompanionRole.ensure_contacts<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) -> bool {
+    if !h.contacts_recovery_pending { return true }
+    let .Some(image) = companion_contact_image_from_file(mut h.chat.app.fs) else { return false }
+    // Commands and radio adverts recover before mutation. Direct callers of
+    // BaseChatMesh can also have staged additions before asking us to save.
+    let count: i64 = h.chat.num_contacts
+    let staged: Vec<meshblood.core.ContactInfo> = []
+    let first: u64 = meshblood.core.MAX_ANON_CONTACTS
+    if count > first.to_i64() {
+        let empty: Vec<meshblood.core.ContactInfo> = []
+        staged = std.mem.replace(mut h.chat.contacts, move empty)
+        h.chat.reset_contacts()
+    }
+    let _ = companion_read_contacts(mut h, image.view_of())
+    for i in first..count.to_u64() {
+        let c = staged[i]
+        if !companion_keep_contact(c) { continue }
+        let idx: i64 = h.chat.lookup_contact_by_pub_key(c.id.pub_key, 32i64)
+        if idx >= 0i64 {
+            c.shared_secret_valid = false
+            h.chat.contacts[idx.to_u64()] = c
+        } else if !h.chat.add_contact(c) {
+            // Do not commit a partial merge if the restored roster is full.
+            h.chat.contacts = staged
+            h.chat.num_contacts = count
+            return false
+        }
+    }
+    h.contacts_recovery_pending = false
+    true
+}
+
+priv fn CompanionRole.ensure_channels<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) -> bool {
+    if !h.channels_recovery_pending { return true }
+    let .Some(image) = companion_channel_image_from_file(mut h.chat.app.fs) else { return false }
+    let empty: Vec<meshblood.core.ChannelDetails> = []
+    let staged = std.mem.replace(mut h.chat.channels, move empty)
+    for i in 0u64..staged.len() { h.chat.channels.push(meshblood.core.ChannelDetails.new()) }
+    h.chat.num_channels = 0i64
+    // Install Public only after a successful read: it is not a staged edit.
+    let _ = h.chat.add_channel("Public", "izOH6cXN6mrJ5e26oRXNcg==")
+    let _ = companion_read_channels(mut h, image.view_of())
+    for i in 0u64..staged.len() {
+        let ch = staged[i]
+        if !meshblood.core.is_zeroes(ch.name) || !meshblood.core.is_zeroes(ch.channel.secret) || !meshblood.core.is_zeroes(ch.channel.hash) {
+            let _ = h.chat.set_channel(i.to_i64(), ch)
+        }
+    }
+    h.channels_recovery_pending = false
+    true
 }
 
 pub fn CompanionRole.restore_tables<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) {
     h.reload_contacts()
     let t: u32 = h.chat.bootstrap_rtc_time()
     if t != 0u32 { h.chat.app.platform.set_epoch(t) }
-    for i in 0u64..h.chat.channels.len() { h.chat.channels[i] = meshblood.core.ChannelDetails.new() }
-    h.chat.num_channels = 0i64
-    // This is the upstream interoperable public channel constant, not a private PSK.
-    let _ = h.chat.add_channel("Public", "izOH6cXN6mrJ5e26oRXNcg==")
-    let channels = companion_channel_image_from_file(mut h.chat.app.fs)
-    let _ = companion_read_channels(mut h, channels.view_of())
+    if !h.channels_recovery_pending {
+        for i in 0u64..h.chat.channels.len() { h.chat.channels[i] = meshblood.core.ChannelDetails.new() }
+        h.chat.num_channels = 0i64
+    }
+    h.channels_recovery_pending = true
+    let _ = h.ensure_channels()
 }
 
 priv fn companion_stage_contact<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>, peer: i64) -> i64 {
@@ -1385,7 +1445,10 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
         companion_retransmit_delay(mut h, a, factor)
     }
     fn get_extra_ack_transmit_count(h: Self) -> u8 { h.chat.app.prefs.get_radio().multi_acks }
-    fn search_peers_by_hash(mut h: Self, hash: [u8]) -> i64 { h.chat.search_peers_by_hash(hash) }
+    fn search_peers_by_hash(mut h: Self, hash: [u8]) -> i64 {
+        if !h.ensure_contacts() { return 0i64 }
+        h.chat.search_peers_by_hash(hash)
+    }
     fn get_peer_shared_secret(mut h: Self, mut dest_secret: [u8], peer_idx: i64) { h.chat.get_peer_shared_secret(mut dest_secret, peer_idx) }
     fn on_peer_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, typ: u8, sender_idx: i64, secret: [u8], data: [u8]) {
         let idx: i64 = companion_stage_contact(mut h, sender_idx)
@@ -1433,6 +1496,7 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
         ok
     }
     fn on_advert_recv(mut h: Self, mut pkt: meshblood.core.Packet, id: meshblood.core.Identity, timestamp: u32, app_data: [u8]) {
+        if !h.ensure_contacts() { return }
         h.chat.on_advert_recv(mut pkt, id, timestamp, app_data)
     }
     fn on_anon_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, secret: [u8], sender: meshblood.core.Identity, data: [u8]) {}
@@ -1440,6 +1504,7 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
     fn on_control_data_recv(mut h: Self, mut pkt: meshblood.core.Packet) { companion_rx_raw(mut h.chat.app, PUSH_CODE_CONTROL_DATA, mut pkt) }
     fn on_raw_data_recv(mut h: Self, mut pkt: meshblood.core.Packet) { companion_rx_raw(mut h.chat.app, PUSH_CODE_RAW_DATA, mut pkt) }
     fn search_channels_by_hash(mut h: Self, hash: [u8], mut channels: [meshblood.core.GroupChannel], max_matches: i64) -> i64 {
+        if !h.ensure_channels() { return 0i64 }
         h.chat.search_channels_by_hash(hash, mut channels, max_matches)
     }
     fn on_group_data_recv(mut h: Self, mut pkt: meshblood.core.Packet, typ: u8, channel: meshblood.core.GroupChannel, data: [u8]) {
@@ -1904,6 +1969,10 @@ pub fn CompanionNode.handle_cmd_frame<G: meshblood.core.Rng, C: meshblood.core.M
         return
     }
     if cmd == CMD_GET_CONTACTS {
+        if !n.host.role.ensure_contacts() {
+            companion_err(mut n.host.role.chat.app.serial, ERR_CODE_FILE_IO_ERROR)
+            return
+        }
         if n.host.role.chat.app.iter_started { companion_err(mut n.host.role.chat.app.serial, ERR_CODE_BAD_STATE)
         } else {
             n.host.role.chat.app.iter_started = true
@@ -1955,6 +2024,10 @@ pub fn CompanionNode.handle_cmd_frame<G: meshblood.core.Rng, C: meshblood.core.M
             },
             .None => { companion_err(mut n.host.role.chat.app.serial, ERR_CODE_TABLE_FULL) }
         }
+        return
+    }
+    if (cmd == CMD_GET_CHANNEL || cmd == CMD_SET_CHANNEL) && !n.host.role.ensure_channels() {
+        companion_err(mut n.host.role.chat.app.serial, ERR_CODE_FILE_IO_ERROR)
         return
     }
     if cmd == CMD_GET_CHANNEL && len >= 2u64 {
@@ -2161,6 +2234,11 @@ pub fn CompanionNode.handle_contact_cmd<G: meshblood.core.Rng, C: meshblood.core
         companion_err(mut n.host.role.chat.app.serial, ERR_CODE_NOT_FOUND)
         return true
     }
+    if (cmd == CMD_ADD_UPDATE_CONTACT || cmd == CMD_IMPORT_CONTACT || cmd == CMD_REMOVE_CONTACT ||
+        cmd == CMD_RESET_PATH || cmd == CMD_GET_CONTACT_BY_KEY) && !n.host.role.ensure_contacts() {
+        companion_err(mut n.host.role.chat.app.serial, ERR_CODE_FILE_IO_ERROR)
+        return true
+    }
     if cmd == CMD_IMPORT_CONTACT && len > 98u64 {
         let pkt = n.host.role.chat.import_contact(mut n.host.mesh, mut n.d, f[1u64..len])
         match pkt {
@@ -2282,6 +2360,10 @@ pub fn CompanionNode.handle_send_cmd<G: meshblood.core.Rng, C: meshblood.core.Mi
         } else { companion_err(mut n.host.role.chat.app.serial, ERR_CODE_UNSUPPORTED_CMD) }
         return true
     }
+    if (cmd == CMD_SEND_CHANNEL_TXT_MSG || cmd == CMD_SEND_CHANNEL_DATA) && !n.host.role.ensure_channels() {
+        companion_err(mut n.host.role.chat.app.serial, ERR_CODE_FILE_IO_ERROR)
+        return true
+    }
     if cmd == CMD_SEND_CHANNEL_TXT_MSG && len >= 7u64 {
         if f[1u64] != meshblood.core.TXT_TYPE_PLAIN { companion_err(mut n.host.role.chat.app.serial, ERR_CODE_UNSUPPORTED_CMD)
         } else {
@@ -2398,6 +2480,10 @@ pub fn CompanionNode.handle_request_cmd<G: meshblood.core.Rng, C: meshblood.core
     if cmd == CMD_SEND_PATH_DISCOVERY_REQ && len >= 34u64 && f[1u64] == 0u8 { start = 2u64
     } else if cmd == CMD_SEND_TELEMETRY_REQ && len >= 36u64 { start = 4u64
     } else if !((cmd == CMD_SEND_LOGIN && len >= 33u64) || (cmd == CMD_SEND_STATUS_REQ && len >= 33u64) || ((cmd == CMD_SEND_BINARY_REQ || cmd == CMD_SEND_ANON_REQ) && len >= 34u64)) { return false }
+    if cmd == CMD_SEND_ANON_REQ && !n.host.role.ensure_contacts() {
+        companion_err(mut n.host.role.chat.app.serial, ERR_CODE_FILE_IO_ERROR)
+        return true
+    }
     let end: u64 = start + 32u64
     let key = f[start..end]
     let idx: i64 = n.host.role.chat.lookup_contact_by_pub_key(key, 32i64)
@@ -2725,6 +2811,10 @@ priv fn CompanionNode.dispatch_rescue<G: meshblood.core.Rng, C: meshblood.core.M
         },
         .Stop => { return },
         .Unhandled => {}
+    }
+    if cmd == "rebuild" && (!n.host.role.ensure_contacts() || !n.host.role.ensure_channels()) {
+        companion_rescue_text(mut n.host.role.chat.app.platform, "  Error: table restore failed\r\n")
+        return
     }
     if cmd == "rebuild" || cmd == "erase" {
         if !n.host.role.chat.app.fs.format_filesystem() {

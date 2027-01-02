@@ -1,0 +1,28 @@
+# M4 review 17 fixes — full host validation, uncached (BLOOD_NO_VERDICT_CACHE=1)
+# date: 2027-01-02T04:11:41Z
+# tested tree commit: 3ddc0a4992a2b34bef684b02ce998e01aa0bc919
+# tested tree object: a8d41aad7860de5ea280f5876fa1e9ad4b8a08f5
+# worktree state at run: M parity-manifest.json
+# compiler: blood 0.0.29 (store vintage #2fd8df65)  binary sha256 7a49cc47c4b08f3a7a0d497f702d7f3536d64f4c045f3f2abab7417ad911a6a4
+# compiler source (Blood-ESP32): a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b
+# upstream MeshCore pin: 0ec908371c9e3e6c9244edff323990cfcf794a88
+# provenance note: this tested source/test tree commit precedes the PR's later commits, which change only parity-manifest.json, docs/PARITY.md and this log — never source or tests.
+# review 17 scope: (B2) contacts and channels loaders distinguish missing/empty files from failed, short or oversized reads; independent recovery flags prevent committing a replacement from an empty/incomplete restore; add-contact/set-channel and direct saves retry complete restore first and apply accepted updates to restored records (staged additions preserved); unresolved faults return file-I/O errors / defer saves with existing bytes unchanged; missing/empty tables remain writable; rescue rebuild refuses unresolved tables; tests cover production startup→failed restore→ordinary mutation→delayed ordinary save→restart for contacts (short read, oversized image) and channels (short read), original records plus accepted update surviving, identity reload, missing/empty tables. Non-blocking: fixture injection for failed marker creation/deletion and failed staging cleanup, tests for marker lifecycle/retry and abandoned .moving staging cleanup; documented limitation: if writing /_main.id.pending fails, a subsequent primary-only boot cannot enforce the stale-identity import guard; secondary_exists now mutable receiver and counted by fixture; wording all secondary file operations counted excluding availability and storage-reporting queries; packed files with at least one complete record do not grow on put, zero-record existing file grows to 180 bytes; ledger repeater/room main.cpp notes no longer carry GPS startup/CLI alias/RX-gain clauses (moved to MyMesh rows); companion_interval_seconds removed from companion main.cpp row and recorded on MyMesh.cpp row (CMD_SET_CUSTOM_VAR gps_interval handler MyMesh.cpp:1871-1873).
+
+## TEST
+$ cd /home/ben/projects/MeshBlood && BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb test tests/unit/ tests/golden/
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+ok listed=0 picked=688 executed=688 passed=688 failed=0 skipped=0 refused=0
+
+## CHECK
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb check src/core/*.blood src/routing/*.blood src/roles/*.blood
+ok: check
+
+## LINT
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb lint src/roles/companion_data_store.blood src/roles/companion_mesh.blood tests/unit/companion_mesh_tests.blood
+ok: 0 lint findings
+
+## LEDGER
+$ cd /home/ben/projects/MeshBlood && python3 tools/check_ledger.py --tree-root /home/ben/meshblood-work/meshcore-upstream
+ledger check ok: 988 entries, 128411 lines, statuses {'inventoried': 934, 'host verified': 54}

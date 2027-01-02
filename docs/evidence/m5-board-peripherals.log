@@ -1,0 +1,61 @@
+M5 Heltec V4 board peripherals — battery ADC, FEM-type manufacturer name, KCT8103L LNA control + CLI, persistence
+Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (V4.3 OLED, KCT8103L FEM, ESP32-S3 rev v0.2,
+/dev/ttyACM0 on hermes-portable). RF transmit disabled in firmware.
+
+Provenance:
+  MeshBlood: branch m5-heltec-companion-wip at 2d22659 + board-peripheral slice working tree
+  compiler/std store: /tmp/blood-m5h2, /tmp/stdstore-m5h2 (Blood-ESP32 main 1c8f0842b)
+  staticlib: BLOOD_STD_STORE=/tmp/stdstore-m5h2 \
+    BLOOD_CC=/home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/clang \
+    /tmp/blood-m5h2 build --target esp32s3 --opt s --emit staticlib \
+      -o firmware/heltec_v4_companion/main/libmeshblood.a
+  IDF: ESP-IDF v6.1.1, IDF_TOOLCHAIN=clang, idf.py build
+  app: meshblood_companion.bin 2,122,528 bytes, MD5 e652de0ee404dd53750ee549220cba60
+  flash: hermes-portable esptool --no-stub write_flash 0x10000 meshblood_companion.bin
+
+Boot capture (serial 115200 on /dev/ttyACM0 after a DTR/RTS reset):
+MeshBlood Heltec V4 companion boot (RX on, TX off)
+MB:RADIO OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 errs=0 ptype=1 ver=SX1261 V
+MB:BATT raw=244 mv=4261
+MB:RX-READY in_rx=1 noise=-74 raw=150
+
+Battery ADC (HeltecV4Board::getBattMilliVolts):
+  Shell drives PIN_ADC_CTRL (GPIO37) high, waits 10 ms, calls DeviceAbi.adc_battery_raw()
+  (ESP-IDF adc_oneshot on ADC1 channel 0 = GPIO1, 12-bit RTC width, each sample >> 2 like
+  Arduino analogReadResolution(10), 8 samples averaged), then drives PIN_ADC_CTRL low.
+  Blood scales the raw value (heltec_v4_batt_mv): (adc_mult * (3.3/1024) * raw) * 1000.
+  raw=244 with the 5.42 board multiplier -> 4261 mV on the USB supply rail.
+
+USB CMD_GET_BATT_AND_STORAGE (frame 3c 01 00 14):
+  3e 0b 00 | 0c | a5 10 | 00 00 00 00 | 00 00 00 00
+  = RESP_CODE_BATT_AND_STORAGE (0x0c), battery_mv 0x10a5 = 4261, storage used 0, total 0
+  (storage values unchanged: the NVS file store sizes are a later slice).
+
+Manufacturer name from FEM type (HeltecV4Board::getManufacturerName):
+USB CMD_DEVICE_QUERY reply (probe 1601):
+  3e 52 00 | 0d | 0e | af 28 00 00 00 00 | "3 Dec 2026" ... | "Heltec V4.3 OLED" (40, padded)
+  ... | "v1.19.0" (20, padded)
+  manufacturer is now "Heltec V4.3 OLED" (KCT8103L FEM detected on GPIO2), previously the fixed
+  "Heltec V4 OLED" first-slice placeholder.
+
+Board CLI — CMD_RUN_CLI_COMMAND (0x42) -> HeltecV4Board::handleCommand fem rxgain commands,
+replies are RESP_CODE_CLI_REPLY (0x1d):
+  "get radio.fem.rxgain"          -> "> on"      (radio pref fem_rxgain defaults to 1; attach_dynamic_prefs
+                                                  read fem_rxgain:"1" and the shell drove CTX low = LNA on)
+  "set radio.fem.rxgain off"      -> "OK - LoRa FEM RX gain off"
+  "get radio.fem.rxgain"          -> "> off"
+  "set radio.fem.rxgain on"       -> "OK - LoRa FEM RX gain on"
+
+Persistence across a cold reset (DTR/RTS reset, full boot capture repeated: MB:RADIO OK, MB:BATT,
+MB:RX-READY in_rx=1 as above):
+  after "set radio.fem.rxgain off" + reset -> "get radio.fem.rxgain" -> "> off"
+  after "set radio.fem.rxgain on"  + get   -> "> on"
+  (fem_rxgain is stored in the radio prefs by the companion CLI callback; attach_dynamic_prefs
+  re-applies it at begin)
+
+Host tests: tests/unit 750/750 passed (744 + 6 new tests/unit/heltec_v4_tests.blood: battery
+scaling, FEM manufacturer name, attach_dynamic_prefs fem_rxgain, fem rxgain CLI unsupported /
+on / off / suffix edge cases). Lint 0 findings on the changed platform/test files.
+
+Not covered by this evidence: display, GPS, Wi-Fi, BLE, user button, the other Heltec V4 role
+firmware shells (repeater/room/sensor/secure-chat/KISS) and RF transmit (allowlist empty).

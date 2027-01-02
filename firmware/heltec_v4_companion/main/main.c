@@ -14,6 +14,7 @@
 #include "driver/usb_serial_jtag.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
+#include "esp_adc/adc_oneshot.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -162,9 +163,43 @@ int32_t mb_fs_clear(void)
 
 uint32_t mb_battery_mv(void)
 {
-    // Battery ADC binding is added with the Heltec peripheral slice; until
-    // then the platform reports unknown rather than a fabricated voltage.
+    // Legacy stub: battery voltage comes from mb_adc_battery_raw() averaged
+    // and scaled in Blood (heltec_v4_batt_mv), matching HeltecV4Board.
     return 0;
+}
+
+// HeltecV4Board::getBattMilliVolts ADC front end: 10-bit ADC1 channel 0
+// (PIN_VBAT_READ = GPIO1), eight samples averaged. The divider control pin
+// (PIN_ADC_CTRL) is driven by the Blood shell around this call.
+static adc_oneshot_unit_handle_t s_adc1 = NULL;
+static bool s_adc1_ready = false;
+
+static void adc_battery_init(void)
+{
+    if (s_adc1_ready) return;
+    adc_oneshot_unit_init_cfg_t unit = { 0 };
+    unit.unit_id = ADC_UNIT_1;
+    if (adc_oneshot_new_unit(&unit, &s_adc1) != ESP_OK) return;
+    adc_oneshot_chan_cfg_t ch = { 0 };
+    ch.atten = ADC_ATTEN_DB_12;
+    // ESP32-S3 RTC ADCs run at 12 bits; Arduino's analogReadResolution(10)
+    // right-shifts each sample by (12 - 10) before returning it.
+    ch.bitwidth = ADC_BITWIDTH_12;
+    if (adc_oneshot_config_channel(s_adc1, ADC_CHANNEL_0, &ch) != ESP_OK) return;
+    s_adc1_ready = true;
+}
+
+uint32_t mb_adc_battery_raw(void)
+{
+    adc_battery_init();
+    if (!s_adc1_ready) return 0u;
+    uint32_t raw = 0u;
+    int i;
+    for (i = 0; i < 8; i++) {
+        int v = 0;
+        if (adc_oneshot_read(s_adc1, ADC_CHANNEL_0, &v) == ESP_OK) raw += ((uint32_t)v >> 2);
+    }
+    return raw / 8u;
 }
 
 void mb_reboot(void)

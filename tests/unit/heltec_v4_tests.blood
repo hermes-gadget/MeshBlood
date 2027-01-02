@@ -1,0 +1,97 @@
+// Host tests for the Heltec V4 platform helpers and board CLI policy:
+// battery scaling (HeltecV4Board::getBattMilliVolts), FEM-type manufacturer
+// name, the get/set radio.fem.rxgain commands (HeltecV4Board::handleCommand)
+// and attach_dynamic_prefs fem_rxgain handling.
+namespace meshblood.tests;
+
+// ── battery scaling ─────────────────────────────────────────────────────────
+
+test "heltec v4: battery millivolts follow the board scaling" {
+    // (adc_mult * (3.3 / 1024.0) * raw) * 1000 truncated to uint16_t
+    assert meshblood.platform.heltec_v4_batt_mv(5.42f32, 0u32) == 0u16
+    assert meshblood.platform.heltec_v4_batt_mv(5.42f32, 700u32) == 12226u16
+    assert meshblood.platform.heltec_v4_batt_mv(5.42f32, 1023u32) == 17868u16
+    assert meshblood.platform.heltec_v4_batt_mv(5.42f32, 512u32) == 8943u16
+    assert meshblood.platform.heltec_v4_batt_mv(1.0f32, 1023u32) == 3296u16
+    assert meshblood.platform.heltec_v4_batt_mv(2.5f32, 700u32) == 5639u16
+}
+
+// ── platform trait helpers (CompanionPlatform is implemented on HeltecV4Platform) ──
+
+priv fn hv_manufacturer(p: meshblood.platform.HeltecV4Platform) -> str {
+    meshblood.core.CompanionPlatform.manufacturer(p)
+}
+
+priv fn hv_attach(mut p: meshblood.platform.HeltecV4Platform, prefs: str) -> bool {
+    p.attach_dynamic_prefs(prefs)
+}
+
+priv fn hv_cli_cmd(mut p: meshblood.platform.HeltecV4Platform, cmd: str, mut prefs: meshblood.core.NodePrefs) -> str {
+    match p.cli_variant(cmd, 0u32, mut prefs) {
+        .Some(s) => s,
+        .None => "<none>"
+    }
+}
+
+test "heltec v4: manufacturer name follows the detected FEM type" {
+    let p: meshblood.platform.HeltecV4Platform = meshblood.platform.HeltecV4Platform.new()
+    assert hv_manufacturer(p) == "Heltec V4 OLED"
+    p.fem_kct = true
+    assert hv_manufacturer(p) == "Heltec V4.3 OLED"
+}
+
+test "heltec v4: attach_dynamic_prefs reads fem_rxgain and requests the LNA state" {
+    let p: meshblood.platform.HeltecV4Platform = meshblood.platform.HeltecV4Platform.new()
+    assert hv_attach(mut p, "{fem_rxgain:\"1\"}")
+    assert p.dynamic_prefs.contains("fem_rxgain")
+    assert p.lna_request is .Some(true)
+    assert hv_attach(mut p, "{fem_rxgain:\"0\"}")
+    assert p.lna_request is .Some(false)
+    // A text without the key leaves the LNA disabled (upstream strcmp != "1").
+    let q: meshblood.platform.HeltecV4Platform = meshblood.platform.HeltecV4Platform.new()
+    assert hv_attach(mut q, "{}")
+    assert q.lna_request is .Some(false)
+}
+
+test "heltec v4: radio.fem.rxgain is unsupported when the FEM has no LNA control" {
+    let p: meshblood.platform.HeltecV4Platform = meshblood.platform.HeltecV4Platform.new()
+    let prefs: meshblood.core.NodePrefs = meshblood.core.NodePrefs.new()
+    assert hv_cli_cmd(mut p, "get radio.fem.rxgain", mut prefs) == "Error: unsupported"
+    assert hv_cli_cmd(mut p, "set radio.fem.rxgain on", mut prefs) == "Error: unsupported"
+    assert hv_cli_cmd(mut p, "set radio.fem.rxgain off", mut prefs) == "Error: unsupported"
+}
+
+test "heltec v4: radio.fem.rxgain reports and requests the LNA state (KCT8103L)" {
+    let p: meshblood.platform.HeltecV4Platform = meshblood.platform.HeltecV4Platform.new()
+    p.fem_kct = true
+    p.lna_can_control = true
+    let prefs: meshblood.core.NodePrefs = meshblood.core.NodePrefs.new()
+    assert hv_cli_cmd(mut p, "get radio.fem.rxgain", mut prefs) == "> off"
+    assert hv_cli_cmd(mut p, "set radio.fem.rxgain on", mut prefs) == "OK - LoRa FEM RX gain on"
+    assert p.lna_request is .Some(true)
+    assert prefs.get_radio().radio_fem_rxgain == 1u8
+    p.lna_enabled = true
+    assert hv_cli_cmd(mut p, "get radio.fem.rxgain", mut prefs) == "> on"
+    assert hv_cli_cmd(mut p, "set radio.fem.rxgain off", mut prefs) == "OK - LoRa FEM RX gain off"
+    assert p.lna_request is .Some(false)
+    assert prefs.get_radio().radio_fem_rxgain == 0u8
+    p.lna_enabled = false
+    assert hv_cli_cmd(mut p, "get radio.fem.rxgain", mut prefs) == "> off"
+}
+
+test "heltec v4: radio.fem.rxgain parses the suffix like the upstream memcmp checks" {
+    let p: meshblood.platform.HeltecV4Platform = meshblood.platform.HeltecV4Platform.new()
+    p.fem_kct = true
+    p.lna_can_control = true
+    let prefs: meshblood.core.NodePrefs = meshblood.core.NodePrefs.new()
+    // memcmp(&command[21], "on", 2) == 0 also accepts "only"; "off" checks 3 bytes.
+    assert hv_cli_cmd(mut p, "set radio.fem.rxgain only", mut prefs) == "OK - LoRa FEM RX gain on"
+    assert p.lna_request is .Some(true)
+    assert hv_cli_cmd(mut p, "set radio.fem.rxgain offx", mut prefs) == "OK - LoRa FEM RX gain off"
+    assert p.lna_request is .Some(false)
+    assert hv_cli_cmd(mut p, "set radio.fem.rxgain maybe", mut prefs) == "Error: state must be on or off"
+    assert hv_cli_cmd(mut p, "set radio.fem.rxgain ", mut prefs) == "Error: state must be on or off"
+    // Unrelated commands fall through to the companion CLI.
+    assert hv_cli_cmd(mut p, "get radio.fem.txgain", mut prefs) == "<none>"
+    assert hv_cli_cmd(mut p, "get radio.rxgain", mut prefs) == "<none>"
+}

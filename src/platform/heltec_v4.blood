@@ -1,10 +1,12 @@
 namespace meshblood.platform;
 
 // Heltec WiFi LoRa 32 V4 (OLED, ESP32-S3) role-facing platform binding.
-// First-boot slice: board/role identity, NVS storage, USB serial and
-// radio-disabled policy are wired. Display, ADC, GPS, Wi-Fi and the SX1262
-// driver are added by the peripheral/radio slices; unsupported paths return
-// explicit safe values rather than claiming hardware results.
+// Board/role identity, NVS storage, USB serial, the SX1262 radio (continuous
+// RX; transmit refused) and the Heltec V4 board peripherals wired so far:
+// battery ADC (shell-pumped raw reading, HeltecV4Board scaling here), FEM
+// type-dependent manufacturer name and the KCT8103L LNA gain control. Display,
+// GPS, Wi-Fi and the remaining platform paths still return explicit safe
+// values rather than claiming hardware results.
 pub struct HeltecV4Platform {
     pub now: u32,
     pub lat: f64,
@@ -19,15 +21,30 @@ pub struct HeltecV4Platform {
     pub battery: u16,
     pub now_ms: u32,
     pub reboot_requested: bool,
-    pub rescue_out: Vec<u8>
+    pub rescue_out: Vec<u8>,
+    /// FEM detected on GPIO2 at radio init (KCT8103L on V4.3, else GC1109).
+    pub fem_kct: bool,
+    /// KCT8103L exposes the LNA control pin (LoRaFEMControl::isLnaCanControl).
+    pub lna_can_control: bool,
+    pub lna_enabled: bool,
+    /// Pending LoRa FEM RX gain request for the firmware shell to drive.
+    pub lna_request: Option<bool>
 }
 
 pub fn HeltecV4Platform.new() -> HeltecV4Platform {
     HeltecV4Platform {
         now: 0u32, lat: 0.0f64, lon: 0.0f64, display_ok: false, adc_effective: 5.42f32,
         dynamic_prefs: "", applied: meshblood.core.RadioPrefs.new(), tx_dbm: 0i8,
-        seeds: [[0u8; 32]; 16], draws: 0u64, battery: 0u16, now_ms: 0u32, reboot_requested: false, rescue_out: []
+        seeds: [[0u8; 32]; 16], draws: 0u64, battery: 0u16, now_ms: 0u32, reboot_requested: false, rescue_out: [],
+        fem_kct: false, lna_can_control: false, lna_enabled: false, lna_request: Option.None
     }
+}
+
+/// HeltecV4Board::getBattMilliVolts scaling of the 10-bit averaged ADC raw
+/// value: (adc_mult * (3.3 / 1024.0) * raw) * 1000, truncated to uint16_t.
+pub fn heltec_v4_batt_mv(adc_mult: f32, raw: u32) -> u16 {
+    let mv: f64 = adc_mult.to_f64() * (3.3f64 / 1024.0f64) * raw.to_f64() * 1000.0f64
+    mv.to_i64().to_u16()
 }
 
 impl meshblood.core.CompanionPlatform for HeltecV4Platform {
@@ -51,7 +68,8 @@ impl meshblood.core.CompanionPlatform for HeltecV4Platform {
         }
         meshblood.core.LocalIdentity.new()
     }
-    fn manufacturer(p: Self) -> str { "Heltec V4 OLED" }
+    // HeltecV4Board::getManufacturerName: V4.3 (KCT8103L FEM) vs V4 (GC1109).
+    fn manufacturer(p: Self) -> str { if p.fem_kct { "Heltec V4.3 OLED" } else { "Heltec V4 OLED" } }
     fn get_epoch(mut p: Self) -> u32 { p.now }
     fn set_epoch(mut p: Self, epoch: u32) { p.now = epoch }
     fn set_location(mut p: Self, lat: f64, lon: f64) { p.lat = lat
@@ -61,8 +79,13 @@ impl meshblood.core.CompanionPlatform for HeltecV4Platform {
         p.tx_dbm = prefs.tx_power_dbm
         // RF remains disabled: no radio registers or PA pins are programmed.
     }
+    // HeltecV4Board::attachDynamicPrefs: read fem_rxgain (dynamic prefs text,
+    // emitted as fem_rxgain:"1"/"0" by the companion custom section) and ask
+    // the shell to apply the LoRa FEM RX gain.
     fn attach_dynamic_prefs(mut p: Self, prefs: str) -> bool {
         p.dynamic_prefs = prefs.clone()
+        let want: bool = prefs.contains("fem_rxgain:\"1\"")
+        p.lna_request = Option.Some(want)
         true
     }
     fn battery_mv(mut p: Self) -> u16 { p.battery }
@@ -93,10 +116,33 @@ impl meshblood.core.CompanionPlatform for HeltecV4Platform {
     fn wifi_set_timeout(mut p: Self, ms: u32) { let _ = ms }
     fn wifi_connected(mut p: Self) -> bool { false }
     fn wifi_ip(p: Self) -> str { "" }
+    // HeltecV4Board::handleCommand: LoRa FEM RX gain (LNA control).
     fn cli_variant(mut p: Self, command: str, sender_timestamp: u32, mut prefs: meshblood.core.NodePrefs) -> Option<str> {
-        let _ = command
         let _ = sender_timestamp
-        let _ = prefs
+        if command == "get radio.fem.rxgain" {
+            if !p.lna_can_control { return Option.Some("Error: unsupported") }
+            if p.lna_enabled { return Option.Some("> on") }
+            return Option.Some("> off")
+        }
+        if command.starts_with("set radio.fem.rxgain ") {
+            if !p.lna_can_control { return Option.Some("Error: unsupported") }
+            // Upstream compares the bytes right after the 21-byte prefix:
+            // memcmp(&command[21], "on", 2) then memcmp(&command[21], "off", 3).
+            let rest: str = command[21u64..command.len()].clone()
+            if rest.starts_with("on") {
+                p.lna_request = Option.Some(true)
+                let _ = prefs.custom.set_by_key_prv("fem_rxgain", "1")
+                prefs.custom.dirty = true
+                return Option.Some("OK - LoRa FEM RX gain on")
+            }
+            if rest.starts_with("off") {
+                p.lna_request = Option.Some(false)
+                let _ = prefs.custom.set_by_key_prv("fem_rxgain", "0")
+                prefs.custom.dirty = true
+                return Option.Some("OK - LoRa FEM RX gain off")
+            }
+            return Option.Some("Error: state must be on or off")
+        }
         Option.None
     }
     fn reboot_device(mut p: Self) { p.reboot_requested = true }

@@ -71,13 +71,50 @@ pub fn firmware_run() -> u8 needs { meshblood.platform.DeviceAbi } {
     }
     shell_push_str(mut diag, "\n")
     let _ = meshblood.platform.DeviceAbi.serial_write(diag.view_of(), diag.len().to_u32())
+    // Board identity: FEM type gates the manufacturer name and LNA control.
+    node.host.role.chat.app.platform.fem_kct = hw.fem_kct
+    node.host.role.chat.app.platform.lna_can_control = hw.fem_kct
     let mut_radio_seen: bool = false
+    let batt_marked: bool = false
+    let next_batt_ms: u32 = 0u32
     meshblood.core.CompanionNode.begin(mut node, "MeshBlood")
     meshblood.core.CompanionNode.start_interface(mut node)
     let empty: [u8] = []
     while true {
         let now: u32 = meshblood.platform.DeviceAbi.millis()
         meshblood.platform.device_radio_pump(mut hw, mut node.radio)
+        // HeltecV4Board::attachDynamicPrefs / setLoRaFemLnaEnabled request.
+        match node.host.role.chat.app.platform.lna_request {
+            .Some(want) => {
+                node.host.role.chat.app.platform.lna_request = Option.None
+                if meshblood.platform.sx1262_set_fem_lna(mut hw, want) {
+                    node.host.role.chat.app.platform.lna_enabled = want
+                }
+            }
+            .None => {}
+        }
+        // Battery ADC (HeltecV4Board::getBattMilliVolts): once a second, the
+        // divider is enabled, the shell averages 8 ten-bit samples and Blood
+        // applies the board multiplier.
+        if now >= next_batt_ms {
+            next_batt_ms = now + 1000u32
+            meshblood.platform.DeviceAbi.gpio_write(meshblood.platform.SX1262_PIN_ADC_CTRL, 1u32)
+            meshblood.platform.DeviceAbi.delay_ms(10u32)
+            let rawb: u32 = meshblood.platform.DeviceAbi.adc_battery_raw()
+            meshblood.platform.DeviceAbi.gpio_write(meshblood.platform.SX1262_PIN_ADC_CTRL, 0u32)
+            let mv: u16 = meshblood.platform.heltec_v4_batt_mv(node.host.role.chat.app.platform.adc_effective, rawb)
+            node.host.role.chat.app.platform.battery = mv
+            if !batt_marked {
+                batt_marked = true
+                let bd: Vec<u8> = []
+                shell_push_str(mut bd, "MB:BATT raw=")
+                shell_push_u32(mut bd, rawb)
+                shell_push_str(mut bd, " mv=")
+                shell_push_u32(mut bd, mv.to_u32())
+                shell_push_str(mut bd, "\n")
+                let _ = meshblood.platform.DeviceAbi.serial_write(bd.view_of(), bd.len().to_u32())
+            }
+        }
         if !mut_radio_seen && now >= 1500u32 {
             mut_radio_seen = true
             let rd: Vec<u8> = []

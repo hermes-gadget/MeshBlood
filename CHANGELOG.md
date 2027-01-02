@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.68 — 2027-01-02 (M5 slice 3: Heltec V4 board peripherals — battery ADC, FEM name, LNA control)
+
+- **Battery ADC**: C shim `mb_adc_battery_raw` (ESP-IDF `adc_oneshot`, ADC1 channel 0 = GPIO1,
+  12-bit RTC width shifted right 2 per sample like Arduino `analogReadResolution(10)`, 8 samples
+  averaged) + `DeviceAbi.adc_battery_raw`; the firmware shell drives PIN_ADC_CTRL (GPIO37) high
+  for 10 ms around the read once a second and Blood scales it (`heltec_v4_batt_mv`:
+  `(adc_mult * (3.3/1024) * raw) * 1000`, truncated to u16) into `HeltecV4Platform.battery`.
+  `CMD_GET_BATT_AND_STORAGE` now reports the real millivolts (4261 mV on USB).
+- **Manufacturer name by FEM type**: `HeltecV4Platform.fem_kct` (set from the SX1262 driver's
+  GPIO2 FEM detect) selects "Heltec V4.3 OLED" (KCT8103L) vs "Heltec V4 OLED" (GC1109) —
+  `CMD_DEVICE_QUERY` now reports "Heltec V4.3 OLED" on the lab board.
+- **KCT8103L LNA control**: `sx1262_set_fem_lna` (CTX pin low = LNA on, high = bypass; false for
+  GC1109), platform `lna_can_control` / `lna_enabled` / `lna_request`, `attach_dynamic_prefs`
+  reads `fem_rxgain:"1"` from the dynamic prefs text and requests the LNA state at begin, and
+  `cli_variant` implements HeltecV4Board::handleCommand's `get radio.fem.rxgain` /
+  `set radio.fem.rxgain on|off` replies (including upstream's 2-byte "on"/3-byte "off" prefix
+  matching) with radio-pref persistence (`fem_rxgain`).
+- **Tests**: `tests/unit/heltec_v4_tests.blood` — 6 tests (battery scaling values, manufacturer
+  by FEM, attach fem_rxgain, CLI unsupported/on/off/suffix edges). Unit suite **750/750**.
+  Lint 0 findings on the changed files.
+- **Board evidence** `docs/evidence/m5-board-peripherals.log`: app 2,122,528 bytes, MD5
+  `e652de0ee404dd53750ee549220cba60`; boot `MB:BATT raw=244 mv=4261`; `CMD_GET_BATT_AND_STORAGE`
+  -> 4261 mV; `CMD_DEVICE_QUERY` manufacturer "Heltec V4.3 OLED"; CLI `set radio.fem.rxgain
+  off/on` replies + `get` readback, and persistence across a DTR/RTS reset.
+
 ## 0.0.67 — 2027-01-02 (M5 slice 2: SX1262 radio bring-up, continuous RX, noise floor)
 
 - **SX1262 driver** (`src/platform/sx1262.blood`, `src/platform/device_abi.blood`,

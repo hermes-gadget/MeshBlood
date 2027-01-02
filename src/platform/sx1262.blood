@@ -122,6 +122,7 @@ pub struct Sx1262 {
     pub ldro: u8,
     pub rx_boosted: bool,
     pub fem_kct: bool,
+    pub lna_enabled: bool,
     pub in_rx: bool
 }
 
@@ -129,7 +130,7 @@ pub fn Sx1262.new() -> Sx1262 {
     Sx1262 {
         ok: false, stage: 0u8, sf: 10u8, bw_hz: 250000u32, cr: 5u8, freq_hz: 915000000u32,
         preamble: 16u16, crc_on: true, ldro: 0u8, rx_boosted: true, fem_kct: false,
-        in_rx: false
+        lna_enabled: false, in_rx: false
     }
 }
 
@@ -676,6 +677,16 @@ pub fn sx1262_board_init(mut s: Sx1262) -> bool needs { DeviceAbi } {
         s.stage = 10u8
         return false
     }
+    true
+}
+
+/// HeltecV4Board::setLoRaFemLnaEnabled: only the KCT8103L FEM (V4.3) exposes
+/// the LNA control pin (CTX). Enabled drives CTX low (LNA on), disabled high
+/// (LNA bypass), matching LoRaFEMControl::setRxModeEnable.
+pub fn sx1262_set_fem_lna(mut s: Sx1262, enable: bool) -> bool needs { DeviceAbi } {
+    if !s.fem_kct { return false }
+    s.lna_enabled = enable
+    DeviceAbi.gpio_write(SX1262_PIN_KCT8103L_CTX, if enable { 0u32 } else { 1u32 })
     true
 }
 

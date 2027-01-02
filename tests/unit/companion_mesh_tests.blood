@@ -16,13 +16,18 @@ priv struct CompanionTestFs {
     fail_secondary_remove: bool,
     fail_blob_publish: bool,
     short_contact_read: bool,
+    short_channel_read: bool,
+    fail_marker_write: bool,
+    fail_marker_remove: bool,
+    fail_stage_remove: bool,
     fail_first_blob_write: bool,
     contact_read_size: u64
 }
 
 priv fn CompanionTestFs.new() -> CompanionTestFs {
     CompanionTestFs { files: [], extra: [], format_ok: true, identity_writes: 0u64, fail_identity_write: false,
-        fail_contact_write: false, mounted: false, short_contact_read: false,
+        fail_contact_write: false, mounted: false, short_contact_read: false, short_channel_read: false,
+        fail_marker_write: false, fail_marker_remove: false, fail_stage_remove: false,
         secondary_calls: 0u64, fail_channel_write: false, fail_primary_remove: false,
         fail_secondary_remove: false, fail_blob_publish: false,
         fail_first_blob_write: false, contact_read_size: 0u64 }
@@ -89,9 +94,13 @@ impl meshblood.core.FileStore for CompanionTestFs {
             s.contact_read_size = dest.len()
             if s.short_contact_read && dest.len() > 0u64 { return comp_fs_read(s.files, path, mut dest[0u64..1u64]) }
         }
+        if path == "/channels2" && s.short_channel_read && dest.len() >= 68u64 {
+            return comp_fs_read(s.files, path, mut dest[0u64..68u64])
+        }
         comp_fs_read(s.files, path, mut dest)
     }
     fn write_file(mut s: Self, path: str, data: [u8]) -> bool {
+        if s.fail_marker_write && (path == "/_main.id.pending" || path == "/adv_blobs.retry") { return false }
         if path == "/contacts3" && s.fail_contact_write { return false }
         if path == "/identity/_main.id" {
             s.identity_writes += 1u64
@@ -114,7 +123,8 @@ priv fn comp_fs_read(files: Vec<CompanionTestFile>, path: str, mut dest: [u8]) -
 
 impl meshblood.core.CompanionFileOps for CompanionTestFs {
     fn secondary_available(s: Self) -> bool { s.mounted }
-    fn secondary_exists(s: Self, path: str) -> bool {
+    fn secondary_exists(mut s: Self, path: str) -> bool {
+        s.secondary_calls += 1u64
         if !s.mounted { return false }
         for i in 0u64..s.extra.len() { if s.extra[i].path == path { return true } }
         false
@@ -122,7 +132,13 @@ impl meshblood.core.CompanionFileOps for CompanionTestFs {
     fn read_secondary(mut s: Self, path: str, mut dest: [u8]) -> u64 {
         s.secondary_calls += 1u64
         if !s.mounted { return 0u64 }
-        if path == "/contacts3" { s.contact_read_size = dest.len() }
+        if path == "/contacts3" {
+            s.contact_read_size = dest.len()
+            if s.short_contact_read && dest.len() > 0u64 { return comp_fs_read(s.extra, path, mut dest[0u64..1u64]) }
+        }
+        if path == "/channels2" && s.short_channel_read && dest.len() >= 68u64 {
+            return comp_fs_read(s.extra, path, mut dest[0u64..68u64])
+        }
         comp_fs_read(s.extra, path, mut dest)
     }
     fn write_secondary(mut s: Self, path: str, data: [u8]) -> bool {
@@ -170,6 +186,8 @@ impl meshblood.core.CompanionFileOps for CompanionTestFs {
             s.secondary_calls += 1u64
             if !s.mounted { return false }
         }
+        if secondary && s.fail_stage_remove && path.ends_with(".moving") { return false }
+        if !secondary && s.fail_marker_remove && (path == "/_main.id.pending" || path == "/adv_blobs.retry") { return false }
         if secondary && s.fail_secondary_remove { return false }
         if !secondary && s.fail_primary_remove { return false }
         if secondary { comp_fs_remove(mut s.extra, path) } else { comp_fs_remove(mut s.files, path) }
@@ -1165,6 +1183,273 @@ test "companion: failed secondary write retains complete primary roster for retr
     assert(comp_eq(copied.view_of(), image.view_of()) && !next.host.role.chat.app.fs.exists("/contacts3"))
 }
 
+priv fn comp_add_frame(i: u64) -> [u8; 136] {
+    let c = comp_roster_entry(i)
+    let frame: [u8; 136] = [0u8; 136]
+    frame[0u64] = meshblood.core.CMD_ADD_UPDATE_CONTACT
+    for j in 0u64..32u64 { frame[1u64 + j] = c.id.pub_key[j] }
+    frame[33u64] = c.typ
+    frame[100u64] = 90u8
+    frame
+}
+
+priv fn comp_set_group_frame() -> [u8; 50] {
+    let frame: [u8; 50] = [0u8; 50]
+    frame[0u64] = meshblood.core.CMD_SET_CHANNEL
+    frame[1u64] = 2u8
+    frame[2u64] = 90u8
+    frame[34u64] = 17u8
+    frame
+}
+
+priv fn comp_recover_contacts(oversized: bool) {
+    let n = comp_fixture()
+    let original = comp_saved_roster(2u64, 0u64)
+    let source = original.clone()
+    if oversized {
+        source = Vec.filled(meshblood.core.COMPANION_TABLE_IMAGE_MAX + 1u64, 0u8)
+        for i in 0u64..original.len() { source[i] = original[i] }
+    }
+    assert(n.host.role.chat.app.fs.write_file("/contacts3", source.view_of()))
+    n.host.role.chat.app.fs.mounted = true
+    n.host.role.chat.app.fs.short_contact_read = !oversized
+    n.begin("Fallback")
+    assert(n.host.role.contacts_recovery_pending)
+    n.handle_cmd_frame(comp_add_frame(3u64))
+    assert(comp_eq(n.host.role.chat.app.serial.tx[0u64].view_of(), [meshblood.core.RESP_CODE_ERR, meshblood.core.ERR_CODE_FILE_IO_ERROR]))
+    assert(n.host.role.chat.get_num_contacts() == 0i64 && n.host.role.chat.app.dirty_contacts_expiry == 0u32)
+    assert(!n.host.role.save_contacts())
+    let retained = n.host.role.chat.app.fs.read_whole_file("/contacts3", false) ?? []
+    assert(comp_eq(retained.view_of(), source.view_of()) && !n.host.role.chat.app.fs.secondary_exists("/contacts3"))
+    if oversized {
+        assert(n.host.role.chat.app.fs.contact_read_size == 0u64)
+        assert(n.host.role.chat.app.fs.write_file("/contacts3", original.view_of()))
+    }
+    n.host.role.chat.app.fs.short_contact_read = false
+    n.handle_cmd_frame(comp_add_frame(2u64))
+    assert(comp_eq(n.host.role.chat.app.serial.tx[1u64].view_of(), [meshblood.core.RESP_CODE_OK]))
+    assert(!n.host.role.contacts_recovery_pending && n.host.role.chat.get_num_contacts() == 3i64)
+    assert(n.host.role.chat.app.dirty_contacts_expiry != 0u32)
+    n.host.role.chat.clock.now = n.host.role.chat.app.dirty_contacts_expiry.to_u64() + 1u64
+    let _ = n.r#loop([])
+    assert(n.host.role.chat.app.dirty_contacts_expiry == 0u32)
+    let saved = n.host.role.chat.app.fs.read_whole_file("/contacts3", false) ?? []
+    assert(saved.len() == 3u64 * meshblood.core.COMPANION_CONTACT_BYTES)
+    assert(comp_eq(saved.view_of()[0u64..original.len()], original.view_of()))
+    let next = comp_fixture()
+    next.host.role.chat.app.fs = n.host.role.chat.app.fs
+    next.begin("Retry")
+    assert(!next.host.role.chat.app.fs.exists("/contacts3") && next.host.role.chat.get_num_contacts() == 3i64)
+    for i in 0u64..3u64 {
+        let c = comp_roster_entry(i)
+        assert(comp_eq(next.host.role.chat.contacts[meshblood.core.MAX_ANON_CONTACTS + i].id.pub_key, c.id.pub_key))
+    }
+    assert(next.host.role.chat.contacts[meshblood.core.MAX_ANON_CONTACTS + 2u64].name[0u64] == 90u8)
+}
+
+test "companion: short contact restore blocks replacement until add and delayed save can recover" {
+    comp_recover_contacts(false)
+}
+
+test "companion: oversized contact restore blocks replacement until the source is repaired" {
+    comp_recover_contacts(true)
+}
+
+test "companion: a complete channel prefix is not a successful read of a longer table" {
+    let n = comp_fixture()
+    let source: [u8; 136] = [0u8; 136]
+    source[4u64] = 65u8
+    source[72u64] = 66u8
+    source[104u64] = 23u8
+    assert(n.host.role.chat.app.fs.write_file("/channels2", source))
+    n.host.role.chat.app.fs.mounted = true
+    n.host.role.chat.app.fs.short_channel_read = true
+    n.begin("Fallback")
+    assert(n.host.role.channels_recovery_pending && !n.host.role.contacts_recovery_pending)
+    n.handle_cmd_frame(comp_set_group_frame())
+    assert(comp_eq(n.host.role.chat.app.serial.tx[0u64].view_of(), [meshblood.core.RESP_CODE_ERR, meshblood.core.ERR_CODE_FILE_IO_ERROR]))
+    assert(n.host.role.chat.channels[2u64].name[0u64] == 0u8 && !n.host.role.save_channels())
+    let retained = n.host.role.chat.app.fs.read_whole_file("/channels2", false) ?? []
+    assert(comp_eq(retained.view_of(), source) && !n.host.role.chat.app.fs.secondary_exists("/channels2"))
+    n.host.role.chat.app.fs.short_channel_read = false
+    n.handle_cmd_frame(comp_set_group_frame())
+    assert(comp_eq(n.host.role.chat.app.serial.tx[1u64].view_of(), [meshblood.core.RESP_CODE_OK]))
+    assert(!n.host.role.channels_recovery_pending)
+    let next = comp_fixture()
+    next.host.role.chat.app.fs = n.host.role.chat.app.fs
+    next.begin("Retry")
+    assert(!next.host.role.chat.app.fs.exists("/channels2"))
+    assert(next.host.role.chat.channels[0u64].name[0u64] == 65u8)
+    assert(next.host.role.chat.channels[1u64].name[0u64] == 66u8 && next.host.role.chat.channels[1u64].channel.secret[0u64] == 23u8)
+    assert(next.host.role.chat.channels[2u64].name[0u64] == 90u8 && next.host.role.chat.channels[2u64].channel.secret[0u64] == 17u8)
+}
+
+test "companion: missing and zero-length tables allow normal first saves" {
+    for i in 0u64..2u64 {
+        let n = comp_fixture()
+        if i == 1u64 {
+            assert(n.host.role.chat.app.fs.write_file("/contacts3", []))
+            assert(n.host.role.chat.app.fs.write_file("/channels2", []))
+        }
+        n.host.role.chat.app.fs.mounted = true
+        n.begin("Fresh")
+        assert(!n.host.role.contacts_recovery_pending && !n.host.role.channels_recovery_pending)
+        assert(n.host.role.chat.channels[0u64].name[0u64] == 80u8)
+        n.handle_cmd_frame(comp_add_frame(0u64))
+        n.handle_cmd_frame(comp_set_group_frame())
+        assert(n.host.role.save_contacts())
+        let next = comp_fixture()
+        next.host.role.chat.app.fs = n.host.role.chat.app.fs
+        next.begin("Restart")
+        assert(next.host.role.chat.get_num_contacts() == 1i64 && next.host.role.chat.channels[2u64].name[0u64] == 90u8)
+    }
+}
+
+test "companion: direct saves replay pending additions once over the recovered tables" {
+    let n = comp_fixture()
+    let image = comp_saved_roster(2u64, 0u64)
+    let groups: [u8; 136] = [0u8; 136]
+    groups[4u64] = 65u8
+    groups[72u64] = 66u8
+    assert(n.host.role.chat.app.fs.write_file("/contacts3", image.view_of()))
+    assert(n.host.role.chat.app.fs.write_file("/channels2", groups))
+    n.host.role.chat.app.fs.mounted = true
+    n.host.role.chat.app.fs.short_contact_read = true
+    n.host.role.chat.app.fs.short_channel_read = true
+    n.begin("Fallback")
+    assert(n.host.role.chat.add_contact(comp_roster_entry(2u64)))
+    let ch = meshblood.core.ChannelDetails.new()
+    ch.name[0u64] = 90u8
+    assert(n.host.role.chat.set_channel(2i64, ch))
+    assert(!n.host.role.save_contacts() && !n.host.role.save_channels())
+    n.host.role.chat.app.fs.short_contact_read = false
+    n.host.role.chat.app.fs.short_channel_read = false
+    assert(n.host.role.save_contacts() && n.host.role.save_channels())
+    let next = comp_fixture()
+    next.host.role.chat.app.fs = n.host.role.chat.app.fs
+    next.begin("Retry")
+    assert(next.host.role.chat.get_num_contacts() == 3i64)
+    comp_check_roster(next.host.role.chat.contacts.view_of(), 3u64, 3u64, 0u64)
+    assert(next.host.role.chat.channels[0u64].name[0u64] == 65u8)
+    assert(next.host.role.chat.channels[1u64].name[0u64] == 66u8)
+    assert(next.host.role.chat.channels[2u64].name[0u64] == 90u8)
+}
+
+test "companion: failed staging cleanup leaves no authoritative prefix and retries abandoned names" {
+    let fs = CompanionTestFs.new()
+    let store = meshblood.core.CompanionDataStore.new("", 0u64)
+    fs.mounted = true
+    assert(fs.write_file("/contacts3", [11u8, 12u8]))
+    fs.fail_stage_remove = true
+    fs.fail_contact_write = true
+    store.begin(mut fs)
+    let prefix = fs.read_whole_file("/contacts3.moving", true) ?? []
+    assert(comp_eq(prefix.view_of(), [11u8]) && !fs.secondary_exists("/contacts3") && fs.exists("/contacts3"))
+    assert(fs.write_secondary("/channels2.moving", [1u8]))
+    assert(fs.write_secondary("/adv_blobs.moving", [2u8]))
+    assert(fs.write_secondary("/adv_blobs", [3u8]))
+    fs.fail_contact_write = false
+    fs.fail_stage_remove = false
+    store.begin(mut fs)
+    let moved = fs.read_whole_file("/contacts3", true) ?? []
+    let published = fs.read_whole_file("/adv_blobs", true) ?? []
+    assert(comp_eq(moved.view_of(), [11u8, 12u8]) && !fs.exists("/contacts3"))
+    assert(!fs.secondary_exists("/contacts3.moving") && !fs.secondary_exists("/channels2.moving"))
+    assert(!fs.secondary_exists("/channels2") && !fs.secondary_exists("/adv_blobs.moving"))
+    assert(comp_eq(published.view_of(), [3u8]))
+}
+
+test "companion: failed identity marker creation cannot guard a primary-only boot" {
+    let fs = CompanionTestFs.new()
+    let store = meshblood.core.CompanionDataStore.new("", 0u64)
+    let old = meshblood.core.LocalIdentity.from_seed([1u8; 32])
+    let stream = meshblood.core.MemoryStream.new()
+    assert(meshblood.core.LocalIdentity.write_to_stream(old, mut stream))
+    fs.mounted = true
+    assert(fs.write_secondary("/_main.id", stream.output.view_of()))
+    fs.fail_secondary_remove = true
+    fs.fail_marker_write = true
+    store.begin(mut fs)
+    assert(!fs.exists("/_main.id.pending") && fs.secondary_exists("/_main.id"))
+    let imported = comp_import_identity()
+    assert(!store.save_main_identity(mut fs, imported))
+    fs.mounted = false
+    store.begin(mut fs)
+    // No durable indication of the stale ExtraFS source remains on primary.
+    assert(store.save_main_identity(mut fs, imported))
+    fs.mounted = true
+    fs.fail_marker_write = false
+    store.begin(mut fs)
+    let replayed = meshblood.core.LocalIdentity.new()
+    assert(store.load_main_identity(mut fs, mut replayed) && comp_identity_eq(replayed, old))
+    assert(fs.exists("/_main.id.pending"))
+    fs.fail_secondary_remove = false
+    fs.fail_marker_remove = true
+    store.begin(mut fs)
+    assert(!fs.secondary_exists("/_main.id") && fs.exists("/_main.id.pending"))
+    fs.mounted = false
+    assert(!store.save_main_identity(mut fs, imported))
+    fs.mounted = true
+    fs.fail_marker_remove = false
+    store.begin(mut fs)
+    assert(!fs.exists("/_main.id.pending"))
+    fs.mounted = false
+    assert(store.save_main_identity(mut fs, imported))
+}
+
+test "companion: packed marker write failure blocks fallback put and stale marker deletion retries" {
+    let fs = CompanionTestFs.new()
+    let store = meshblood.core.CompanionDataStore.new("", 20u64)
+    fs.mounted = true
+    fs.fail_blob_publish = true
+    fs.fail_marker_write = true
+    assert(fs.write_file("/adv_blobs", [0u8; 180]))
+    store.begin(mut fs)
+    assert(!fs.exists("/adv_blobs.retry") && !fs.secondary_exists("/adv_blobs"))
+    assert(!store.put_blob_by_key(mut fs, [1u8; 7], [7u8; 100], 1u32))
+    let unchanged = fs.read_whole_file("/adv_blobs", false) ?? []
+    assert(comp_eq(unchanged.view_of(), [0u8; 180]))
+    fs.fail_marker_write = false
+    store.begin(mut fs)
+    assert(fs.exists("/adv_blobs.retry"))
+    fs.fail_blob_publish = false
+    fs.fail_marker_remove = true
+    store.begin(mut fs)
+    assert(fs.exists("/adv_blobs.retry") && !fs.exists("/adv_blobs"))
+    fs.fail_marker_remove = false
+    store.begin(mut fs)
+    let migrated = fs.read_whole_file("/adv_blobs", true) ?? []
+    assert(migrated.len() == 180u64 && !fs.exists("/adv_blobs.retry"))
+}
+
+test "companion: failed identity reload on ExtraFS blocks rebuild and retries before contact lookup" {
+    let n = comp_fixture()
+    let original = comp_saved_roster(2u64, 0u64)
+    n.host.role.chat.app.fs.mounted = true
+    assert(n.host.role.chat.app.fs.write_secondary("/contacts3", original.view_of()))
+    n.begin("Start")
+    assert(n.host.role.chat.get_num_contacts() == 2i64)
+    n.host.role.chat.app.fs.short_contact_read = true
+    n.handle_cmd_frame(comp_import_frame(comp_import_identity()))
+    assert(comp_eq(n.host.role.chat.app.serial.tx[0u64].view_of(), [meshblood.core.RESP_CODE_OK]))
+    assert(n.host.role.contacts_recovery_pending && !n.host.role.save_contacts())
+    n.host.role.chat.app.enter_cli_rescue()
+    n.host.role.chat.app.platform.console.clear()
+    let _ = n.poll_rescue(std.bytes.of_str("rebuild\r"))
+    assert(comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("rebuild\r  Error: table restore failed\r\n")))
+    let retained = n.host.role.chat.app.fs.read_whole_file("/contacts3", true) ?? []
+    assert(comp_eq(retained.view_of(), original.view_of()))
+    n.host.role.chat.app.fs.short_contact_read = false
+    n.host.role.chat.app.rescue = false
+    n.handle_cmd_frame(comp_add_frame(1u64))
+    assert(n.host.role.chat.get_num_contacts() == 2i64 && n.host.role.save_contacts())
+    let next = comp_fixture()
+    next.host.role.chat.app.fs = n.host.role.chat.app.fs
+    next.begin("Retry")
+    assert(next.host.role.chat.get_num_contacts() == 2i64)
+    assert(next.host.role.chat.contacts[meshblood.core.MAX_ANON_CONTACTS + 1u64].name[0u64] == 90u8)
+}
+
 test "companion: failed table copies keep live saves on primary until restart" {
     let n = comp_fixture()
     let image = meshblood.core.companion_contact_record(comp_roster_entry(0u64))
@@ -1365,7 +1650,7 @@ test "companion: oversized source is neither read into memory nor migrated as a 
     let calls: u64 = fs.secondary_calls
     assert(meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role) == 0u64)
     assert(n.host.role.chat.get_num_contacts() == 0i64 && fs.contact_read_size == 0u64)
-    assert(fs.secondary_calls == calls + 1u64)
+    assert(fs.secondary_calls == calls + 2u64) // existence probe and listing, no read
     assert(fs.remove_file("/contacts3", true))
     assert(!n.host.role.chat.app.store.migrate_secondary(mut fs))
     assert(fs.contact_read_size == 0u64 && fs.exists("/contacts3") && !fs.secondary_exists("/contacts3"))

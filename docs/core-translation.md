@@ -6098,7 +6098,9 @@ role loops are now production host-tested code:
   preallocated to full configured capacity before migration (successful preallocation wins over
   a stale primary cache); an existing short file keeps its actual extent. `put_blob_by_key`
   scans the actual extent and overwrites a matching 7-byte key record or the oldest-timestamp
-  record (upstream `DataStore.cpp:518-550`), never growing a short file; get/read bounds follow
+  record (upstream `DataStore.cpp:518-550`), never growing a short file that contains at least one
+  complete record (an existing file with no complete record grows to one 180-byte record on
+  put, as upstream writes at position 0); get/read bounds follow
   the actual extent. Tests cover 20-record migration → 3,600 bytes, next distinct insert
   evicting the oldest of twenty with size unchanged, shorter existing images, and the
   preallocation-first case.
@@ -6113,3 +6115,36 @@ role loops are now production host-tested code:
   single-filesystem draft note superseded; `MAX_GROUP_CHANNELS` attribution corrected
   (build fallback, not `MeshCore.h`); historical review-1 16,384-byte loader labelled
   historical; secure-chat malformed-image deviation names `/contacts`.
+
+## Controller contract update — M4 review 17 fixes (supersedes earlier statements where they conflict)
+
+- **Distinct failed-load state for existing tables**: both the companion contacts and channels
+  loaders distinguish a missing file and a legitimately empty file from a failed, short or
+  oversized read. A failed restore of an existing table sets an independent recovery flag and
+  never commits a replacement derived from an empty or incomplete roster. Mutations (add
+  contact, set channel and related commands) and direct saves retry a complete restore first;
+  when the underlying read fault has cleared, the restore succeeds and the accepted update is
+  applied to the restored records (staged additions preserved across retries), then saved so
+  original records survive alongside the update. While recovery remains unresolved, mutations
+  return file-I/O errors / saves are deferred without writing and existing file bytes stay
+  unchanged. Missing and legitimately empty tables remain writable. Rescue rebuild refuses to
+  format unresolved tables. Tests cover production startup → failed restore → ordinary
+  mutation → delayed ordinary save → restart for contacts (short read, oversized image) and
+  channels (short read), original records plus accepted update surviving, identity reload,
+  missing/empty tables, and no destructive write while the fault persists.
+- **Recovery-marker fault coverage**: fixtures inject failed marker creation, failed marker
+  deletion and staging-cleanup failures, with tests for marker lifecycle, retry and abandoned
+  `.moving` staging cleanup. Documented limitation: if writing `/_main.id.pending` itself
+  fails (primary storage unwritable), a subsequent primary-only boot cannot enforce the
+  stale-identity import guard; marker writes/cleanup remain best-effort.
+- **Access-count wording**: `secondary_exists` now takes a mutable receiver and is counted by
+  the fixture; documentation says all secondary file operations are counted, excluding
+  availability and storage-reporting queries.
+- **Packed extent wording**: existing packed files with at least one complete record do not
+  grow on put; an existing file with no complete record grows to one 180-byte record.
+- Suite totals: 688 tests, 339 role tests (companion 136, repeater 68, room 45, KISS 24,
+  sensor 36 + sensor app 5, secure chat 25) plus 5 helper tests.
+- **Ledger metadata**: repeater/room main.cpp notes no longer carry GPS start-up/CLI alias/RX
+  gain clauses (moved to their MyMesh.cpp rows); `companion_interval_seconds` removed from the
+  companion main.cpp row and recorded on the MyMesh.cpp row (called from the
+  `CMD_SET_CUSTOM_VAR gps_interval` handler, `MyMesh.cpp:1871-1873`).

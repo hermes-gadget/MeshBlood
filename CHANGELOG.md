@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.0.41 — 2027-01-02 (M4 review 2 fixes: rescue per-poll console, companion feature-gated CLI, repeater/room console + Ethernet routing)
+
+- **companion rescue console**: `CompanionNode.poll_rescue(input) -> { consumed, command }`
+  reproduces upstream `checkCLIRescueCmd` per loop pass — drains up to 79 bytes, echoes every
+  consumed byte (LF included) before any reply, dispatches at most once and only when the final
+  stored byte is CR (78-char buffer forces CR at index 78), leaves unread input for the next poll;
+  headless dual-interface mode (`CompanionFeatures.rescue_dual_interface`) serves framed + rescue
+  in the same pass.
+- **companion optional configuration**: `CompanionFeatures { pin_buzzer, wifi_interface,
+  display_class }` gate upstream's buzzer (`get/set buzzer`), Wi-Fi (`wifi.ssid/pwd/clear/
+  enabled/status/ip`, link state via new `CompanionPlatform.wifi_connected`/`wifi_ip` seams) and
+  UI (`ui.*` incl. backlight-delay variants and `gps_action`) commands with exact replies and pref
+  persistence; build-default flood scope (`default_flood_scope_name`) initialised before persisted
+  prefs load with auto key.
+- **repeater/room console routing**: `RepeaterConsole` (160-byte buffers) and `RoomConsole`
+  (152-byte buffers) translate the `main.cpp` serial framing loops and `EthernetCLI.h` host policy
+  (`eth.status` local precedence, mesh fallback, banner/client replacement, line framing, reply
+  routing) behind a mockable `RoleConsoleEthernet` seam — 17 new mock-transport tests.
+- Tests: 509/509 (165 role tests: companion 45, repeater 40, room 25, kiss 16, sensor 18 + sensor
+  app 5, secure chat 16); lint 0. Docs: gate/review-2 section, contract update (review 2),
+  ASTRA-SIGNOFFS rows for M4 review 1/2, provenance correction in the review-1 evidence log,
+  parity legend wording fix.
+
 ## 0.0.40 — 2027-01-02 (M4 review 1 fixes: contact capacity 100, sensor app policy, rescue CLI, bridge/side-detector/dynamic-prefs seams, ADC/TZ CLI)
 
 - **Contact capacity**: `BaseChatMesh.max_contacts` (default header `MAX_CONTACTS` = 32) and

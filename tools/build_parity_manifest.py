@@ -241,7 +241,7 @@ def main() -> int:
             "latest_observed_checked_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         },
         "status_legend": [
-            "inventoried: listed from the pinned tree, no translated code yet",
+            "inventoried: listed from the pinned tree; destination/notes say whether any code is translated and what is still missing",
             "ported-unverified: Blood translation exists, no test evidence yet",
             "host verified: approved host tests pass for this entry",
             "hardware verified: physical test on the named board passes",

@@ -44,13 +44,19 @@ impl meshblood.core.RepeaterBridge for RpTestBridge {
 
 priv struct RpTestBoard {
     pub attached_prefs: Option<str>,
+    pub console_command: str,
+    pub console_timestamp: u32,
+    pub console_calls: u32,
     pub adc: f32,
     pub batt_mv: u16,
     pub temp: f32,
 }
 
 pub fn RpTestBoard.new() -> RpTestBoard {
-    RpTestBoard { attached_prefs: Option.None, adc: 0.0f32, batt_mv: 4200u16, temp: 25.0f32 }
+    RpTestBoard {
+        attached_prefs: Option.None, console_command: "", console_timestamp: 0u32, console_calls: 0u32,
+        adc: 0.0f32, batt_mv: 4200u16, temp: 25.0f32,
+    }
 }
 
 impl meshblood.core.StatsBoard for RpTestBoard {
@@ -67,10 +73,18 @@ impl meshblood.core.RepeaterBoard for RpTestBoard {
 
 impl meshblood.core.CliBoard for RpTestBoard {
     fn handle_command(mut b: Self, command: str, sender_timestamp: u32, mut prefs: meshblood.core.CliNodePrefs) -> Option<str> {
-        let _ = b
-        let _ = command
-        let _ = sender_timestamp
         let _ = prefs
+        b.console_command = command.clone()
+        b.console_timestamp = sender_timestamp
+        b.console_calls += 1u32
+        if command == "console.long-reply" {
+            let reply: str = ""
+            for i in 0u64..170u64 {
+                let _ = i
+                std.text.push(mut reply, "x")
+            }
+            return Option.Some(reply)
+        }
         Option.None
     }
     fn power_off(mut b: Self) { let _ = b }
@@ -1362,4 +1376,288 @@ test "repeater: MeshNode loop records a flood repeater advert as neighbour and f
     assert(node.host.role.mgr.out_priority[0u64] == 1u8)
     assert(node.host.role.mgr.out_packets[0u64].path_len == 1u16)
     assert(node.host.role.mgr.out_packets[0u64].path[0u64] == node.host.mesh.self_id.pub_key[0u64])
+}
+
+// ── main.cpp console driver ─────────────────────────────────────────────────
+
+// Byte sinks and a two-client Ethernet fake shared by the repeater and room driver tests.
+pub struct RoleTestSerial {
+    pub output: Vec<u8>,
+}
+
+pub fn RoleTestSerial.new() -> RoleTestSerial { RoleTestSerial { output: [] } }
+
+impl meshblood.core.RoleConsoleSerial for RoleTestSerial {
+    fn console_write(mut s: Self, bytes: [u8]) {
+        for i in 0u64..bytes.len() { s.output.push(bytes[i]) }
+    }
+}
+
+pub fn RoleTestSerial.text(s: RoleTestSerial) -> str {
+    std.text.from_utf8_slice(s.output.view_of()) ?? "invalid UTF-8 in test output"
+}
+
+pub struct RoleTestEthernet {
+    pub running: bool,
+    pub has_client: bool,
+    pub connected: bool,
+    pub pending: bool,
+    pub input: Vec<u8>,
+    pub pending_input: Vec<u8>,
+    pub next_at: u64,
+    pub output: str,
+    pub stopped_output: str,
+    pub trace: str,
+}
+
+pub fn RoleTestEthernet.new() -> RoleTestEthernet {
+    RoleTestEthernet {
+        running: true, has_client: true, connected: true, pending: false,
+        input: [], pending_input: [], next_at: 0u64, output: "", stopped_output: "", trace: "",
+    }
+}
+
+impl meshblood.core.RoleConsoleEthernet for RoleTestEthernet {
+    fn ethernet_running(e: Self) -> bool { e.running }
+    fn local_ip(e: Self) -> [u8; 4] { let _ = e; [192u8, 0u8, 2u8, 17u8] }
+    fn accept_client(mut e: Self) -> Option<[u8; 4]> {
+        std.text.push(mut e.trace, "A")
+        if e.pending { Option.Some([198u8, 51u8, 100u8, 42u8]) } else { Option.None }
+    }
+    fn has_client(e: Self) -> bool { e.has_client }
+    fn stop_client(mut e: Self) {
+        assert(e.has_client)
+        e.stopped_output = e.output.clone()
+        e.has_client = false
+        e.connected = false
+        std.text.push(mut e.trace, "S")
+    }
+    fn use_accepted_client(mut e: Self) {
+        assert(e.pending && !e.has_client)
+        e.pending = false
+        e.has_client = true
+        e.connected = true
+        e.input = e.pending_input.clone()
+        e.next_at = 0u64
+        e.output = ""
+        std.text.push(mut e.trace, "U")
+    }
+    fn maintain_dhcp(mut e: Self) { std.text.push(mut e.trace, "D") }
+    fn client_connected(e: Self) -> bool { e.connected }
+    fn client_available(e: Self) -> bool { e.next_at < e.input.len() }
+    fn client_read(mut e: Self) -> u8 {
+        assert(e.connected)
+        let b: u8 = e.input[e.next_at]
+        e.next_at += 1u64
+        std.text.push(mut e.trace, "R")
+        b
+    }
+    fn client_write(mut e: Self, bytes: [u8]) {
+        assert(e.connected)
+        let text: str = std.text.from_utf8_slice(bytes) ?? "invalid UTF-8 in Ethernet test output"
+        std.text.push(mut e.output, text)
+        std.text.push(mut e.trace, "W")
+    }
+}
+
+test "repeater console: LF is silent and CR stops consumption until the next poll" {
+    let rig = rp_rig()
+    let c = meshblood.core.RepeaterConsole.new()
+    let serial = RoleTestSerial.new()
+    let eth = meshblood.core.NoConsoleEthernet {}
+    let first = std.bytes.of_str("v\ne")
+    let n1 = meshblood.core.RepeaterConsole.poll_serial(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, eth, first)
+    assert(n1 == 3u64 && serial.text() == "ve")
+    assert(rig.role.board.console_calls == 0u32)
+
+    let rest = std.bytes.of_str("r\r\nget role\r")
+    let n2 = meshblood.core.RepeaterConsole.poll_serial(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, eth, rest)
+    assert(n2 == 2u64 && serial.text() == "ver\r\n  -> v1.19.0 (Build: 3 Dec 2026)\r\n")
+    assert(rig.role.board.console_calls == 1u32 && rig.role.board.console_timestamp == 0u32)
+    let n3 = meshblood.core.RepeaterConsole.poll_serial(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, eth,
+        rest.view_of()[n2..rest.len()])
+    assert(n3 == 10u64)
+    assert(serial.text() == "ver\r\n  -> v1.19.0 (Build: 3 Dec 2026)\r\nget role\r\n  -> > repeater\r\n")
+}
+
+test "repeater console: serial full buffer overwrites its last stored byte with CR" {
+    let rig = rp_rig()
+    let c = meshblood.core.RepeaterConsole.new()
+    let serial = RoleTestSerial.new()
+    let eth = meshblood.core.NoConsoleEthernet {}
+    let bytes = Vec.filled(158u64, 120u8)
+    bytes.push(33u8)
+    bytes.push(63u8)
+    let n = meshblood.core.RepeaterConsole.poll_serial(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, eth, bytes)
+    assert(n == 159u64)
+    assert(rig.role.board.console_command.len() == 158u64)
+    for i in 0u64..158u64 { assert(rig.role.board.console_command.byte(i) == 120u8) }
+    assert(serial.output[158u64] == 33u8)
+    let suffix = std.text.from_utf8_slice(serial.output.view_of()[159u64..serial.output.len()]) ?? ""
+    assert(suffix == "\n  -> Unknown command\r\n")
+    assert(rig.role.board.console_calls == 1u32)
+}
+
+test "repeater console: eth.status is exact and local on serial only when enabled" {
+    let rig = rp_rig()
+    let c = meshblood.core.RepeaterConsole.new()
+    let serial = RoleTestSerial.new()
+    let eth = RoleTestEthernet.new()
+    eth.pending = true
+    eth.pending_input = std.bytes.of_str("eth.status\r")
+    let cmd = std.bytes.of_str("eth.status\r")
+    let n = meshblood.core.RepeaterConsole.poll_serial(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, eth, cmd)
+    assert(n == cmd.len() && serial.text() == "eth.status\r\n  -> Unknown command\r\n")
+    assert(rig.role.board.console_command == "eth.status" && rig.role.board.console_timestamp == 0u32)
+    assert(!meshblood.core.RepeaterConsole.poll_ethernet(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, mut eth))
+    assert(eth.trace == "" && eth.output == "" && eth.pending)
+
+    c.ethernet_enabled = true
+    eth.running = false
+    serial.output = []
+    let _ = meshblood.core.RepeaterConsole.poll_serial(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, eth, cmd)
+    assert(serial.text() == "eth.status\r\n  -> ETH: not connected\r\n")
+    assert(!meshblood.core.RepeaterConsole.poll_ethernet(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, mut eth))
+    assert(eth.trace == "" && eth.pending)
+    assert(rig.role.board.console_calls == 1u32)
+
+    eth.running = true
+    c.ethernet_port = 2323u16
+    serial.output = []
+    let _ = meshblood.core.RepeaterConsole.poll_serial(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, eth, cmd)
+    assert(serial.text() == "eth.status\r\n  -> ETH: 192.0.2.17:2323\r\n")
+    assert(eth.trace == "" && eth.output == "" && rig.role.board.console_calls == 1u32)
+
+    serial.output = []
+    let similar = std.bytes.of_str("eth.status \r")
+    let _ = meshblood.core.RepeaterConsole.poll_serial(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, eth, similar)
+    assert(serial.text() == "eth.status \r\n  -> Unknown command\r\n")
+    assert(rig.role.board.console_command == "eth.status " && rig.role.board.console_calls == 2u32)
+}
+
+test "repeater console: Ethernet CR and LF delimit lines and only Ethernet gets replies" {
+    let rig = rp_rig()
+    let c = meshblood.core.RepeaterConsole.new()
+    c.ethernet_enabled = true
+    let serial = RoleTestSerial.new()
+    let eth = RoleTestEthernet.new()
+    eth.input = std.bytes.of_str("\n\nver\r\neth.status\nget acl\r")
+    assert(meshblood.core.RepeaterConsole.poll_ethernet(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, mut eth))
+    assert(eth.next_at == 6u64)
+    assert(eth.output == "\r\n  -> v1.19.0 (Build: 3 Dec 2026)\r\n")
+    assert(rig.role.board.console_command == "ver" && rig.role.board.console_calls == 1u32)
+
+    eth.output = ""
+    assert(meshblood.core.RepeaterConsole.poll_ethernet(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, mut eth))
+    assert(eth.next_at == 18u64)
+    assert(eth.output == "\r\n  -> ETH: 192.0.2.17:23\r\n")
+    assert(rig.role.board.console_calls == 1u32)
+
+    eth.output = ""
+    assert(meshblood.core.RepeaterConsole.poll_ethernet(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, mut eth))
+    assert(eth.next_at == eth.input.len())
+    assert(eth.output == "\r\n" && serial.output.len() == 0u64)
+    // The role's serial-only command confirms that fallback used sender timestamp zero.
+    assert(rig.role.serial_log == "ACL:\n")
+}
+
+test "repeater console: Ethernet accepts a new client before DHCP maintenance and reads only it" {
+    let rig = rp_rig()
+    let c = meshblood.core.RepeaterConsole.new()
+    c.ethernet_enabled = true
+    let serial = RoleTestSerial.new()
+    let eth = RoleTestEthernet.new()
+    eth.input = std.bytes.of_str("ignored\r")
+    eth.output = "old client"
+    eth.pending = true
+    eth.pending_input = std.bytes.of_str("ver\r")
+    assert(meshblood.core.RepeaterConsole.poll_ethernet(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, mut eth))
+    assert(eth.trace == "ASUWDRRRRWW" && eth.stopped_output == "old client")
+    assert(serial.text() == "ETH: Client connected from 198.51.100.42\n")
+    assert(eth.output == "MeshCore Repeater CLI\r\n\r\n  -> v1.19.0 (Build: 3 Dec 2026)\r\n")
+    assert(rig.role.board.console_command == "ver" && rig.role.board.console_calls == 1u32)
+    assert(!meshblood.core.RepeaterConsole.poll_ethernet(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, mut eth))
+    assert(eth.trace == "ASUWDRRRRWWAD")
+}
+
+test "repeater console: Ethernet full buffer writes CR one slot past the final-byte check" {
+    let rig = rp_rig()
+    let c = meshblood.core.RepeaterConsole.new()
+    c.ethernet_enabled = true
+    let serial = RoleTestSerial.new()
+    let eth = RoleTestEthernet.new()
+    eth.input = Vec.filled(159u64, 120u8)
+    eth.input.push(118u8)
+    eth.input.push(101u8)
+    eth.input.push(114u8)
+    eth.input.push(13u8)
+    assert(!meshblood.core.RepeaterConsole.poll_ethernet(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, mut eth))
+    assert(eth.next_at == 159u64 && eth.output == "" && rig.role.board.console_calls == 0u32)
+    // No NUL is left in the full buffer. Blood resets it on the next connected poll.
+    assert(meshblood.core.RepeaterConsole.poll_ethernet(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, mut eth))
+    assert(eth.next_at == eth.input.len() && eth.output == "\r\n  -> v1.19.0 (Build: 3 Dec 2026)\r\n")
+
+    eth.input = Vec.filled(158u64, 120u8)
+    eth.input.push(13u8)
+    eth.next_at = 0u64
+    eth.output = ""
+    assert(meshblood.core.RepeaterConsole.poll_ethernet(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, mut eth))
+    assert(eth.next_at == 159u64 && rig.role.board.console_command.len() == 158u64)
+    assert(eth.output == "\r\n  -> Unknown command\r\n")
+}
+
+test "repeater console: Ethernet framing persists across polls but never reads a disconnected client" {
+    let rig = rp_rig()
+    let c = meshblood.core.RepeaterConsole.new()
+    c.ethernet_enabled = true
+    let serial = RoleTestSerial.new()
+    let eth = RoleTestEthernet.new()
+    eth.input = std.bytes.of_str("ve")
+    assert(!meshblood.core.RepeaterConsole.poll_ethernet(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, mut eth))
+    assert(eth.next_at == 2u64 && eth.output == "")
+    eth.input.push(114u8)
+    eth.input.push(10u8)
+    eth.connected = false
+    assert(!meshblood.core.RepeaterConsole.poll_ethernet(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, mut eth))
+    eth.has_client = false
+    eth.connected = true
+    assert(!meshblood.core.RepeaterConsole.poll_ethernet(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, mut eth))
+    assert(eth.next_at == 2u64 && rig.role.board.console_calls == 0u32)
+    eth.has_client = true
+    assert(meshblood.core.RepeaterConsole.poll_ethernet(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, mut eth))
+    assert(eth.output == "\r\n  -> v1.19.0 (Build: 3 Dec 2026)\r\n")
+}
+
+test "repeater console: serial echoes raw bytes and caps the rendered reply at 159 bytes" {
+    let rig = rp_rig()
+    let c = meshblood.core.RepeaterConsole.new()
+    let serial = RoleTestSerial.new()
+    let eth = meshblood.core.NoConsoleEthernet {}
+    let invalid: [u8; 2] = [255u8, 13u8]
+    let n = meshblood.core.RepeaterConsole.poll_serial(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, eth, invalid)
+    assert(n == 2u64 && serial.output.len() == 3u64)
+    assert(serial.output[0u64] == 255u8 && serial.output[1u64] == 13u8 && serial.output[2u64] == 10u8)
+    assert(rig.role.board.console_calls == 0u32)
+
+    serial.output = []
+    let long_cmd = std.bytes.of_str("console.long-reply\r")
+    let _ = meshblood.core.RepeaterConsole.poll_serial(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, eth, long_cmd)
+    let body_start: u64 = long_cmd.len() + 6u64
+    let body_end: u64 = body_start + 159u64
+    assert(serial.output.len() == body_end + 2u64)
+    assert(serial.text().starts_with("console.long-reply\r\n  -> "))
+    for i in body_start..body_end { assert(serial.output[i] == 120u8) }
+    assert(serial.output[body_end] == 13u8 && serial.output[body_end + 1u64] == 10u8)
+}
+
+test "repeater console: serial fallback flushes CLI intents in the same pass" {
+    let rig = rp_rig()
+    rig.role.err_events = 1u16
+    let c = meshblood.core.RepeaterConsole.new()
+    let serial = RoleTestSerial.new()
+    let eth = meshblood.core.NoConsoleEthernet {}
+    let cmd = std.bytes.of_str("clear stats\r")
+    let n = meshblood.core.RepeaterConsole.poll_serial(mut c, mut rig.role, mut rig.mesh, mut rig.d, mut serial, eth, cmd)
+    assert(n == cmd.len() && serial.text() == "clear stats\r\n  -> (OK - stats reset)\r\n")
+    assert(rig.role.radio_driver.resets == 1u32 && rig.role.err_events == 0u16)
 }

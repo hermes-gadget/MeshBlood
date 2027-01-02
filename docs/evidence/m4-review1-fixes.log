@@ -11,3 +11,7 @@ ok listed=0 picked=478 executed=478 passed=478 failed=0 skipped=0 refused=0
 # lint (base_chat_mesh, roles, changed test files): ok: 0 lint findings
 # M4 review 1 findings addressed: B1 contact capacity 100 (BaseChatMesh max_contacts/set_capacity; companion device query 50; secure_chat 16384-byte loader; >32 and 100-contact tests); B2 SensorApp trait + sensor_app.blood SensorAppState/SensorConsole + loop order; B3 companion rescue CLI (80-byte buffer, echo, handled precedence, rebuild/erase/ls/cat/rm both volumes), attachDynamicPrefs seams, repeater RepeaterBridge seam + side detectors + feature bits + CLI bridge intents; B4 effective ADC readback + tz formatting; N1 gate wording; N2 historical-draft banners + controller contract update; N3 DataStore secondary-FS migration/pre-existing destination/packed-blob tests; N4 this log
 # controller integration notes: rescue made upstream-faithful after worker draft (80-byte cli_command, unqualified ls/rm paths, memcmp prefixes); tests updated accordingly
+#
+# PROVENANCE CORRECTION (2027-01-02, after M4 review 2 non-blocking N1):
+# - Blood-ESP32 compiler source revision used for this run: a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b (UPSTREAM.md; unchanged since the M1 sign-off).
+# - Tested commit 1fe3dda71f8dee3f5d60e0516b461796961948ec is NOT an ancestor of the reviewed 366084b (the PR #45 squash merge); both have parent d8d9b36 and the source/test trees are identical (tree dd9f6709722794325881134c6812534f296e1f41). Only parity documents and this log differ between them.

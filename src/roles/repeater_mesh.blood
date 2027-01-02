@@ -1,7 +1,7 @@
 // MeshBlood translation of the upstream simple_repeater application role:
 // examples/simple_repeater/MyMesh.h, MyMesh.cpp and RateLimiter.h at
 // 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
-// Contract: docs/contract-drafts/slice19.md.
+// Contract: docs/core-translation.md (slice 19 and controller updates).
 //
 // Upstream MyMesh is at once a mesh::Mesh subclass (the role hooks), the CommonCLICallbacks
 // implementation, the owner of prefs/ACL/regions/filesystem and a Dispatcher subclass. Blood
@@ -26,9 +26,12 @@
 //    and cleared on entry to the direct-packet hooks, so allow_packet_forward and the reply
 //    helpers see the identical region reference.
 //
-// UART/ESP-NOW transport, LR2021 radio and board custom prefs are platform bindings.
-// This role owns their call sites. ENV_INCLUDE_GPS and the Arduino main.cpp/FS plumbing
-// remain build-gated or platform work.
+// RepeaterConsole owns the local CLI policy from main.cpp and nRF52 EthernetCLI.h.
+// The board driver calls poll_serial with currently available bytes (retire only the
+// returned prefix), then board housekeeping, then poll_ethernet, before RepeaterHost.r#loop.
+// Pass the host's role and mesh fields plus the sibling Dispatcher; the console calls the
+// role's flushing handle_command. UART/Ethernet initialization, W5100S/SPI/DHCP task,
+// board/filesystem setup, GPS, physical bridges and LR2021 binding stay platform work.
 //
 // Authored against the contract and upstream; NOT compiled or run by the author.
 namespace meshblood.core;
@@ -3641,4 +3644,232 @@ pub fn RepeaterHost.r#loop<F: meshblood.core.FileStore + RepeaterFileOps, B: Rep
     meshblood.core.Dispatcher.r#loop(mut d, mut h, mut radio)
     RepeaterMesh.loop_after_dispatch(mut h.role, mut h.mesh, mut d)
     RepeaterMesh.flush(mut h.role, mut h.mesh, mut d)
+}
+
+// ── main.cpp and EthernetCLI.h: shared local console transport policy ─────────
+
+pub trait RoleConsoleSerial {
+    // Raw bytes, without newline conversion. Serial echo can include non-UTF-8 bytes.
+    fn console_write(mut s: Self, bytes: [u8]);
+}
+
+pub trait RoleConsoleEthernet {
+    fn ethernet_running(e: Self) -> bool;
+    fn local_ip(e: Self) -> [u8; 4];
+    // Accept a new socket into a pending slot and return its peer IP, without
+    // touching the current client. The CLI decides when to stop and replace it.
+    fn accept_client(mut e: Self) -> Option<[u8; 4]>;
+    fn has_client(e: Self) -> bool;
+    fn stop_client(mut e: Self);
+    fn use_accepted_client(mut e: Self);
+    fn maintain_dhcp(mut e: Self);
+    fn client_connected(e: Self) -> bool;
+    fn client_available(e: Self) -> bool;
+    // Called only after client_available returns true.
+    fn client_read(mut e: Self) -> u8;
+    fn client_write(mut e: Self, bytes: [u8]);
+}
+
+@derive(Copy)
+pub struct NoConsoleEthernet {}
+
+impl RoleConsoleEthernet for NoConsoleEthernet {
+    fn ethernet_running(e: Self) -> bool { let _ = e; false }
+    fn local_ip(e: Self) -> [u8; 4] { let _ = e; [0u8; 4] }
+    fn accept_client(mut e: Self) -> Option<[u8; 4]> { let _ = e; Option.None }
+    fn has_client(e: Self) -> bool { let _ = e; false }
+    fn stop_client(mut e: Self) { let _ = e }
+    fn use_accepted_client(mut e: Self) { let _ = e }
+    fn maintain_dhcp(mut e: Self) { let _ = e }
+    fn client_connected(e: Self) -> bool { let _ = e; false }
+    fn client_available(e: Self) -> bool { let _ = e; false }
+    fn client_read(mut e: Self) -> u8 { let _ = e; 0u8 }
+    fn client_write(mut e: Self, bytes: [u8]) { let _ = e; let _ = bytes }
+}
+
+pub struct RoleConsoleRead {
+    pub consumed: u64,
+    pub echo: Vec<u8>,
+    pub command: Option<str>,
+}
+
+priv fn role_console_command(buf: [u8]) -> Option<str> {
+    let n: u64 = repeater_c_byte_len(buf)
+    // The existing mesh CLI takes str. Keep framing/echo byte-exact even if the
+    // command is not UTF-8; in that case do not substitute a different command.
+    try {
+        Option.Some(std.text.from_utf8_slice(buf[0u64..n])?)
+    } catch { std.Malformed { .. } => Option.None }
+}
+
+priv fn role_console_ip_text(ip: [u8; 4]) -> str {
+    "${ip[0u64]}.${ip[1u64]}.${ip[2u64]}.${ip[3u64]}"
+}
+
+// EthernetCLI.h:87–99. None means unhandled, not an empty reply.
+priv fn role_console_ethernet_command<E: RoleConsoleEthernet>(eth: E, port: u16, command: str) -> Option<str> {
+    if command != "eth.status" { return Option.None }
+    if !eth.ethernet_running() { return Option.Some("ETH: not connected") }
+    let ip = role_console_ip_text(eth.local_ip())
+    Option.Some("ETH: $ip:$port")
+}
+
+// EthernetCLI.h:101–122. Banner goes to the new client; peer address goes to serial.
+priv fn role_console_ethernet_maintain<E: RoleConsoleEthernet, O: RoleConsoleSerial>(mut eth: E, mut serial: O, banner: str) {
+    if !eth.ethernet_running() { return }
+    let accepted = eth.accept_client()
+    if accepted is .Some(remote) {
+        if eth.has_client() { eth.stop_client() }
+        eth.use_accepted_client()
+        let ip = role_console_ip_text(remote)
+        let notice = std.bytes.of_str("ETH: Client connected from $ip\n")
+        serial.console_write(notice.view_of())
+        let greeting = std.bytes.of_str("$banner\r\n")
+        eth.client_write(greeting.view_of())
+    }
+    eth.maintain_dhcp()
+}
+
+// EthernetCLI.h:124–148. Read at most one line, leaving the tail in the client.
+priv fn role_console_ethernet_read<E: RoleConsoleEthernet>(mut eth: E, mut buf: [u8]) -> bool {
+    if !eth.ethernet_running() || !eth.has_client() || !eth.client_connected() { return false }
+    let limit: u64 = buf.len() - 1u64
+    let len: u64 = repeater_c_byte_len(buf)
+    if len == buf.len() {
+        // Upstream's previous full poll may have overwritten the last NUL.
+        // An unbounded strlen would read past the array. Reset before resuming.
+        buf[0u64] = 0u8
+        len = 0u64
+    }
+    while eth.client_available() && len < limit {
+        let b: u8 = eth.client_read()
+        if b == 10u8 && len == 0u64 { continue }
+        if b == 13u8 || b == 10u8 {
+            buf[len] = 13u8
+            len += 1u64
+            break
+        }
+        buf[len] = b
+        len += 1u64
+        buf[len] = 0u8
+    }
+    if len == limit {
+        // Deliberately NOT the serial rule: upstream writes to buf_size-1 and
+        // checks elen-1. Ordinary data filling the buffer does not dispatch.
+        buf[limit] = 13u8
+    }
+    if len > 0u64 && buf[len - 1u64] == 13u8 {
+        buf[len - 1u64] = 0u8
+        eth.client_write([13u8, 10u8])
+        return true
+    }
+    false
+}
+
+priv fn role_console_reply_line(reply: str) -> Vec<u8> {
+    // The role returns an owned str in place of char reply[160]. Preserve its
+    // 159-byte payload bound and stop printing at the first NUL.
+    let limit: u64 = std.num.min(reply.len(), 159u64)
+    if limit == 0u64 || reply.byte(0u64) == 0u8 { return [] }
+    let line: Vec<u8> = std.bytes.of_str("  -> ")
+    let i: u64 = 0u64
+    while i < limit && reply.byte(i) != 0u8 {
+        line.push(reply.byte(i))
+        i += 1u64
+    }
+    line.push(13u8)
+    line.push(10u8)
+    line
+}
+
+pub struct RepeaterConsole {
+    priv command: [u8; 160],
+    priv ethernet_command: [u8; 160],
+    pub ethernet_enabled: bool,
+    // The platform listener must bind this same port when Ethernet is enabled.
+    pub ethernet_port: u16,
+}
+
+pub fn RepeaterConsole.new() -> RepeaterConsole {
+    RepeaterConsole {
+        command: [0u8; 160], ethernet_command: [0u8; 160],
+        ethernet_enabled: false, ethernet_port: 23u16,
+    }
+}
+
+// One serial pass over the currently available input. The caller retires only
+// the consumed prefix; echo is returned as bytes and can precede dispatch.
+pub fn RepeaterConsole.read(mut c: RepeaterConsole, input: [u8]) -> RoleConsoleRead {
+    let limit: u64 = c.command.len() - 1u64
+    let len: u64 = repeater_c_byte_len(c.command)
+    if len >= c.command.len() {
+        c.command[0u64] = 0u8
+        len = 0u64
+    }
+    let consumed: u64 = 0u64
+    let echo: Vec<u8> = []
+    while consumed < input.len() && len < limit {
+        let b: u8 = input[consumed]
+        consumed += 1u64
+        if b != 10u8 {
+            c.command[len] = b
+            len += 1u64
+            c.command[len] = 0u8
+            echo.push(b)
+        }
+        if b == 13u8 { break }
+    }
+    if len == limit {
+        c.command[limit - 1u64] = 13u8
+        c.command[limit] = 0u8
+    }
+    let command: Option<str> = Option.None
+    if len > 0u64 && c.command[len - 1u64] == 13u8 {
+        echo.push(10u8)
+        c.command[len - 1u64] = 0u8
+        command = role_console_command(c.command)
+        c.command[0u64] = 0u8
+    }
+    RoleConsoleRead { consumed: consumed, echo: echo, command: command }
+}
+
+priv fn RepeaterConsole.route_command<F: meshblood.core.FileStore + RepeaterFileOps, B: RepeaterBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RepeaterSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RepeaterRadioDriver + meshblood.core.RadioDriverStats, X: RepeaterBridge, T: meshblood.core.MeshTables + RepeaterTables, E: RoleConsoleEthernet>(
+    c: RepeaterConsole, mut r: RepeaterMesh<F, B, S, K, G, C, M, A, D, X>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher,
+    eth: E, command: str) -> Vec<u8> {
+    if c.ethernet_enabled {
+        if role_console_ethernet_command(eth, c.ethernet_port, command) is .Some(reply) {
+            return role_console_reply_line(reply)
+        }
+    }
+    let reply: str = RepeaterMesh.handle_command(mut r, mut m, mut d, 0u32, command)
+    role_console_reply_line(reply)
+}
+
+// Write serial echo (including any pre-dispatch newline) before calling the role.
+// Ethernet is only borrowed here: eth.status never writes to the Ethernet client.
+pub fn RepeaterConsole.poll_serial<F: meshblood.core.FileStore + RepeaterFileOps, B: RepeaterBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RepeaterSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RepeaterRadioDriver + meshblood.core.RadioDriverStats, X: RepeaterBridge, T: meshblood.core.MeshTables + RepeaterTables, E: RoleConsoleEthernet, O: RoleConsoleSerial>(
+    mut c: RepeaterConsole, mut r: RepeaterMesh<F, B, S, K, G, C, M, A, D, X>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher,
+    mut serial: O, eth: E, input: [u8]) -> u64 {
+    let frame = RepeaterConsole.read(mut c, input)
+    if frame.echo.len() > 0u64 { serial.console_write(frame.echo.view_of()) }
+    if frame.command is .Some(command) {
+        let line = RepeaterConsole.route_command(c, mut r, mut m, mut d, eth, command)
+        if line.len() > 0u64 { serial.console_write(line.view_of()) }
+    }
+    frame.consumed
+}
+
+// A true result means a line was framed; its reply (if any) went only to the client.
+pub fn RepeaterConsole.poll_ethernet<F: meshblood.core.FileStore + RepeaterFileOps, B: RepeaterBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RepeaterSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RepeaterRadioDriver + meshblood.core.RadioDriverStats, X: RepeaterBridge, T: meshblood.core.MeshTables + RepeaterTables, E: RoleConsoleEthernet, O: RoleConsoleSerial>(
+    mut c: RepeaterConsole, mut r: RepeaterMesh<F, B, S, K, G, C, M, A, D, X>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher,
+    mut serial: O, mut eth: E) -> bool {
+    if !c.ethernet_enabled { return false }
+    role_console_ethernet_maintain(mut eth, mut serial, "MeshCore Repeater CLI")
+    if !role_console_ethernet_read(mut eth, mut c.ethernet_command) { return false }
+    if role_console_command(c.ethernet_command) is .Some(command) {
+        let line = RepeaterConsole.route_command(c, mut r, mut m, mut d, eth, command)
+        if line.len() > 0u64 { eth.client_write(line.view_of()) }
+    }
+    c.ethernet_command[0u64] = 0u8
+    true
 }

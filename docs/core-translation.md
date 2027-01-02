@@ -3348,10 +3348,10 @@ The controller must run the host tests before folding this contract into the mai
 
 ## Open parity and integration items
 
-- The existing BaseChatMesh allocator and advertised capacity are fixed to 32 permanent contacts (eight transient), not the upstream companion's default 100 or a board override. The datastore codec can read/write files at the upstream default size, but the role's load callback will stop or evict under its smaller effective capacity. Parameterizing the core allocator is outside this worker's assigned files.
+- ~~The existing BaseChatMesh allocator and advertised capacity are fixed to 32 permanent contacts (eight transient), not the upstream companion's default 100 or a board override.~~ **Superseded by the M4 review 1 contract update:** the capacity is runtime (`max_contacts`, default header `MAX_CONTACTS` 32); companion and secure chat call `BaseChatMesh.set_capacity(…, 100)` before loading, giving the upstream examples' 100 permanent + 8 anonymous slots, and the companion device query advertises 50.
 - Upstream companion uses `ContactInfo.flags` for remote CLI/telemetry, not `ClientACL`. It uses a send override and default scope tuple, not a `RegionMap`. No unpinned `ClientACL`/`RegionMap` management CLI was invented. Tests cover the actual contact permission and the regional scope frames.
 - Key export/import select the upstream disabled branch; no opt-in enabled branch was translated. Startup takes a caller-provided fallback identity rather than implementing board RNG/identity retries. No device key or production ID appears in the tests. `Public`'s pinned, published interoperability PSK is not a private credential.
-- Optional Wi-Fi/display/buzzer commands, filesystem rescue `ls`/`cat`/`rm`, raw console echo, post-reset delay, boot-built default scope and board-specific radio/GPS startup defaults are either to be supplied by the M5 binding or not implemented. Shared radio/GPS helper behavior and own CLI command formatting need differential review, including TZ/ADC formatting. `format_filesystem` and `reboot_device` are only platform callbacks; no Arduino integration is included.
+- ~~Optional Wi-Fi/display/buzzer commands, filesystem rescue `ls`/`cat`/`rm`, raw console echo, post-reset delay, boot-built default scope and board-specific radio/GPS startup defaults are either to be supplied by the M5 binding or not implemented. Shared radio/GPS helper behavior and own CLI command formatting need differential review, including TZ/ADC formatting.~~ **Superseded by the M4 review 1 and review 2 contract updates:** buzzer, Wi-Fi and UI preference commands, the full rescue CLI (echo, 80-byte polling buffer, `ls`/`cat`/`rm`/`rebuild`/`erase`), the boot-built default flood scope startup policy, ADC/TZ formatting and `attachDynamicPrefs` are implemented as host-testable role behaviour (see the sections at the end of this document). Physical Wi-Fi/display/buzzer peripheral operations, UART binding and Arduino integration remain M5 platform bindings.
 - Node uses one logical filesystem; physical multi-volume routing, mount and locking order, and LittleFS traversal/stat reporting are M5. Call `migrate_secondary` before initializing an empty secondary `/adv_blobs` if the old blob records need copying.
 - Inherited core constraints still apply (known delivery/buffer behavior, pending replies flushed after Dispatcher, base imported-advert behavior). Contact-share command checks the blob and packet allocation before replying; the reply still does not attest RF transmission. Legacy priority/connection behavior and trace-path limits need controller differential checks.
 
@@ -4619,7 +4619,7 @@ SecureChatNode<G,C,M,A,F,K,Q,T,R>      driver: Dispatcher + host + radio
 | `SECURE_CHAT_LORA_SF` | `10u8` | `LORA_SF 10` |
 | `SECURE_CHAT_LORA_CR` | `5u8` | `LORA_CR 5` |
 | `SECURE_CHAT_LORA_TX_POWER` | `20i8` | `LORA_TX_POWER 20` |
-| `SECURE_CHAT_MAX_CONTACTS` | `100u64` | `MAX_CONTACTS 100` (informational, see D15) |
+| `SECURE_CHAT_MAX_CONTACTS` | `100u64` | `MAX_CONTACTS 100` (applied via `BaseChatMesh.set_capacity`; see the M4 review 1 contract update) |
 | `SECURE_CHAT_SEND_TIMEOUT_BASE_MILLIS` | `500u32` | `SEND_TIMEOUT_BASE_MILLIS 500` |
 | `SECURE_CHAT_FLOOD_SEND_TIMEOUT_FACTOR` | `16.0f32` | `FLOOD_SEND_TIMEOUT_FACTOR` |
 | `SECURE_CHAT_DIRECT_SEND_PERHOP_FACTOR` | `6.0f32` | `DIRECT_SEND_PERHOP_FACTOR` |
@@ -4922,11 +4922,13 @@ immediately after the `BaseChatMesh` call returns (so the file is already update
   mid-record; `FileStore.write_file` is all-or-nothing, so a failed write is reported as
   a false return (upstream ignores later records too). `mkdir`/file-create failures are
   ignored as upstream ignores `File` validity.
-- **D15 — contact capacity.** The example's `#define MAX_CONTACTS 100` is a build
-  constant of the shared `BaseChatMesh`; the signed-off Blood core fixes the allocator at
-  8 anonymous + 32 permanent slots (`BaseChatMesh` slice 12b). The example's 100 is kept
-  as an informational constant; the loader stops when `add_contact` reports the table
-  full, as upstream's `full` flag does.
+- **D15 — contact capacity (superseded by the M4 review 1 fix).** Originally the example's
+  `#define MAX_CONTACTS 100` was treated as an informational constant and the shared
+  `BaseChatMesh` stayed at 8 anonymous + 32 permanent slots. It is now a runtime capacity:
+  `BaseChatMesh.max_contacts` + `set_capacity()`, secure chat calls `set_capacity(…, 100)`
+  before loading and its `/contacts` loader reads 16,384 bytes (100 × 140 = 14,000); tests
+  cover >32 contacts and the 100-contact boundary. See the contract update at the end of this
+  document.
 - **D16 — `public` body assembly.** `BaseChatMesh.send_group_message` performs the
   upstream `sprintf("%s: %s")` + `temp[5 + MAX_TEXT_LEN] = 0` truncation exactly
   (`name_len + 2 + min(text_len, 160 - name_len - 2)` bytes) and sends with
@@ -5127,3 +5129,126 @@ flushed by the driver, not inside `r#loop`: `RepeaterHost.r#loop` runs
 `poll_bridge -> sync_radio -> Dispatcher.r#loop -> loop_after_dispatch -> flush`; `RoomMesh.r#loop`
 and `SensorMesh.r#loop` are followed by an explicit `flush` call from the driver; companion and
 secure-chat drivers flush inside their node loops (see their driver functions).
+## Controller contract update — M4 review 2 fixes (supersedes earlier statements where they conflict)
+
+Astra M4 review 2 (on `366084b`) returned FAIL with B1 (companion rescue polling semantics), B2
+(companion optional configuration policy), B3 (repeater/room console and Ethernet routing) and
+non-blocking N1–N3. This section records the resulting contract; it wins over the folded drafts
+and over the M4 review 1 section where they differ.
+
+### companion_radio — rescue console is a per-poll drain (B1)
+
+- `CompanionNode.poll_rescue(input: [u8]) -> CompanionRescuePoll { consumed: u64, command:
+  Option<str> }` reproduces upstream `checkCLIRescueCmd` (`MyMesh.cpp:2392-2418`) one loop pass at
+  a time. It is active when `rescue` is true OR `features.rescue_dual_interface` is set; otherwise
+  it consumes nothing. A poll: (1) if `strlen(rescue_line) >= 80` reset the buffer (upstream guard);
+  (2) while `consumed < input.len()` and `len < 79`: take a byte, **echo every consumed byte**
+  (including LF) through `platform.rescue_write([u8])`, store bytes other than LF; (3) if `len ==
+  79`, set `rescue_line[78] = CR`, `[79] = 0`; (4) **only if** `len > 0` and the final stored byte
+  is CR: strip that CR, dispatch exactly **one** command (text may contain an embedded CR — CRs
+  inside a batch are not split), reset `rescue_line[0] = 0`; return. Bytes beyond the buffer limit
+  are left unconsumed for the next poll (`consumed` count). Result: CRLF echoes the LF before the
+  reply; two CR-terminated lines in one batch do not dispatch twice; mid-CR input waits until the
+  final stored byte is CR or the buffer fills.
+- `CompanionNode.r#loop(rescue_input: [u8]) -> CompanionRescuePoll` feeds one rescue poll per
+  pass. With `rescue == false` and `features.rescue_dual_interface` true (upstream
+  `ENABLE_WIFI_INTERFACE && RP2040_PLATFORM && !ENABLE_USB_INTERFACE`, `MyMesh.cpp:2598-2606`) the
+  framed serial path and the rescue poll both run in the same pass; with `rescue == true` the
+  framed path is suspended and only the rescue poll runs.
+- The old per-byte `feed_rescue` dispatch and the "160 bytes / 158 characters" comment are gone;
+  the capacity is upstream's `cli_command[80]` (78 characters + forced CR at index 78 when full).
+
+### companion_radio — feature-selected configuration commands (B2)
+
+- `@derive(Copy) CompanionFeatures { pin_buzzer, wifi_interface, display_class,
+  rescue_dual_interface }` (public field `features` on `CompanionMesh`, default all false — the
+  upstream compile flags `PIN_BUZZER`, `ENABLE_WIFI_INTERFACE`, `DISPLAY_CLASS`, headless dual
+  rescue) gates the command groups below. Disabled commands are not handled (`Unknown command`).
+- Buzzer (`PIN_BUZZER`, `MyMesh.cpp:2121-2136`): `get buzzer` -> `> on|off`;
+  `set buzzer on|off` -> set `buzzer_quiet`, save prefs, `OK`; else
+  `Error: state must be on or off`.
+- Wi-Fi (`ENABLE_WIFI_INTERFACE`, `MyMesh.cpp:2169-2219`): `set wifi.ssid `, `set wifi.pwd `,
+  `get wifi.pwd`, `set wifi.clear`, `get wifi.ssid` (saved ssid or build default via
+  `WifiPrefs.get_wifi_ssid`, else `(not set)`), `set wifi.enabled ` (atoi != 0 -> 1),
+  `get wifi.enabled`, `get wifi.status`, `get wifi.ip` with the exact upstream replies and
+  `save_prefs()`. Hardware state comes from two new `CompanionPlatform` seams:
+  `wifi_connected(p) -> bool` and `wifi_ip(p) -> str`; only those two handlers call them.
+- UI (`DISPLAY_CLASS`, `MyMesh.cpp:2274-2387`): `set`/`get` for `ui.show_clock`,
+  `ui.auto_off_delay`, `ui.backlight_delay` (three reply variants: `> now N seconds`,
+  `> now always on (-1)`, `> now disabled (<-1)`; getters without the leading `now`),  
+  `ui.backlight_on_keys`, `ui.backlight_on_msgs`, `ui.auto_off_blank`, `ui.auto_off_keep_msgs`,
+  `ui.max_partial` (`> now N (applied at next screen wakeup)`), `ui.nd_name`
+  (`> ui.nd_name is now N`), and `ui.gps_action` (leading spaces skipped; prefix `once`/`trigger`
+  or first char `1` -> once, anything else -> toggle; reply `> now once|toggle`, getter
+  `> once|toggle`). Every setter saves prefs.
+- Build default flood scope (`DEFAULT_FLOOD_SCOPE_NAME`, `MyMesh.cpp:955-964`): public field
+  `default_flood_scope_name: str` on `CompanionMesh` (default empty). In `CompanionRole.begin`,
+  **before** loading persisted prefs: when non-empty, copy it into the companion
+  `default_scope_name` (30 chars + NUL) and derive `default_scope_key` with
+  `TransportKeyStore.get_auto_key_for(0, "#<name>")`; then the normal `load_prefs` runs, so a
+  persisted scope/key overrides the build default. Tested for set-with-empty-fs, persisted
+  override, and unset.
+
+### simple_repeater and simple_room_server — console and Ethernet CLI routing (B3)
+
+Both applications' `main.cpp` loop policy is translated into host-testable console structs and
+routing functions in the role modules (`RepeaterConsole`, `RoomConsole`) with mockable transports;
+only pin/peripheral setup (Serial.begin, W5100S/SPI/DHCP task, board) remains M5/M6.
+
+- **`RepeaterConsole`** (`repeater_mesh.blood`): `command[160]`, `ethernet_command[160]`,
+  `ethernet_enabled: bool` (default false, upstream `ETHERNET_ENABLED`), `ethernet_port: u16`
+  (default 23, upstream `ETHERNET_TCP_PORT`). `read(mut c, input) -> RoleConsoleRead { consumed,
+  echo, command }` reproduces the repeater serial loop: drain while input remains and `len < 159`;
+  a byte other than LF is stored and echoed, LF is consumed **without echo**, a CR stops reading
+  immediately (trailing input left unread via `consumed`); if `len == 159`, `command[158] = CR`,
+  `[159] = 0`; when the final stored byte is CR, the echo gains a LF (upstream `Serial.print('\n')`
+  before dispatch), the CR is stripped and one command is returned. `poll_serial(...)` writes the
+  echo, routes the command, and writes `  -> <reply>\r\n` when the reply is non-empty.
+- **`RoomConsole`** (`room_mesh.blood`): `command[152]`, `ethernet_command[152]` (upstream
+  `MAX_POST_TEXT_LEN + 1`, `MAX_POST_TEXT_LEN = 160 - 9 = 151`). Serial `read` drains while input
+  remains and `len < 151`, echoes **every** consumed byte including LF, does not stop at CR; if
+  `len == 151`, `[150] = CR`, `[151] = 0`; dispatch on final stored CR with no extra newline; the
+  `  -> <reply>\r\n` line is written only for a non-empty reply.
+- **Routing / precedence (both, `route_command`)**: when `ethernet_enabled`, `eth.status` is
+  answered locally by the reimplemented `EthernetCLI.h` handler (`ETH: not connected` when the
+  link is down, else `ETH: a.b.c.d:<port>`), and every other line falls through to the role's mesh
+  CLI at `sender_timestamp = 0` (`RepeaterMesh.handle_command` / `RoomMesh.handle_command`), so
+  intent flushing stays intact. Reply text is bounded like the upstream `reply[160]` buffer
+  (159-byte payload, stops at the first NUL). With Ethernet disabled nothing is handled locally
+  and no Ethernet polling happens.
+- **Ethernet client transport seam** (`RoleConsoleEthernet` trait, same shape in both modules):
+  `ethernet_running()`, `local_ip() -> [u8; 4]`, `accept_client() -> Option<[u8; 4]>` (returns the
+  pending client's peer IP without touching the current client; the CLI stops the old client and
+  activates the accepted one, then prints the banner `MeshCore Repeater CLI` /
+  `MeshCore Room Server CLI`), `has_client()`, `stop_client()`, `use_accepted_client()`,
+  `maintain_dhcp()`, `client_connected()`, `client_available()`, `client_read() -> u8`,
+  `client_write(bytes)`, plus the configured `ethernet_port`. `poll_ethernet` runs
+  maintain/accept, reads one line with upstream `ethernet_read_line` semantics (leading LF
+  ignored at line start; CR **or** LF terminates, consuming up to the terminator and leaving the
+  rest unread; full buffer follows upstream's off-by-one quirk — the forced CR lands at
+  `buf_size-1` while the check reads `buf_size-2`, so a full unterminated line does not dispatch;
+  the next poll resets the buffer instead of reading out of bounds), prints a blank line
+  (`\r\n`) on line completion, routes the command with the same precedence, and sends
+  `  -> <reply>\r\n` to the Ethernet client only when the reply is non-empty. Empty replies send
+  nothing.
+- `HELP-0074` (`src/helpers/nrf52/EthernetCLI.h`) host policy (eth.status, client acceptance and
+  banner, line framing, reply printer) is covered here; SPI/W5100S/DHCP/pin hardware stays M5/M6.
+- Blood deviation recorded: a console line that is not valid UTF-8 is framed and echoed as bytes
+  by both roles, but it is not passed to the text-only mesh CLI (the upstream `char*` would pass
+  it through); valid UTF-8 commands behave identically.
+
+### Non-blocking items (N1–N3)
+
+- **N1**: evidence logs now record the Blood-ESP32 compiler source revision
+  (`a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b`) alongside the compiler binary hash/version, and
+  `docs/evidence/m4-review1-fixes.log` carries a provenance correction noting that its tested
+  commit `1fe3dda` is a sibling of the reviewed `366084b` (both children of `d8d9b36`, identical
+  source/test tree `dd9f6709…`).
+- **N2**: `docs/ASTRA-SIGNOFFS.md` now records M4 review 1 and review 2; the stale capacity/rescue
+  statements in this document were struck through or rewritten in place; the stale rescue-buffer
+  comment in `companion_mesh.blood` was removed; `docs/PARITY.md`'s legend no longer says
+  `inventoried` means "no translated code yet" (the generator was fixed).
+- **N3**: the repeater bridge seam deliberately does not pass a settings snapshot into `begin()`
+  yet; when M6 binds the real RS232/ESP-NOW bridge, `begin()`/`restart_bridge` must hand the
+  bridge its current preferences (as upstream bridges read `_prefs`) and tests must assert the
+  effective settings the bridge received. This is recorded as an M6 integration obligation.

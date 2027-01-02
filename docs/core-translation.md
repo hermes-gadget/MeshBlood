@@ -5061,7 +5061,8 @@ runtime field:
   `(q == (int)q && ((int)q & 1)) ? "> %.2f" : "> %.1f"` with `q = tz*4`.
 - `CompanionPlatform.attach_dynamic_prefs(mut p: Self, prefs: str) -> bool` is called at the
   upstream begin site after radio parameters with the serialized custom prefs text.
-- Rescue CLI (`CompanionNode.feed_rescue`) now mirrors upstream `checkCLIRescueCmd`: an
+- Rescue CLI (originally `CompanionNode.feed_rescue`; **superseded by the review 2 section —
+  now `poll_rescue`**) mirrors upstream `checkCLIRescueCmd`: an
   `[u8; 80]` line buffer (`rescue_line`, 78 characters max: the 79th byte is replaced by the CR),
   echo of every consumed byte via `rescue_write([u8])`, LF ignored, CR or a full buffer completes
   the line. Dispatch order: app CLI (with upstream `xx|` correlation-prefix reflection; a handled
@@ -5182,7 +5183,7 @@ and over the M4 review 1 section where they differ.
   or first char `1` -> once, anything else -> toggle; reply `> now once|toggle`, getter
   `> once|toggle`). Every setter saves prefs.
 - Build default flood scope (`DEFAULT_FLOOD_SCOPE_NAME`, `MyMesh.cpp:955-964`): public field
-  `default_flood_scope_name: str` on `CompanionMesh` (default empty). In `CompanionRole.begin`,
+  `default_flood_scope_name: str` on `CompanionMesh` (default empty). In `CompanionNode.begin`,
   **before** loading persisted prefs: when non-empty, copy it into the companion
   `default_scope_name` (30 chars + NUL) and derive `default_scope_key` with
   `TransportKeyStore.get_auto_key_for(0, "#<name>")`; then the normal `load_prefs` runs, so a
@@ -5252,3 +5253,111 @@ only pin/peripheral setup (Serial.begin, W5100S/SPI/DHCP task, board) remains M5
   yet; when M6 binds the real RS232/ESP-NOW bridge, `begin()`/`restart_bridge` must hand the
   bridge its current preferences (as upstream bridges read `_prefs`) and tests must assert the
   effective settings the bridge received. This is recorded as an M6 integration obligation.
+## Controller contract update — M4 review 3 fixes (supersedes earlier statements where they conflict)
+
+Astra M4 review 3 (on `b70cfba`) returned FAIL with B1 (companion identity import/export
+disabled-only), B2 (companion startup/connection policy classified as hardware-only, missing
+build-default Wi-Fi fallback), B3 (KISS ordinary receive loop deferred) and non-blocking N1–N3.
+This section records the resulting contract and corrects the stale statements it supersedes.
+
+### companion_radio — feature-selected identity export/import (B1)
+
+- `CompanionFeatures` gains `private_key_import: bool` and `private_key_export: bool`, **both
+  default `true`** to match the upstream `arduino_base` build (`platformio.ini:27-33`, also
+  `variants/xiao_c6/platformio.ini:52-61`), which enables `ENABLE_PRIVATE_KEY_IMPORT` and
+  `ENABLE_PRIVATE_KEY_EXPORT`. Upstream's disabled branch remains available by clearing the flags.
+- `CMD_EXPORT_PRIVATE_KEY`: enabled → 65-byte frame `[RESP_CODE_PRIVATE_KEY, self_id 64-byte
+  write_to]`; disabled → `RESP_CODE_DISABLED` frame.
+- `CMD_IMPORT_PRIVATE_KEY` with `len >= 65`: disabled → disabled frame; enabled →
+  `LocalIdentity.validate_private_key` failure → `ERR_CODE_ILLEGAL_ARG`; else identity read from
+  the 64 bytes, `save_main_identity` failure → `ERR_CODE_FILE_IO_ERROR`; on success the live
+  `self_id` (role and mesh) is replaced, OK frame is written, then contacts are reloaded
+  (`reload_contacts`) so cached ECDH shared secrets are invalidated (channels and RTC are not
+  reset). Short frames keep the existing unsupported-command fallthrough.
+- Tests use synthetic fixed identities only (export bytes, disabled variants, round-trip import
+  with cache invalidation, invalid key, save failure, short frame). The module header records the
+  `docs/crypto-assurance.md` deployment gate: private key handling is host-conformance only and
+  does not make the firmware crypto vetted.
+- Supersedes: the earlier review-1/review-2 notes and `docs/core-translation.md:3353` statement
+  that only the disabled branch exists.
+
+### companion_radio — startup, Wi-Fi, BLE and mDNS policy (B2)
+
+All host-testable policy from `examples/companion_radio/main.cpp` is now represented as role
+functions with mockable platform seams; only the physical peripheral calls remain M5/M6.
+
+- **Build-level companion configuration** (public fields on `CompanionMesh`, defaults matching
+  upstream header defaults): `build_wifi_ssid: str`, `build_wifi_pwd: str`,
+  `ble_pin_defined: bool` (false), `ble_pin_code: u32` (123456), `ble_name_prefix: str` (see
+  `BLE_NAME_PREFIX`), `build_firmware_version`, `build_date`, `build_time`, `mdns_tcp_port: u16`,
+  `wifi_retry_interval_ms: u32` (30000).
+- **Effective Wi-Fi SSID**: `companion_effective_wifi_ssid(app)` returns the saved
+  `prefs.wifi.wifi_ssid` when non-empty, else `build_wifi_ssid`. `get wifi.ssid` now uses the
+  effective value: `> <ssid>` when non-empty, else `> (not set)` (upstream `MyMesh.cpp:2193-2195`
+  via `CompanionNodePrefs.h:59-66`). `WifiPrefs.get_wifi_ssid` itself stays the upstream header-
+  default accessor (build macros default to `""` in the core); the build fallback lives in the
+  role's `build_wifi_ssid`, which is what the model sets. Corrects the earlier claim at
+  `docs/core-translation.md:5170-5175`.
+- **BLE selection** (`companion_ble_setup`): if `ble_pin_defined` and `prefs.ble_pin == 0`, then
+  `features.display_class && ble_pin_code == 123456` → random six-digit pin drawn from the role RNG
+  in upstream `nextInt(100000, 999999)` bounds (exclusive upper bound per upstream; deterministic
+  with the mock RNG); otherwise the static `ble_pin_code`. A stored non-zero `prefs.ble_pin` always
+  wins; without `ble_pin_defined` the pin is 0. Name: `ble_name_prefix` + `node_name`, unless
+  `prefs.ble_name` is non-empty (then no prefix and the stored name). Result is returned as
+  `CompanionBleSetup { pin, name_prefix, name }` and reflected in `active_ble_pin`.
+- **Wi-Fi start plan** (`companion_wifi_start_plan`): if the saved ssid is non-empty use saved
+  ssid+pwd, otherwise the build defaults; enabled = `prefs.wifi.wifi_enabled`; started iff enabled
+  and effective ssid non-empty; when started it calls the new `CompanionPlatform.wifi_start(ssid,
+  pwd)` seam. Returns `CompanionWifiStartPlan { ssid, pwd, enabled, started }`.
+- **Link state and retry** (`companion_wifi_loop`): for `features.wifi_interface` with Wi-Fi
+  started, polls `platform.wifi_connected()`; link loss/restore updates `wifi_needs_reconnect` and
+  `wifi_was_connected` and records a link event string; while reconnect is needed and
+  `now - last_wifi_reconnect_attempt_ms > wifi_retry_interval_ms` (wrapping arithmetic) it calls
+  `CompanionPlatform.wifi_reconnect(ssid, pwd)` and updates the attempt timestamp. The
+  `CompanionPlatform` gain `wifi_start`/`wifi_reconnect`; existing `wifi_connected`/`wifi_ip`
+  report state. `CompanionNode.begin` calls `companion_ble_setup` and `companion_wifi_start_plan`
+  at the upstream startup point (the `begin` pass receives the current millis); `companion_wifi_loop`
+  is the per-pass policy for the M5 interface loop.
+- **mDNS plan** (`companion_mdns_name`, `companion_mdns_plan`): gated by `features.has_esp_mdns`
+  (default false, upstream `HAS_ESP_MDNS`). Name is `"meshcore_"` + `node_name` with only
+  `[A-Za-z0-9_-]` kept, capped at 63 characters total; metadata fields: `node-name`, `firmware-
+  version`, `protocol-version` (decimal ver code), `build-date`, `build-time`, service `meshcore`
+  tcp on `mdns_tcp_port` (upstream `TCP_PORT`). The plan is a pure host function for the M5
+  interface-start binding; no DNS calls are made.
+- Tests cover saved/default/cleared Wi-Fi credentials, get wifi.ssid with build fallback, start
+  plan variants, link loss/restore and retry timing across rollover, BLE pin/name variants
+  (saved, zero + display + 123456 → random, static, no-BLE, ble_name override), mDNS
+  sanitisation/cap and disabled variant.
+
+### kiss_modem — production application loop (B3)
+
+- `KissModem.app_step(mut k)` is the production host driver step reproducing
+  `examples/kiss_modem/main.cpp:155-169` in order: (1) `KissModem.r#loop` (modem loop); (2) if
+  `!is_actually_transmitting()` and `!is_host_output_backed_up()` then `poll_radio_rx` (ordinary
+  receive scheduling); (3) `board.board_loop()`; (4) if `now.wrapping_sub(next_noise_floor_calib_ms)
+  >= 2000` then `radio.trigger_noise_floor_calibrate(0)` and resample the clock into
+  `next_noise_floor_calib_ms` (upstream samples `millis()` again after the trigger); (5)
+  `radio.radio_loop()`. `next_noise_floor_calib_ms` starts at 0 on the modem.
+- `KissBoard` gains `board_loop(mut b)`; `KissRadio` gains `trigger_noise_floor_calibrate(mut r,
+  threshold: i64)` and `radio_loop(mut r)`; the test mocks implement them and record call order.
+- Tests cover ordinary receive through the app step (mock radio `recv_raw` → `on_packet_received`
+  → framed serial output + stats), suppression while transmitting and while host output is backed
+  up (including pending TxDone/TxBusy), resumption, calibration at 2000 ms / not before / late
+  step / clock rollover, and exact call ordering.
+- Supersedes the earlier statements (`docs/core-translation.md:4119-4123,4181-4185` and the old
+  comment at `kiss_modem.blood:1365-1366`) that ordinary receive scheduling is M5. Remaining M5
+  bindings: the physical UART/USB serial driver, `board.loop()` body and radio driver `loop()`/
+  calibration implementation behind the seam; calibration *policy* (schedule and trigger call) is
+  now role-owned.
+
+### Review 3 non-blocking items (N1–N3)
+
+- **N1**: stale "31 companion tests" ledger notes updated to the real count; the review-1 contract
+  bullet now marks `feed_rescue` as superseded by `poll_rescue`; `CompanionRole.begin` →
+  `CompanionNode.begin`; the gate sentence about tests not writing the scope key is narrowed to
+  the new startup tests (one pre-existing routing test still writes it); `docs/ASTRA-SIGNOFFS.md`
+  records review 3.
+- **N2**: `build_flags` populated for every `ROLE-*` entry and `HELP-0074` from the actual
+  `#if`/`#ifdef` tokens in each pinned upstream file (`["all"]` when a file is unconditional).
+- **N3**: the next evidence log preserves the raw output of the test, check, lint and ledger-check
+  commands (not just summaries).

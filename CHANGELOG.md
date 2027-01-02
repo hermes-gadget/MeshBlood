@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.0.42 — 2027-01-02 (M4 review 3 fixes: companion identity import/export + startup/Wi-Fi/BLE/mDNS policy, KISS application loop, ledger build_flags)
+
+- **companion identity**: `CompanionFeatures.private_key_import` / `private_key_export` (default
+  **true**, matching upstream `arduino_base`) select enabled export (65-byte
+  `[RESP_CODE_PRIVATE_KEY, self_id]` frame) and import (validate → persist → replace identity →
+  OK, or illegal-arg/file-IO error; reloads contacts to invalidate ECDH shared secrets), with
+  disabled frames still selectable; six synthetic-key tests.
+- **companion startup/connection policy**: build config on `CompanionMesh` (`build_wifi_ssid/pwd`,
+  `ble_pin_defined/ble_pin_code/ble_name_prefix`, firmware version/date/time, `mdns_tcp_port`,
+  retry interval); effective `get wifi.ssid` with build-default fallback; `companion_ble_setup`
+  (stored pin, static code, display+123456 random pin in upstream bounds, ble_name override);
+  `companion_wifi_start_plan` + `CompanionPlatform.wifi_start`/`wifi_reconnect` seams;
+  `companion_wifi_loop` link-state tracking and interval retry with rollover;
+  `companion_mdns_name`/`companion_mdns_plan` (feature-gated `has_esp_mdns`, name sanitisation and
+  63-char cap, TXT metadata). `CompanionNode.begin` applies BLE setup and the Wi-Fi start plan.
+- **KISS application loop**: `KissModem.app_step` reproduces `examples/kiss_modem/main.cpp`
+  ordering — modem loop → guarded ordinary receive (suppressed while transmitting or host-output
+  backed up) → board loop → 2000 ms noise-floor calibration trigger (clock resampled) → radio
+  loop; `KissBoard.board_loop`, `KissRadio.trigger_noise_floor_calibrate`/`radio_loop` added to
+  the seams; six tests for receive, suppression/resumption, calibration timing/rollover and order.
+- Tests: 531/531 (187 role tests: companion 61, repeater 40, room 25, kiss 22, sensor 18 + sensor
+  app 5, secure chat 16); lint 0. Ledger: `build_flags` populated for every ROLE entry and
+  HELP-0074 from the pinned upstream `#if`/`#ifdef` tokens; ROLE-COMPANION-0005, ROLE-KISS-0003
+  destinations/notes/tests recorded. Docs: gate review-3 section, contract update (review 3),
+  ASTRA-SIGNOFFS M4 review 3 row, evidence log with raw command output.
+
 ## 0.0.41 — 2027-01-02 (M4 review 2 fixes: rescue per-poll console, companion feature-gated CLI, repeater/room console + Ethernet routing)
 
 - **companion rescue console**: `CompanionNode.poll_rescue(input) -> { consumed, command }`

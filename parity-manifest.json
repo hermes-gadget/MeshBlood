@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-02T00:42:40Z",
+  "generated_at": "2027-01-02T00:48:35Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-02T00:42:40Z"
+    "latest_observed_checked_at": "2027-01-02T00:48:35Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree; destination/notes say whether any code is translated and what is still missing",
@@ -5882,7 +5882,9 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "ETHERNET_ENABLED"
+      ],
       "tests": [
         "repeater console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
         "repeater console: Ethernet accepts a new client before DHCP maintenance and reads only it",
@@ -9653,7 +9655,13 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "ESP32",
+        "EXTRAFS",
+        "NRF52_PLATFORM",
+        "QSPIFLASH",
+        "RP2040_PLATFORM"
+      ],
       "tests": [
         "companion: ADC CLI reports the effective board value and exact set replies",
         "companion: CLI reflects correlation prefix and persists a new name",
@@ -9706,7 +9714,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": "be5e96b5792962f602a3edf01ed2c50d5ada5e9d",
-      "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); tests 31 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections and the build-default flood scope startup policy; main.cpp hardware bring-up stays M5.",
+      "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 45 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections and the build-default flood scope startup policy; main.cpp hardware bring-up stays M5.",
       "upstream_blob": "06c56a7a4448947e9ba9ee7fa5d9bc4bbbf0c5ae"
     },
     {
@@ -9724,7 +9732,9 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "NRF52_PLATFORM"
+      ],
       "tests": [
         "companion: ADC CLI reports the effective board value and exact set replies",
         "companion: CLI reflects correlation prefix and persists a new name",
@@ -9777,7 +9787,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": "be5e96b5792962f602a3edf01ed2c50d5ada5e9d",
-      "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); tests 31 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections and the build-default flood scope startup policy; main.cpp hardware bring-up stays M5.",
+      "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 45 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections and the build-default flood scope startup policy; main.cpp hardware bring-up stays M5.",
       "upstream_blob": "b2100fed5e9c637379920d8f3c5a7aaee69dca8d"
     },
     {
@@ -9795,7 +9805,20 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "ADVERT_NAME",
+        "ALLOWED_REPEAT_FREQ_RANGE",
+        "DEFAULT_FLOOD_SCOPE_NAME",
+        "DISPLAY_CLASS",
+        "ENABLE_PRIVATE_KEY_EXPORT",
+        "ENABLE_PRIVATE_KEY_IMPORT",
+        "ENABLE_WIFI_INTERFACE",
+        "ENV_INCLUDE_GPS",
+        "PIN_BUZZER",
+        "RADIO_FEM_TXGAIN",
+        "SX126X_RX_BOOSTED_GAIN",
+        "USE_SX1262"
+      ],
       "tests": [
         "companion: ADC CLI reports the effective board value and exact set replies",
         "companion: CLI reflects correlation prefix and persists a new name",
@@ -9866,7 +9889,10 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "ENV_INCLUDE_GPS",
+        "NRF52_PLATFORM"
+      ],
       "tests": [
         "companion: ADC CLI reports the effective board value and exact set replies",
         "companion: CLI reflects correlation prefix and persists a new name",
@@ -9937,7 +9963,24 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "BLE_PIN_CODE",
+        "DISPLAY_CLASS",
+        "EINK_REFRESH_LOOP",
+        "ENABLE_USB_INTERFACE",
+        "ENABLE_WIFI_INTERFACE",
+        "ENV_INCLUDE_GPS",
+        "ESP32",
+        "ETHERNET_ENABLED",
+        "EXTRAFS",
+        "HAS_ESP_MDNS",
+        "HAS_EXTERNAL_WATCHDOG",
+        "NRF52_PLATFORM",
+        "QSPIFLASH",
+        "RP2040_PLATFORM",
+        "SERIAL_RX",
+        "ST7789"
+      ],
       "tests": [],
       "evidence": [],
       "reviewer": null,
@@ -9960,7 +10003,9 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "all"
+      ],
       "tests": [
         "kiss_modem: AGC interval control and idle resets",
         "kiss_modem: CSMA honours full duplex, persistence, slot time and the KISS parameter commands",
@@ -10002,7 +10047,9 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "all"
+      ],
       "tests": [
         "kiss_modem: AGC interval control and idle resets",
         "kiss_modem: CSMA honours full duplex, persistence, slot time and the KISS parameter commands",
@@ -10044,7 +10091,12 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "ARDUINO_USB_MODE",
+        "ESP32",
+        "KISS_UART_RX",
+        "NRF52_PLATFORM"
+      ],
       "tests": [],
       "evidence": [],
       "reviewer": null,
@@ -10067,7 +10119,21 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "DEFAULT_FLOOD_SCOPE_NAME",
+        "ENV_INCLUDE_GPS",
+        "MAX_NEIGHBOURS",
+        "MESH_DEBUG",
+        "MESH_PACKET_LOGGING",
+        "NRF52_PLATFORM",
+        "RP2040_PLATFORM",
+        "SX126X_RX_BOOSTED_GAIN",
+        "USE_LR2021",
+        "USE_SX1262",
+        "WITH_BRIDGE",
+        "WITH_ESPNOW_BRIDGE",
+        "WITH_RS232_BRIDGE"
+      ],
       "tests": [
         "repeater console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
         "repeater console: Ethernet accepts a new client before DHCP maintenance and reads only it",
@@ -10133,7 +10199,15 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "ENV_INCLUDE_GPS",
+        "MAX_NEIGHBOURS",
+        "NRF52_PLATFORM",
+        "USE_LR2021",
+        "WITH_BRIDGE",
+        "WITH_ESPNOW_BRIDGE",
+        "WITH_RS232_BRIDGE"
+      ],
       "tests": [
         "repeater console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
         "repeater console: Ethernet accepts a new client before DHCP maintenance and reads only it",
@@ -10199,7 +10273,9 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "all"
+      ],
       "tests": [
         "repeater console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
         "repeater console: Ethernet accepts a new client before DHCP maintenance and reads only it",
@@ -10265,7 +10341,15 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "DISPLAY_CLASS",
+        "ENABLE_ADVERT_ON_BOOT",
+        "ETHERNET_ENABLED",
+        "HAS_EXTERNAL_WATCHDOG",
+        "MESH_DEBUG",
+        "NRF52_PLATFORM",
+        "PIN_USER_BTN"
+      ],
       "tests": [
         "repeater console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
         "repeater console: Ethernet accepts a new client before DHCP maintenance and reads only it",
@@ -10331,7 +10415,17 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "DEFAULT_FLOOD_SCOPE_NAME",
+        "ENV_INCLUDE_GPS",
+        "MESH_DEBUG",
+        "MESH_PACKET_LOGGING",
+        "NRF52_PLATFORM",
+        "ROOM_PASSWORD",
+        "RP2040_PLATFORM",
+        "SX126X_RX_BOOSTED_GAIN",
+        "USE_SX1262"
+      ],
       "tests": [
         "room console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
         "room console: Ethernet accepts a new client before DHCP maintenance and reads only it",
@@ -10382,7 +10476,10 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "ENV_INCLUDE_GPS",
+        "NRF52_PLATFORM"
+      ],
       "tests": [
         "room console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
         "room console: Ethernet accepts a new client before DHCP maintenance and reads only it",
@@ -10433,7 +10530,13 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "DISPLAY_CLASS",
+        "ENABLE_ADVERT_ON_BOOT",
+        "ETHERNET_ENABLED",
+        "HAS_EXTERNAL_WATCHDOG",
+        "NRF52_PLATFORM"
+      ],
       "tests": [
         "room console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
         "room console: Ethernet accepts a new client before DHCP maintenance and reads only it",
@@ -10484,7 +10587,12 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "ENABLE_ADVERT_ON_BOOT",
+        "HAS_EXTERNAL_WATCHDOG",
+        "NRF52_PLATFORM",
+        "RP2040_PLATFORM"
+      ],
       "tests": [
         "secure_chat: a matching ACK prints the round trip and resets, but never cancels the text timeout",
         "secure_chat: advert sends a zero-hop self advert, card prints its hex and import loops it back",
@@ -10526,7 +10634,12 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "DEFAULT_FLOOD_SCOPE_NAME",
+        "ENV_INCLUDE_GPS",
+        "MESH_DEBUG",
+        "NRF52_PLATFORM"
+      ],
       "tests": [
         "sensor: REQ GET_ACCESS_LIST returns admin-only 6-byte prefixes",
         "sensor: REQ GET_AVG_MIN_MAX aggregates the registered series and gates on role",
@@ -10575,7 +10688,10 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "ENV_INCLUDE_GPS",
+        "NRF52_PLATFORM"
+      ],
       "tests": [
         "sensor: REQ GET_ACCESS_LIST returns admin-only 6-byte prefixes",
         "sensor: REQ GET_AVG_MIN_MAX aggregates the registered series and gates on role",
@@ -10624,7 +10740,9 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "all"
+      ],
       "tests": [
         "sensor: REQ GET_ACCESS_LIST returns admin-only 6-byte prefixes",
         "sensor: REQ GET_AVG_MIN_MAX aggregates the registered series and gates on role",
@@ -10673,7 +10791,9 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "all"
+      ],
       "tests": [
         "sensor: REQ GET_ACCESS_LIST returns admin-only 6-byte prefixes",
         "sensor: REQ GET_AVG_MIN_MAX aggregates the registered series and gates on role",
@@ -10722,7 +10842,12 @@
       "symbols": [],
       "roles": [],
       "platforms": [],
-      "build_flags": [],
+      "build_flags": [
+        "DISPLAY_CLASS",
+        "ENABLE_ADVERT_ON_BOOT",
+        "HAS_EXTERNAL_WATCHDOG",
+        "NRF52_PLATFORM"
+      ],
       "tests": [
         "sensor app: a critical poll arms both; recovery cancels before an expired retry",
         "sensor app: battery samples wrap at 24 hours and answer AVG_MIN_MAX",

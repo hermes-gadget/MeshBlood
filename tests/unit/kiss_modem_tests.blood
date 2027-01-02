@@ -1,11 +1,25 @@
 // Unit tests for meshblood.core.KissModem (src/roles/kiss_modem.blood), the kiss_modem
-// application role translated from examples/kiss_modem/KissModem.{h,cpp} at the pinned
-// upstream. Serial, board, sensors, radio and filesystem are local doubles.
+// application role translated from examples/kiss_modem/{KissModem.h,KissModem.cpp,main.cpp}
+// at the pinned upstream. Serial, board, sensors, radio and filesystem are local doubles.
 //
 // Authored against the contract and upstream; NOT compiled or run by the author.
 namespace meshblood.tests;
 
 // ── test doubles ─────────────────────────────────────────────────────────────
+
+priv const KMOD_SERIAL_POLL: u8 = 1u8
+priv const KMOD_SERIAL_WRITE: u8 = 2u8
+priv const KMOD_RADIO_RECV: u8 = 3u8
+priv const KMOD_BOARD_LOOP: u8 = 4u8
+priv const KMOD_CALIBRATE: u8 = 5u8
+priv const KMOD_RADIO_LOOP: u8 = 6u8
+
+// The order test lends each double a handle to one host-side trace. Other tests leave it off.
+priv fn kmod_record_step(trace: u64, event: u8) {
+    if trace != 0u64 {
+        std.hot.with_box_mut<Vec<u8>, ()>(trace, |mut events: Vec<u8>| { events.push(event) })
+    }
+}
 
 pub struct KissTestFile { pub path: str, pub data: Vec<u8> }
 pub struct KissTestFs { pub files: Vec<KissTestFile> }
@@ -77,14 +91,16 @@ pub struct KissTestSerial {
     pub blocked: bool,
     pub max_chunk: u64,
     pub flushed: u32,
+    pub step_trace: u64,
 }
 
 pub fn KissTestSerial.new() -> KissTestSerial {
-    KissTestSerial { rx: [], rx_pos: 0u64, tx: [], blocked: false, max_chunk: 0u64, flushed: 0u32 }
+    KissTestSerial { rx: [], rx_pos: 0u64, tx: [], blocked: false, max_chunk: 0u64, flushed: 0u32, step_trace: 0u64 }
 }
 
 impl meshblood.core.KissSerial for KissTestSerial {
     fn available(mut s: Self) -> i64 {
+        kmod_record_step(s.step_trace, KMOD_SERIAL_POLL)
         if s.rx_pos >= s.rx.len() { return 0i64 }
         (s.rx.len() - s.rx_pos).to_i64()
     }
@@ -100,6 +116,7 @@ impl meshblood.core.KissSerial for KissTestSerial {
     }
     fn write_bytes(mut s: Self, data: [u8]) -> u64 {
         if s.blocked { return 0u64 }
+        kmod_record_step(s.step_trace, KMOD_SERIAL_WRITE)
         let n: u64 = if s.max_chunk == 0u64 || s.max_chunk >= data.len() { data.len() } else { s.max_chunk }
         let i: u64 = 0u64
         while i < n {
@@ -152,6 +169,8 @@ pub struct KissTestBoard {
     pub pa_sets: u32,
     pub lna_sticks: bool,
     pub pa_sticks: bool,
+    pub loop_calls: u32,
+    pub step_trace: u64,
 }
 
 pub fn KissTestBoard.new() -> KissTestBoard {
@@ -171,10 +190,16 @@ pub fn KissTestBoard.new() -> KissTestBoard {
         pa_sets: 0u32,
         lna_sticks: false,
         pa_sticks: false,
+        loop_calls: 0u32,
+        step_trace: 0u64,
     }
 }
 
 impl meshblood.core.KissBoard for KissTestBoard {
+    fn board_loop(mut b: Self) {
+        b.loop_calls += 1u32
+        kmod_record_step(b.step_trace, KMOD_BOARD_LOOP)
+    }
     fn handle_command(mut b: Self, command: str) -> Option<str> {
         b.commands += 1u32
         if b.unhandled {
@@ -270,6 +295,10 @@ pub struct KissTestRadio {
     pub rx_pending: Vec<u8>,
     pub rx_pos: u64,
     pub recv_calls: u32,
+    pub calibration_calls: u32,
+    pub last_calibration_threshold: i64,
+    pub loop_calls: u32,
+    pub step_trace: u64,
 }
 
 pub fn KissTestRadio.new() -> KissTestRadio {
@@ -305,10 +334,23 @@ pub fn KissTestRadio.new() -> KissTestRadio {
         rx_pending: [],
         rx_pos: 0u64,
         recv_calls: 0u32,
+        calibration_calls: 0u32,
+        last_calibration_threshold: -1i64,
+        loop_calls: 0u32,
+        step_trace: 0u64,
     }
 }
 
 impl meshblood.core.KissRadio for KissTestRadio {
+    fn trigger_noise_floor_calibrate(mut r: Self, threshold: i64) {
+        r.calibration_calls += 1u32
+        r.last_calibration_threshold = threshold
+        kmod_record_step(r.step_trace, KMOD_CALIBRATE)
+    }
+    fn radio_loop(mut r: Self) {
+        r.loop_calls += 1u32
+        kmod_record_step(r.step_trace, KMOD_RADIO_LOOP)
+    }
     fn is_receiving(mut r: Self) -> bool { r.receiving }
     fn get_est_airtime_for(r: Self, len_bytes: u16) -> u32 {
         let _ = len_bytes
@@ -331,6 +373,7 @@ impl meshblood.core.KissRadio for KissTestRadio {
     fn get_noise_floor(r: Self) -> i16 { r.noise_floor }
     fn recv_raw(mut r: Self, mut dest: [u8]) -> i64 {
         r.recv_calls += 1u32
+        kmod_record_step(r.step_trace, KMOD_RADIO_RECV)
         if r.rx_pos >= r.rx_pending.len() { return 0i64 }
         let n: u64 = std.num.min(dest.len(), r.rx_pending.len() - r.rx_pos)
         let i: u64 = 0u64
@@ -339,6 +382,10 @@ impl meshblood.core.KissRadio for KissTestRadio {
             i += 1u64
         }
         r.rx_pos += n
+        // Like RadioLibWrapper::recvRaw, count completed packets, not empty polls.
+        if n > 0u64 {
+            r.stats[0u64] += 1u32
+        }
         n.to_i64()
     }
     fn get_last_snr(r: Self) -> f32 { r.snr }
@@ -1200,6 +1247,184 @@ test "kiss_modem: RX boosted gain capability, readback, TX refusal and RX drain"
     assert !rig4.k.radio.rx_boost
     assert rig4.k.radio.rx_boost_sets == 1u32
     assert rig4.k.radio.recv_calls == 1u32
+}
+
+test "kiss_modem: app step receives radio data and exposes updated driver stats" {
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+    rig.k.radio.snr = -1.5f32
+    rig.k.radio.rssi = -80.0f32
+    rig.k.radio.rx_pending.push(0xC0u8)
+    rig.k.radio.rx_pending.push(0xDBu8)
+    rig.k.radio.rx_pending.push(0x42u8)
+
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.radio.recv_calls == 1u32
+    assert rig.k.radio.rx_pos == rig.k.radio.rx_pending.len()
+    assert rig.k.radio.stats[0u64] == 1u32
+    assert rig.k.tx_state == meshblood.core.KissTxState.Idle
+    assert !meshblood.core.KissModem.is_host_output_backed_up(rig.k)
+    assert kmod_bytes_eq(rig.k.serial.tx.view_of(), [
+        0xC0u8, 0u8, 0xDBu8, 0xDCu8, 0xDBu8, 0xDDu8, 0x42u8, 0xC0u8,
+        0xC0u8, 6u8, 0xF9u8, 0xFAu8, 0xB0u8, 0xC0u8
+    ])
+
+    kmod_clear_tx(mut rig)
+    KissTestSerial.push_frame(mut rig.k.serial, meshblood.core.KISS_CMD_SETHARDWARE, [meshblood.core.HW_CMD_GET_STATS])
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.radio.recv_calls == 2u32
+    assert rig.k.radio.stats[0u64] == 1u32
+    assert kmod_bytes_eq(rig.k.serial.tx.view_of(), [
+        0xC0u8, 6u8, 0x92u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0xC0u8
+    ])
+}
+
+test "kiss_modem: app step defers radio receive until the transmission and TxDone clear" {
+    let rig: KissRig = kmod_rig()
+    rig.k.clock.now = 1999u64
+    meshblood.core.KissModem.begin(mut rig.k)
+    rig.k.fullduplex = 1u8
+    rig.k.txdelay = 0u8
+    rig.k.signal_report_enabled = false
+    rig.k.radio.send_complete = false
+    KissTestSerial.push_frame(mut rig.k.serial, meshblood.core.KISS_CMD_DATA, [0x42u8])
+
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.tx_state == meshblood.core.KissTxState.Delay
+    assert rig.k.radio.recv_calls == 1u32  // Delayed TX isn't on the air yet.
+    rig.k.radio.rx_pending.push(0x55u8)
+
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.tx_state == meshblood.core.KissTxState.Sending
+    assert rig.k.radio.recv_calls == 1u32  // The modem started TX on this step.
+    rig.k.clock.now = 2000u64
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.tx_state == meshblood.core.KissTxState.Sending
+    assert rig.k.radio.recv_calls == 1u32
+    assert rig.k.radio.rx_pos == 0u64
+    assert rig.k.radio.calibration_calls == 1u32  // Transmitting only skips RX.
+
+    rig.k.radio.send_complete = true
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.radio.send_finished_count == 1u32
+    assert rig.k.tx_state == meshblood.core.KissTxState.DonePending
+    assert rig.k.tx_done_pending && rig.k.tx_frame_count == 0u8 && !rig.k.tx_busy_error_pending
+    assert rig.k.radio.recv_calls == 1u32  // The pending notice alone blocks RX.
+    assert rig.k.radio.rx_pos == 0u64
+    assert rig.k.serial.tx.len() == 0u64
+
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.tx_state == meshblood.core.KissTxState.Idle
+    assert rig.k.radio.recv_calls == 2u32
+    assert rig.k.radio.rx_pos == 1u64
+    assert kmod_bytes_eq(rig.k.serial.tx.view_of(), [
+        0xC0u8, 6u8, 0xF8u8, 1u8, 0xC0u8,
+        0xC0u8, 0u8, 0x55u8, 0xC0u8
+    ])
+    assert rig.k.board.loop_calls == 5u32 && rig.k.radio.loop_calls == 5u32
+}
+
+test "kiss_modem: app step defers receive until host output and TxBusy drain" {
+    let rig: KissRig = kmod_rig()
+    meshblood.core.KissModem.begin(mut rig.k)
+    rig.k.serial.blocked = true
+    rig.k.signal_report_enabled = false
+    rig.k.radio.rx_pending.push(0x55u8)
+    let ping: [u8; 1] = [meshblood.core.HW_CMD_PING]
+    KissTestSerial.push_frame(mut rig.k.serial, meshblood.core.KISS_CMD_SETHARDWARE, ping)
+
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.tx_state == meshblood.core.KissTxState.Idle
+    assert rig.k.tx_frame_count == 1u8 && !rig.k.tx_busy_error_pending && !rig.k.tx_done_pending
+    assert rig.k.radio.recv_calls == 0u32 && rig.k.radio.rx_pos == 0u64
+
+    KissTestSerial.push_frame(mut rig.k.serial, meshblood.core.KISS_CMD_SETHARDWARE, ping)
+    KissTestSerial.push_frame(mut rig.k.serial, meshblood.core.KISS_CMD_SETHARDWARE, ping)
+    rig.k.clock.now = 2000u64
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.tx_frame_count == 2u8 && rig.k.tx_busy_error_pending
+    assert rig.k.radio.recv_calls == 0u32 && rig.k.radio.rx_pos == 0u64
+    assert rig.k.serial.tx.len() == 0u64
+    assert rig.k.board.loop_calls == 2u32 && rig.k.radio.loop_calls == 2u32
+    assert rig.k.radio.calibration_calls == 1u32  // Backpressure only skips RX.
+
+    rig.k.serial.blocked = false
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert !meshblood.core.KissModem.is_host_output_backed_up(rig.k)
+    assert rig.k.radio.recv_calls == 1u32 && rig.k.radio.rx_pos == 1u64
+    assert kmod_bytes_eq(rig.k.serial.tx.view_of(), [
+        0xC0u8, 6u8, 0x97u8, 0xC0u8,
+        0xC0u8, 6u8, 0x97u8, 0xC0u8,
+        0xC0u8, 6u8, 0xF1u8, 7u8, 0xC0u8,
+        0xC0u8, 0u8, 0x55u8, 0xC0u8
+    ])
+}
+
+test "kiss_modem: app step calibrates at two seconds and reanchors after a late step" {
+    let rig: KissRig = kmod_rig()
+    rig.k.clock.now = 0u64
+    meshblood.core.KissModem.begin(mut rig.k)
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.radio.calibration_calls == 0u32
+
+    rig.k.clock.now = 1999u64
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.radio.calibration_calls == 0u32
+    rig.k.clock.now = 2000u64
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.radio.calibration_calls == 1u32
+    assert rig.k.radio.last_calibration_threshold == 0i64
+
+    rig.k.clock.now = 3999u64
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.radio.calibration_calls == 1u32
+    rig.k.clock.now = 4500u64
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.radio.calibration_calls == 2u32
+    rig.k.clock.now = 6499u64
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.radio.calibration_calls == 2u32
+    rig.k.clock.now = 6500u64
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.radio.calibration_calls == 3u32
+}
+
+test "kiss_modem: app step uses 32-bit wrapping elapsed time for calibration" {
+    let rig: KissRig = kmod_rig()
+    rig.k.clock.now = 0xFFFFFF00u64
+    meshblood.core.KissModem.begin(mut rig.k)
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.radio.calibration_calls == 1u32
+
+    // The platform's 32-bit millis has rolled over to a small value.
+    rig.k.clock.now = 1743u64
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.radio.calibration_calls == 1u32
+    rig.k.clock.now = 1744u64
+    meshblood.core.KissModem.app_step(mut rig.k)
+    assert rig.k.radio.calibration_calls == 2u32
+}
+
+test "kiss_modem: app step orders modem I/O, receive, board, calibration and radio" {
+    let rig: KissRig = kmod_rig()
+    rig.k.clock.now = 1999u64
+    meshblood.core.KissModem.begin(mut rig.k)
+    let events: Vec<u8> = []
+    let trace: u64 = std.hot.box_new<Vec<u8>>(move events)
+    rig.k.serial.step_trace = trace
+    rig.k.board.step_trace = trace
+    rig.k.radio.step_trace = trace
+    meshblood.core.KissModem.app_step(mut rig.k)
+
+    rig.k.clock.now = 2000u64
+    rig.k.radio.rx_pending.push(0x55u8)
+    meshblood.core.KissModem.app_step(mut rig.k)
+    let recorded: Vec<u8> = std.hot.box_into_inner<Vec<u8>>(trace)
+    assert kmod_bytes_eq(recorded.view_of(), [
+        KMOD_SERIAL_POLL, KMOD_RADIO_RECV, KMOD_BOARD_LOOP, KMOD_RADIO_LOOP,
+        KMOD_SERIAL_POLL, KMOD_RADIO_RECV, KMOD_SERIAL_WRITE, KMOD_SERIAL_WRITE,
+        KMOD_BOARD_LOOP, KMOD_CALIBRATE, KMOD_RADIO_LOOP
+    ])
 }
 
 test "kiss_modem: identity is created and persisted across roles" {

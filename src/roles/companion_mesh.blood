@@ -1271,6 +1271,11 @@ pub struct CompanionRole<G: meshblood.core.Rng + Discard, C: meshblood.core.Mill
     pub chat: meshblood.core.BaseChatMesh<G, C, M, A, CompanionMesh<F, Q, L, P>>,
     pub contacts_recovery_pending: bool,
     pub channels_recovery_pending: bool,
+    // Only the active source owns staged edits. Other failed reads queue
+    // behind it, with a fresh RAM baseline at each ownership handoff.
+    contact_waiting: Vec<CompanionTableSource>,
+    channel_waiting: Vec<CompanionTableSource>,
+    startup_restore: bool,
     contact_origin: CompanionTableSource,
     channel_origin: CompanionTableSource,
     contact_baseline: Vec<u8>,
@@ -1283,6 +1288,7 @@ pub fn CompanionRole.new<G: meshblood.core.Rng, C: meshblood.core.MillisecondClo
     let chat = meshblood.core.BaseChatMesh.new_with_channel_capacity(move id, move rng, move clock, move mgr, move airtime, move app, channels)
     let unused = CompanionTableSource { id: 0u64, secondary: false }
     let h = CompanionRole { chat: chat, contacts_recovery_pending: false, channels_recovery_pending: false,
+        contact_waiting: [], channel_waiting: [], startup_restore: false,
         contact_origin: unused, channel_origin: unused, contact_baseline: [], channel_baseline: [], bootstrap_public: false }
     let limit: u64 = h.chat.app.store.contact_limit
     meshblood.core.BaseChatMesh.set_capacity(mut h.chat, limit)
@@ -1294,16 +1300,18 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
 
     fn restore_contact_image(mut h: Self, move source: CompanionTableRead) -> Option<u64> {
         let origin = source.origin
-        if h.contacts_recovery_pending && !companion_same_source(h.contact_origin, origin) { return Option.None }
         let .Some(image) = source.image else {
             if !h.contacts_recovery_pending {
                 h.contact_origin = origin
                 let baseline = companion_contacts_image(h, companion_keep_contact)
                 h.contact_baseline = baseline
                 h.contacts_recovery_pending = true
+            } else {
+                companion_wait_for(mut h.contact_waiting, h.contact_origin, origin)
             }
             return Option.None
         }
+        if h.contacts_recovery_pending && !companion_same_source(h.contact_origin, origin) { return Option.None }
         if !h.contacts_recovery_pending { h.chat.reset_contacts() }
         // Commands and radio adverts recover before mutation. Direct callers of
         // BaseChatMesh can also have staged additions before asking us to save.
@@ -1316,6 +1324,8 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
             h.chat.reset_contacts()
         }
         let accepted: u64 = companion_read_contacts(mut h, image.view_of())
+        let recovering: bool = h.startup_restore && h.contacts_recovery_pending && h.contact_waiting.is_empty()
+        let before: Vec<u8> = if recovering { companion_contacts_image(h, companion_keep_contact) } else { [] }
         for i in first..count.to_u64() {
             let c = staged[i]
             if !companion_keep_contact(c) || companion_contact_unchanged(h.contact_baseline.view_of(), c) { continue }
@@ -1330,8 +1340,31 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
                 return Option.None
             }
         }
-        h.contact_baseline = []
-        h.contacts_recovery_pending = false
+        if recovering {
+            // A pre-existing destination still wins, but only after a full
+            // primary restore. Carry just the staged delta across to it.
+            if !origin.secondary && h.chat.app.fs.secondary_available() && h.chat.app.fs.secondary_exists(COMPANION_CONTACT_FILE) {
+                h.contact_origin = CompanionTableSource { id: h.chat.app.fs.storage_source_id(true), secondary: true }
+                h.contact_baseline = before
+                return Option.Some(accepted)
+            }
+            let merged = companion_contacts_image(h, companion_keep_contact)
+            if merged.len() != before.len() || !companion_prefix_equal(merged.view_of(), before.view_of(), before.len()) {
+                // Commit before a later begin can migrate the old bytes.
+                if !companion_write_data(mut h.chat.app.fs, COMPANION_CONTACT_FILE, merged.view_of()) {
+                    h.contact_baseline = before
+                    return Option.None
+                }
+            }
+        }
+        if !h.contact_waiting.is_empty() {
+            h.contact_origin = h.contact_waiting.remove(0u64) ?? origin
+            let baseline = companion_contacts_image(h, companion_keep_contact)
+            h.contact_baseline = baseline
+        } else {
+            h.contact_baseline = []
+            h.contacts_recovery_pending = false
+        }
         Option.Some(accepted)
     }
 
@@ -1339,16 +1372,18 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
 
     fn restore_channel_image(mut h: Self, move source: CompanionTableRead) -> Option<u64> {
         let origin = source.origin
-        if h.channels_recovery_pending && !companion_same_source(h.channel_origin, origin) { return Option.None }
         let .Some(image) = source.image else {
             if !h.channels_recovery_pending {
                 h.channel_origin = origin
                 let baseline = companion_channels_image(h)
                 h.channel_baseline = baseline
                 h.channels_recovery_pending = true
+            } else {
+                companion_wait_for(mut h.channel_waiting, h.channel_origin, origin)
             }
             return Option.None
         }
+        if h.channels_recovery_pending && !companion_same_source(h.channel_origin, origin) { return Option.None }
         let empty: Vec<meshblood.core.ChannelDetails> = []
         let staged = std.mem.replace(mut h.chat.channels, move empty)
         for i in 0u64..staged.len() { h.chat.channels.push(meshblood.core.ChannelDetails.new()) }
@@ -1359,6 +1394,8 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
             h.bootstrap_public = false
         }
         let accepted: u64 = companion_read_channels(mut h, image.view_of())
+        let recovering: bool = h.startup_restore && h.channels_recovery_pending && h.channel_waiting.is_empty()
+        let before: Vec<u8> = if recovering { companion_channels_image(h) } else { [] }
         if h.channels_recovery_pending {
             for i in 0u64..staged.len() {
                 let ch = staged[i]
@@ -1370,8 +1407,31 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
                 let _ = h.chat.set_channel(i.to_i64(), ch)
             }
         }
-        h.channel_baseline = []
-        h.channels_recovery_pending = false
+        if recovering {
+            // A pre-existing destination still wins, but only after a full
+            // primary restore. Carry just the staged delta across to it.
+            if !origin.secondary && h.chat.app.fs.secondary_available() && h.chat.app.fs.secondary_exists(COMPANION_CHANNEL_FILE) {
+                h.channel_origin = CompanionTableSource { id: h.chat.app.fs.storage_source_id(true), secondary: true }
+                h.channel_baseline = before
+                return Option.Some(accepted)
+            }
+            let merged = companion_channels_image(h)
+            if merged.len() != before.len() || !companion_prefix_equal(merged.view_of(), before.view_of(), before.len()) {
+                // Commit before a later begin can migrate the old bytes.
+                if !companion_write_data(mut h.chat.app.fs, COMPANION_CHANNEL_FILE, merged.view_of()) {
+                    h.channel_baseline = before
+                    return Option.None
+                }
+            }
+        }
+        if !h.channel_waiting.is_empty() {
+            h.channel_origin = h.channel_waiting.remove(0u64) ?? origin
+            let baseline = companion_channels_image(h)
+            h.channel_baseline = baseline
+        } else {
+            h.channel_baseline = []
+            h.channels_recovery_pending = false
+        }
         Option.Some(accepted)
     }
 
@@ -1380,6 +1440,24 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
     fn get_contact_for_save(h: Self, idx: u32, mut contact: meshblood.core.ContactInfo) -> bool { h.chat.get_contact_by_idx(idx, mut contact) }
     fn on_channel_loaded(mut h: Self, idx: u8, channel: meshblood.core.ChannelDetails) -> bool { h.chat.set_channel(idx.to_i64(), channel) }
     fn get_channel_for_save(h: Self, idx: u8, mut channel: meshblood.core.ChannelDetails) -> bool { h.chat.get_channel(idx.to_i64(), mut channel) }
+}
+
+priv fn companion_wait_for(mut waiting: Vec<CompanionTableSource>, active: CompanionTableSource, origin: CompanionTableSource) {
+    if companion_same_source(active, origin) { return }
+    for i in 0u64..waiting.len() {
+        if companion_same_source(waiting[i], origin) { return }
+    }
+    waiting.push(origin)
+}
+
+// During startup recover the original primary even if an existing secondary
+// would normally win. Never substitute a missing file on another volume.
+priv fn companion_startup_image<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F, path: str, pending: bool, origin: CompanionTableSource) -> CompanionTableRead {
+    if pending && !origin.secondary && origin.id == fs.storage_source_id(false) && fs.exists(path) {
+        let image = companion_root_image(mut fs, path, COMPANION_TABLE_IMAGE_MAX, false)
+        return CompanionTableRead { origin: origin, image: image }
+    }
+    companion_table_image(mut fs, path)
 }
 
 priv fn companion_same_source(a: CompanionTableSource, b: CompanionTableSource) -> bool {
@@ -1424,17 +1502,24 @@ priv fn CompanionRole.reload_contacts<G: meshblood.core.Rng, C: meshblood.core.M
 priv fn CompanionRole.ensure_contacts<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) -> bool {
     if !h.contacts_recovery_pending { return true }
     let source = companion_table_image(mut h.chat.app.fs, COMPANION_CONTACT_FILE)
-    h.restore_contact_image(move source).is_some()
+    h.restore_contact_image(move source).is_some() && !h.contacts_recovery_pending
 }
 
 priv fn CompanionRole.ensure_channels<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) -> bool {
     if !h.channels_recovery_pending { return true }
     let source = companion_table_image(mut h.chat.app.fs, COMPANION_CHANNEL_FILE)
-    h.restore_channel_image(move source).is_some()
+    h.restore_channel_image(move source).is_some() && !h.channels_recovery_pending
 }
 
 pub fn CompanionRole.restore_tables<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) {
-    h.reload_contacts()
+    h.startup_restore = true
+    if !h.contacts_recovery_pending { h.chat.reset_contacts() }
+    let contacts = companion_startup_image(mut h.chat.app.fs, COMPANION_CONTACT_FILE, h.contacts_recovery_pending, h.contact_origin)
+    let handoff_contacts: bool = !contacts.origin.secondary && h.contact_waiting.is_empty()
+    if h.restore_contact_image(move contacts).is_some() && handoff_contacts && h.contacts_recovery_pending && h.contact_origin.secondary {
+        let extra = companion_table_image(mut h.chat.app.fs, COMPANION_CONTACT_FILE)
+        let _ = h.restore_contact_image(move extra)
+    }
     let t: u32 = h.chat.bootstrap_rtc_time()
     if t != 0u32 { h.chat.app.platform.set_epoch(t) }
     if !h.channels_recovery_pending {
@@ -1442,8 +1527,13 @@ pub fn CompanionRole.restore_tables<G: meshblood.core.Rng, C: meshblood.core.Mil
         h.chat.num_channels = 0i64
         h.bootstrap_public = true
     }
-    let source = companion_table_image(mut h.chat.app.fs, COMPANION_CHANNEL_FILE)
-    let _ = h.restore_channel_image(move source)
+    let channels = companion_startup_image(mut h.chat.app.fs, COMPANION_CHANNEL_FILE, h.channels_recovery_pending, h.channel_origin)
+    let handoff_channels: bool = !channels.origin.secondary && h.channel_waiting.is_empty()
+    if h.restore_channel_image(move channels).is_some() && handoff_channels && h.channels_recovery_pending && h.channel_origin.secondary {
+        let extra = companion_table_image(mut h.chat.app.fs, COMPANION_CHANNEL_FILE)
+        let _ = h.restore_channel_image(move extra)
+    }
+    h.startup_restore = false
 }
 
 priv fn companion_stage_contact<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>, peer: i64) -> i64 {
@@ -1701,7 +1791,9 @@ priv fn companion_select_identity<P: CompanionPlatform>(mut platform: P) -> mesh
 
 priv fn companion_begin_mesh<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, fallback_name: str) {
     // main.cpp: store.begin precedes the mesh, including identity and prefs.
-    n.host.role.chat.app.store.begin(mut n.host.role.chat.app.fs)
+    let guard = CompanionMigrationGuard { contacts: n.host.role.contacts_recovery_pending,
+        channels: n.host.role.channels_recovery_pending }
+    n.host.role.chat.app.store.begin_guarded(mut n.host.role.chat.app.fs, guard)
     meshblood.core.Dispatcher.begin(mut n.d, mut n.host, mut n.radio)
     let id = meshblood.core.LocalIdentity.new()
     let loaded: bool = n.host.role.chat.app.store.load_main_identity(mut n.host.role.chat.app.fs, mut id)
@@ -2886,7 +2978,7 @@ priv fn CompanionNode.dispatch_rescue<G: meshblood.core.Rng, C: meshblood.core.M
         .Unhandled => {}
     }
     // Formatting only primary would lose the guard against replay on remount.
-    if cmd == "rebuild" && companion_offline_identity_pending(n.host.role.chat.app.fs) {
+    if cmd == "rebuild" && companion_offline_identity_pending(mut n.host.role.chat.app.fs) {
         companion_rescue_text(mut n.host.role.chat.app.platform, "  Error: identity migration pending\r\n")
         return
     }

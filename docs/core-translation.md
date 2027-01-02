@@ -6209,3 +6209,35 @@ role loops are now production host-tested code:
   ROLE-COMPANION-0004.
 - Suite totals: 693 tests, 344 role tests (companion 141, repeater 68, room 45, KISS 24,
   sensor 36 + sensor app 5, secure chat 25) plus 5 helper tests.
+
+## Controller contract update — M4 review 20 fixes (supersedes earlier statements where they conflict)
+
+- **Per-source recovery queues**: each table keeps independent, deduplicated pending
+  recovery entries keyed by `(storage source id, secondary designation)`. A failing read from
+  source B latches B even while A is pending and vice versa; restoring A clears only A's entry
+  and never B's. Recovery proceeds in failure order, and saves to a table remain blocked until
+  that table's queue is clear; a source handoff cannot authorize replacing an independently
+  unreadable table. Tests both tables with distinct A/B originals: fail A then B, repair/reload
+  A only, saves to B refused with B bytes intact, then B recovery and successful saves/restart;
+  equal numeric IDs with opposite primary/secondary designations remain distinct.
+- **Startup migration and pending recovery**: `begin` passes the role's pending flags into a
+  migration guard (`CompanionDataStore.begin_guarded`). When a table has pending recovery,
+  startup restores the original primary first and commits staged changes; migration of that
+  table is deferred until a subsequent `begin` after recovery is complete. Existing secondary
+  tables retain precedence after recovery. Tests repeat production `begin` with a failed
+  primary, staged additions, repaired primary and mounted secondary, with and without an
+  existing secondary table, through restart.
+- **Identity marker bound to unresolved secondary source**: `/_main.id.pending` now carries the
+  pending byte plus the 8-byte little-endian `storage_source_id(true)` of the secondary whose
+  identity could not be retired. Cleanup/import/non-destructive rebuild only treat the marker as
+  cleared when the mounted secondary's source ID matches; replacement media, malformed markers
+  and legacy short markers fail closed. Tests: A removal failure → unrelated B replacement →
+  import/rebuild refused and marker retained → A remount (same ID) → retirement succeeds/marker
+  cleared → import succeeds → restart; explicit destructive `erase` unchanged.
+- **Fixture/adapters**: test storage source IDs are explicit and unique per independent volume;
+  filesystem adapters must provide stable distinct IDs across remounts (never mount-slot IDs).
+  Rescue marker path matching requires canonical paths (no aliases, dot segments, case folding
+  or alternate spellings); the requirement is documented at the protection point for future
+  bindings.
+- Suite totals: 699 tests, 350 role tests (companion 147, repeater 68, room 45, KISS 24,
+  sensor 36 + sensor app 5, secure chat 25) plus 5 helper tests.

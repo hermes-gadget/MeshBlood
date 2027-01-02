@@ -45,6 +45,8 @@ pub struct CompanionDirEntry {
     pub size: u32
 }
 
+// Adapters must reject aliases (case folding, dot segments, alternate
+// separators) of reserved paths: rescue protection compares canonical names.
 // Paths are rooted on the selected volume; false is the FileStore's default
 // volume. A missing secondary volume can return [], None, and false respectively.
 // The default blob layout is ESP32/RP2040's /bl/<hex>.
@@ -73,6 +75,12 @@ pub trait CompanionFileOps {
     fn storage_total_kb(fs: Self) -> u32;
 }
 
+@derive(Copy)
+priv struct CompanionMigrationGuard {
+    contacts: bool,
+    channels: bool
+}
+
 pub struct CompanionDataStore {
     pub identity_dir: str,
     // Destination roster capacity only, never a limit on source images.
@@ -91,6 +99,10 @@ pub fn CompanionDataStore.new_with_build(identity_dir: str, packed_blob_records:
 }
 
 pub fn CompanionDataStore.begin<F: meshblood.core.FileStore + CompanionFileOps>(s: CompanionDataStore, mut fs: F) {
+    s.begin_guarded(mut fs, CompanionMigrationGuard { contacts: false, channels: false })
+}
+
+pub fn CompanionDataStore.begin_guarded<F: meshblood.core.FileStore + CompanionFileOps>(s: CompanionDataStore, mut fs: F, guard: CompanionMigrationGuard) {
     if s.identity_dir.starts_with("/") { let _ = fs.mkdir(s.identity_dir) }
     let secondary: bool = fs.secondary_available()
     if s.packed_blob_records == 0u64 {
@@ -104,7 +116,7 @@ pub fn CompanionDataStore.begin<F: meshblood.core.FileStore + CompanionFileOps>(
             let _ = companion_publish(mut fs, "/adv_blobs", zeros.view_of())
         } else { let _ = fs.write_file("/adv_blobs", zeros.view_of()) }
     }
-    if secondary { let _ = s.migrate_secondary(mut fs) }
+    if secondary { let _ = s.migrate_guarded(mut fs, guard) }
 }
 
 pub fn CompanionDataStore.load_main_identity<F: meshblood.core.FileStore>(s: CompanionDataStore, mut fs: F, mut id: meshblood.core.LocalIdentity) -> bool {
@@ -115,24 +127,41 @@ pub fn CompanionDataStore.load_main_identity<F: meshblood.core.FileStore>(s: Com
     meshblood.core.LocalIdentity.read_from_stream(mut id, mut stream)
 }
 
-pub fn companion_offline_identity_pending<F: meshblood.core.FileStore + CompanionFileOps>(fs: F) -> bool {
-    !fs.secondary_available() && fs.exists("/_main.id.pending")
+pub fn companion_offline_identity_pending<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F) -> bool {
+    if !fs.exists("/_main.id.pending") { return false }
+    if !fs.secondary_available() { return true }
+    // Legacy one-byte flags, bad lengths and read errors have no provable
+    // owner. Fail closed rather than adopting the next mounted medium.
+    let .Some(marker) = companion_root_image(mut fs, "/_main.id.pending", 9u64, false) else { return true }
+    let expected = companion_identity_marker(fs.storage_source_id(true))
+    marker.len() != 9u64 || !companion_prefix_equal(marker.view_of(), expected.view_of(), 9u64)
+}
+
+priv fn companion_identity_marker(id: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(1u8)
+    b.push_u32_le((id & 0xFFFFFFFFu64).to_u32())
+    b.push_u32_le((id >> 32u64).to_u32())
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn companion_clear_identity_marker<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F) -> bool {
+    !fs.exists("/_main.id.pending") || fs.remove_file("/_main.id.pending", false)
 }
 
 // Before a new root identity can commit, retire any replayable source.
 // Never delete an uncopied identity: require the same full image on primary.
 priv fn companion_retire_identity<F: meshblood.core.FileStore + CompanionFileOps>(mut fs: F) -> bool {
     // A subsequent boot without ExtraFS cannot retire a known stale copy.
-    if companion_offline_identity_pending(fs) { return false }
+    if companion_offline_identity_pending(mut fs) { return false }
     if !fs.secondary_available() { return true }
-    if !fs.secondary_exists("/_main.id") { return true }
+    if !fs.secondary_exists("/_main.id") { return companion_clear_identity_marker(mut fs) }
     let .Some(old) = companion_root_image(mut fs, "/_main.id", 128u64, true) else { return false }
     let .Some(saved) = companion_root_image(mut fs, "/_main.id", 128u64, false) else { return false }
     if old.len() != 96u64 || saved.len() != old.len() { return false }
     if !companion_prefix_equal(old.view_of(), saved.view_of(), old.len()) { return false }
     if !fs.remove_file("/_main.id", true) { return false }
-    if fs.exists("/_main.id.pending") { let _ = fs.remove_file("/_main.id.pending", false) }
-    true
+    companion_clear_identity_marker(mut fs)
 }
 
 pub fn CompanionDataStore.save_main_identity<F: meshblood.core.FileStore + CompanionFileOps>(s: CompanionDataStore, mut fs: F, id: meshblood.core.LocalIdentity) -> bool {
@@ -532,6 +561,10 @@ priv fn companion_move_packed<F: meshblood.core.FileStore + CompanionFileOps>(s:
 }
 
 pub fn CompanionDataStore.migrate_secondary<F: meshblood.core.FileStore + CompanionFileOps>(s: CompanionDataStore, mut fs: F) -> bool {
+    s.migrate_guarded(mut fs, CompanionMigrationGuard { contacts: false, channels: false })
+}
+
+priv fn CompanionDataStore.migrate_guarded<F: meshblood.core.FileStore + CompanionFileOps>(s: CompanionDataStore, mut fs: F, guard: CompanionMigrationGuard) -> bool {
     if !fs.secondary_available() { return true }
     // Reserved staging files never win, even if the prior boot could not
     // remove a partial write. Sweep orphans even without a remaining source.
@@ -547,15 +580,19 @@ pub fn CompanionDataStore.migrate_secondary<F: meshblood.core.FileStore + Compan
             let _ = fs.write_file("/adv_blobs.retry", [1u8])
         } else if fs.exists("/adv_blobs.retry") { let _ = fs.remove_file("/adv_blobs.retry", false) }
     }
-    let contacts: bool = companion_move_file(mut fs, COMPANION_CONTACT_FILE, COMPANION_TABLE_IMAGE_MAX, false)
-    let channels: bool = companion_move_file(mut fs, COMPANION_CHANNEL_FILE, COMPANION_TABLE_IMAGE_MAX, false)
-    let identity: bool = companion_move_file(mut fs, "/_main.id", 128u64, true)
-    // Do not accept an import on an intervening primary-only boot while a
-    // failed reverse move can still be replayed when ExtraFS returns. If
-    // writing the marker itself fails, a primary-only boot cannot enforce it.
-    if !identity {
-        let _ = fs.write_file("/_main.id.pending", [1u8])
-    } else if fs.exists("/_main.id.pending") { let _ = fs.remove_file("/_main.id.pending", false) }
+    let contacts: bool = !guard.contacts && companion_move_file(mut fs, COMPANION_CONTACT_FILE, COMPANION_TABLE_IMAGE_MAX, false)
+    let channels: bool = !guard.channels && companion_move_file(mut fs, COMPANION_CHANNEL_FILE, COMPANION_TABLE_IMAGE_MAX, false)
+    // A replacement ExtraFS may neither replay an identity nor discharge
+    // another medium's marker. Marker creation remains best effort.
+    let identity: bool = false
+    if !companion_offline_identity_pending(mut fs) {
+        if companion_move_file(mut fs, "/_main.id", 128u64, true) {
+            identity = companion_clear_identity_marker(mut fs)
+        } else if !fs.exists("/_main.id.pending") {
+            let marker = companion_identity_marker(fs.storage_source_id(true))
+            let _ = fs.write_file("/_main.id.pending", marker.view_of())
+        }
+    }
     let prefs: bool = companion_move_file(mut fs, "/new_prefs", 8192u64, true)
     contacts && channels && identity && prefs && blobs
 }

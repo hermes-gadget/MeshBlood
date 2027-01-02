@@ -1967,6 +1967,116 @@ test "companion: direct publication removes only the supplied store advert once"
     }
 }
 
+test "companion: staged permanent promotion respects favourites, replacement and spare capacity" {
+    // 0/1: full favourite with overwrite off/on, 2: replaceable,
+    // 3: spare slot, 4: a permanent match hidden behind the transient.
+    for variant in 0u64..5u64 {
+        let build = meshblood.core.CompanionRadioBuild.new()
+        build.max_contacts = if variant == 3u64 { 2u64 } else { 1u64 }
+        let serial = comp_serial()
+        let n = comp_with_serial(754u64, move serial, build)
+        n.host.role.chat.app.prefs.companion.autoadd_config = if variant == 1u64 || variant == 2u64 { 1u8 } else { 0u8 }
+        let fs = CompanionTestFs.new(756u64)
+        let transient = comp_roster_entry(1u64)
+        transient.typ = meshblood.core.ADV_TYPE_NONE
+        let resident = if variant == 4u64 { comp_roster_entry(1u64) } else { comp_roster_entry(2u64) }
+        if variant != 2u64 { resident.flags = 1u8 }
+        let image = std.bytes.Bytes.new()
+        let anon_raw = meshblood.core.companion_contact_record(transient)
+        let resident_raw = meshblood.core.companion_contact_record(resident)
+        image.push_bytes(anon_raw.view_of())
+        image.push_bytes(resident_raw.view_of())
+        assert(fs.write_file("/contacts3", image.view_of()))
+        assert(n.host.role.chat.app.store.put_blob_by_key(mut fs, resident.id.pub_key, [74u8; 104], 1u32))
+        fs.short_contact_read = true
+        assert(meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role).is_none())
+        let edit = comp_roster_entry(1u64)
+        edit.sync_since = 909u32
+        assert(n.host.role.chat.add_contact(edit.clone()))
+        fs.short_contact_read = false
+        let first: u64 = meshblood.core.MAX_ANON_CONTACTS
+        let out: [u8; 104] = [0u8; 104]
+        if variant < 2u64 {
+            for attempt in 0u64..2u64 {
+                assert(meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role).is_none())
+                assert(n.host.role.contacts_recovery_pending && n.host.role.chat.get_num_contacts() == 1i64)
+                assert(n.host.role.chat.lookup_contact_by_pub_key(edit.id.pub_key, 32i64) == first.to_i64())
+                assert(n.host.role.chat.contacts[first].sync_since == 909u32 && n.host.role.chat.contacts[first].flags == 0u8)
+                assert(n.host.role.chat.lookup_contact_by_pub_key(resident.id.pub_key, 32i64) < 0i64)
+                assert(!meshblood.core.CompanionDataStore.save_contacts(mut fs, n.host.role, comp_keep_permanent))
+                let retained = fs.read_whole_file("/contacts3", false) ?? []
+                assert(comp_eq(retained.view_of(), image.view_of()))
+            }
+        } else {
+            assert((meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role) ?? 0u64) == 2u64)
+            assert(!n.host.role.contacts_recovery_pending)
+            assert(n.host.role.chat.get_num_contacts() == build.max_contacts.to_i64())
+            let idx: i64 = n.host.role.chat.lookup_contact_by_pub_key(edit.id.pub_key, 32i64)
+            assert(idx >= first.to_i64() && idx < n.host.role.chat.num_contacts)
+            assert(n.host.role.chat.contacts[idx.to_u64()].sync_since == 909u32 && n.host.role.chat.contacts[idx.to_u64()].flags == 0u8)
+            let saved = fs.read_whole_file("/contacts3", false) ?? []
+            assert(saved.len() == build.max_contacts * meshblood.core.COMPANION_CONTACT_BYTES)
+        }
+        if variant == 2u64 {
+            assert(n.host.role.chat.app.serial.tx.len() == 1u64)
+            let frame = n.host.role.chat.app.serial.tx[0u64].view_of()
+            assert(frame.len() == 33u64 && frame[0u64] == meshblood.core.PUSH_CODE_CONTACT_DELETED)
+            assert(comp_eq(frame[1u64..33u64], resident.id.pub_key))
+            assert(n.host.role.chat.app.store.get_blob_by_key(mut fs, resident.id.pub_key, mut out) == 0u8)
+        } else {
+            assert(n.host.role.chat.app.serial.tx.is_empty())
+            assert(n.host.role.chat.app.store.get_blob_by_key(mut fs, resident.id.pub_key, mut out) == 104u8 && out[0u64] == 74u8)
+        }
+        let restart_serial = comp_serial()
+        let next = comp_with_serial(758u64, move restart_serial, build)
+        next.host.role.chat.app.fs = fs
+        next.begin("Promotion restart")
+        assert(next.host.role.chat.get_num_contacts() == build.max_contacts.to_i64())
+        if variant < 2u64 || variant == 3u64 {
+            assert(comp_eq(next.host.role.chat.contacts[first].id.pub_key, resident.id.pub_key))
+            assert(next.host.role.chat.contacts[first].flags == 1u8)
+        }
+        if variant >= 2u64 {
+            let restored: i64 = next.host.role.chat.lookup_contact_by_pub_key(edit.id.pub_key, 32i64)
+            assert(restored >= first.to_i64() && restored < next.host.role.chat.num_contacts)
+            assert(next.host.role.chat.contacts[restored.to_u64()].sync_since == 909u32)
+            assert(next.host.role.chat.contacts[restored.to_u64()].flags == 0u8)
+        }
+    }
+}
+
+test "companion: binary remove refuses unresolved contacts then deletes after recovery" {
+    let n = comp_fixture(760u64)
+    let original = comp_saved_roster(2u64, 0u64)
+    assert(n.host.role.chat.app.fs.write_file("/contacts3", original.view_of()))
+    n.host.role.chat.app.fs.short_contact_read = true
+    n.begin("Remove")
+    let target = comp_roster_entry(1u64)
+    assert(n.host.role.chat.add_contact(target.clone()))
+    assert(n.host.role.chat.app.put_blob_by_key(target.id.pub_key, [75u8; 104]))
+    let frame: [u8; 33] = [0u8; 33]
+    frame[0u64] = meshblood.core.CMD_REMOVE_CONTACT
+    for i in 0u64..32u64 { frame[i + 1u64] = target.id.pub_key[i] }
+    n.handle_cmd_frame(frame)
+    assert(comp_eq(n.host.role.chat.app.serial.tx[0u64].view_of(), [meshblood.core.RESP_CODE_ERR, meshblood.core.ERR_CODE_FILE_IO_ERROR]))
+    assert(n.host.role.contacts_recovery_pending && n.host.role.chat.app.dirty_contacts_expiry == 0u32)
+    assert(n.host.role.chat.lookup_contact_by_pub_key(target.id.pub_key, 32i64) >= 0i64)
+    let out: [u8; 104] = [0u8; 104]
+    assert(n.host.role.chat.app.get_blob_by_key(target.id.pub_key, mut out) == 104u8)
+    let retained = n.host.role.chat.app.fs.read_whole_file("/contacts3", false) ?? []
+    assert(comp_eq(retained.view_of(), original.view_of()))
+    n.host.role.chat.app.fs.short_contact_read = false
+    n.handle_cmd_frame(frame)
+    assert(comp_eq(n.host.role.chat.app.serial.tx[1u64].view_of(), [meshblood.core.RESP_CODE_OK]))
+    assert(!n.host.role.contacts_recovery_pending && n.host.role.chat.app.dirty_contacts_expiry != 0u32)
+    assert(n.host.role.chat.lookup_contact_by_pub_key(target.id.pub_key, 32i64) < 0i64)
+    assert(n.host.role.chat.app.get_blob_by_key(target.id.pub_key, mut out) == 0u8)
+    n.host.role.chat.clock.now = n.host.role.chat.app.dirty_contacts_expiry.to_u64() + 1u64
+    let _ = n.r#loop([])
+    let saved = n.host.role.chat.app.fs.read_whole_file("/contacts3", false) ?? []
+    assert(comp_eq(saved.view_of(), original.view_of()[0u64..meshblood.core.COMPANION_CONTACT_BYTES]))
+}
+
 test "companion: overwrite pressure cannot drop a staged addition or changed contact" {
     for variant in 0u64..2u64 {
         let changed: bool = variant == 1u64
@@ -2014,7 +2124,8 @@ test "companion: overwrite pressure cannot drop a staged addition or changed con
         assert(fs.write_file("/contacts3", repaired.view_of()))
         assert((meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role) ?? 0u64) == 2u64)
         assert(!n.host.role.contacts_recovery_pending)
-        let next = comp_fixture(744u64)
+        let restart_serial = comp_serial()
+        let next = comp_with_serial(744u64, move restart_serial, build)
         next.host.role.chat.app.fs = fs
         next.begin("Restart after retry")
         assert(next.host.role.chat.get_num_contacts() == 2i64)

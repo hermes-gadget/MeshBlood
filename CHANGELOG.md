@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.47 — 2027-01-02 (M4 review 7 fixes: boot adverts queued at composed startup, welcome output, button evidence, docs/ledger)
+
+- **Boot advert timing**: removed deferred boot intents from `RepeaterMesh.begin`, `RoomMesh.begin`
+  and `SensorMesh.begin`. Boot adverts are now created and queued immediately at the composed
+  startup boundary — `RepeaterHost.begin` (16,000 ms zero-hop) and new `RoomMesh.start` /
+  `SensorMesh.start` (`MeshNode.begin` + role `begin` + `create_self_advert` +
+  `Mesh.send_zero_hop(…, 16000)`). Advert timestamp and deadline are anchored to the startup
+  clock (32-bit wrap): startup at 1,000 → `scheduled_for = 17000` before any pass; delayed first
+  pass at 5,000 does not move it; wrap at `0xFFFFF000` → `0x00002E80`. `send_self_advertisement`
+  remains the runtime API; secure-chat `begin` unchanged (already immediate).
+- **Welcome output**: removed the extra blank line after the public-key hex (key + exactly one
+  newline, matching `printHex` + `println`); exact byte-sequence test added.
+- **Button tests**: added t=0 sentinel restart test and 1501 ms first-poll firing test (returning
+  mock repeats `power_off` on later held passes, matching upstream's never-returns assumption).
+- **Docs**: removed stale `rescue_dual_interface` field references; contract setup/D17 no longer
+  instructs M5 to schedule a separate secure-chat advert; `SecureChatClock +
+  SecureChatAppPlatform` naming; M5 platform-ownership obligation; fixed CHANGELOG duplicate
+  headings; ledger notes/counts refreshed (companion 77, repeater 51, room 29, sensor 22,
+  secure chat 21; totals 227 role + 5 helper).
+- Tests: 576/576; check ok; lint 0.
+
+## 0.0.46 — 2027-01-02 (M4 review 6 sweep: room, sensor and secure-chat application steps)
 ## 0.0.46 — 2027-01-02 (M4 review 6 sweep: room, sensor and secure-chat application steps)
 
 - **Room** (`RoomMesh.app_step`): Ethernet maintain/line-read when `ethernet_interface` → mesh
@@ -14,7 +36,6 @@
   sensor app 5 + secure chat 20; 5 helper tests); check ok; lint 0.
 - Docs: gate sweep section + table/counts, contract update, README.
 
-## 0.0.45 — 2027-01-02 (M4 review 6 fixes: repeater application loop + button/power-saving policy, default-enabled boot adverts, companion derived flag + causal ordering tests)
 ## 0.0.45 — 2027-01-02 (M4 review 6 fixes: repeater application loop + button/power-saving policy, default-enabled boot adverts, companion derived flag + causal ordering tests)
 
 - **Repeater app step** (`RepeaterHost.app_step`): ordered board loop → Ethernet maintain/read
@@ -37,7 +58,6 @@
 - Tests: 566/566 (217 role tests: companion 77 + repeater 48 + room 27 + kiss 22 + sensor 20 +
   sensor app 5 + secure chat 18; 5 helper tests); check ok; lint 0.
 
-## 0.0.44 — 2027-01-02 (M4 review 5 fixes: MultiSerialInterface + companion registration, companion loop core/outer/e-ink refresh steps, Wi-Fi retry timeout override)
 ## 0.0.44 — 2027-01-02 (M4 review 5 fixes: MultiSerialInterface + companion registration, companion loop core/outer/e-ink refresh steps, Wi-Fi retry timeout override)
 
 - **Multiplexer (`src/core/multi_serial_interface.blood`)**: production translation of

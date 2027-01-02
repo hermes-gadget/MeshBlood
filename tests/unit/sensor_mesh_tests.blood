@@ -1335,45 +1335,73 @@ test "sensor: setperm, get acl, io, erase, region commands and custom commands" 
     assert(m2 == "12|**Magic now done**")
 }
 
-test "sensor: begin schedules one zero-hop boot advert after 16000 ms" {
+priv fn sm_app_node() -> meshblood.core.MeshNode<meshblood.core.SensorMesh<SmTestFs, SmTestBoard, SmTestSensors, SmTestRtc, MockRng, MockClock, MockManager, SmTestAirtime, SmTestRadio, meshblood.core.NoSensorApp>, meshblood.routing.SimpleMeshTables, SmAppPlatform> {
     let rig = sm_rig()
-    assert(rig.role.advert_on_boot)
-    meshblood.core.SensorMesh.begin(mut rig.role)
-    assert(rig.role.pending_sends.len() == 1u64)
-    let s: meshblood.core.SensorSend = rig.role.pending_sends[0u64]
-    assert(s.kind == meshblood.core.SensorSendKind.Advert)
-    assert(s.delay_millis == 16000u32 && !s.flood)
-    meshblood.core.SensorMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
-    assert(rig.role.pending_sends.len() == 0u64)
-    assert(rig.role.mgr.out_packets.len() == 1u64)
-    assert(rig.role.mgr.out_sched[0u64] == 17000u64)   // clock starts at 1000
-    assert(rig.role.mgr.out_packets[0u64].payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT)
-    assert(rig.role.mgr.out_packets[0u64].route_type() == meshblood.core.ROUTE_TYPE_DIRECT)
-    assert(rig.role.mgr.out_packets[0u64].path_len == 0u16)
-    rig.role.clock.now = 16999u64
-    let _ = meshblood.core.SensorMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
-    meshblood.core.SensorMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
-    rig.role.clock.now = 17001u64
-    let _ = meshblood.core.SensorMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
-    meshblood.core.SensorMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
-    assert(rig.role.pending_sends.len() == 0u64)
-    assert(rig.role.mgr.out_packets.len() == 1u64)
+    let host = meshblood.core.MeshNodeHost.new(move rig.role, move rig.mesh)
+    let platform = SmAppPlatform { trace: "", radio: MockRadio.new() }
+    meshblood.core.MeshNode.new(move host, move rig.d, move platform)
+}
+
+test "sensor: startup queues one zero-hop advert before a delayed first pass" {
+    let n = sm_app_node()
+    assert(n.host.role.advert_on_boot)
+    n.host.role.clock.now = 1000u64
+    n.host.role.rtc.now = 1000u32
+    meshblood.core.SensorMesh.start(mut n)
+    assert(n.radio.radio.begin_calls == 1u32)
+    assert(n.host.role.pending_sends.len() == 0u64)
+    assert(n.host.role.mgr.out_packets.len() == 1u64 && n.host.role.mgr.out_sched[0u64] == 17000u64)
+    assert(n.host.role.mgr.out_packets[0u64].payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT)
+    assert(n.host.role.mgr.out_packets[0u64].route_type() == meshblood.core.ROUTE_TYPE_DIRECT)
+    assert(n.host.role.mgr.out_packets[0u64].path_len == 0u16)
+    // Little-endian RTC timestamp immediately after the 32-byte public key.
+    assert(n.host.role.mgr.out_packets[0u64].payload[32u64] == 232u8)
+    assert(n.host.role.mgr.out_packets[0u64].payload[33u64] == 3u8)
+    assert(n.host.role.mgr.out_packets[0u64].payload[34u64] == 0u8)
+    assert(n.host.role.mgr.out_packets[0u64].payload[35u64] == 0u8)
+    n.host.role.rtc.now = 5000u32
+    for i in 0u64..32u64 {
+        n.host.role.clock.now = 5000u64 + i
+        meshblood.core.SensorMesh.app_step(mut n)
+        assert(n.host.role.pending_sends.len() == 0u64 && n.host.role.mgr.out_packets.len() == 1u64)
+        assert(n.host.role.mgr.out_sched[0u64] == 17000u64)
+    }
+    n.host.role.clock.now = 16999u64
+    meshblood.core.SensorMesh.app_step(mut n)
+    assert(n.host.role.mgr.out_next == 0u64 && n.radio.radio.send_started.len() == 0u64)
+    n.host.role.clock.now = 17001u64
+    meshblood.core.SensorMesh.app_step(mut n)
+    assert(n.host.role.mgr.out_next == 1u64 && n.radio.radio.send_started.len() > 0u64)
+    assert(n.host.role.mgr.out_packets.len() == 1u64 && n.host.role.pending_sends.len() == 0u64)
+}
+
+test "sensor: boot advert deadline wraps before the first pass" {
+    let n = sm_app_node()
+    n.host.role.clock.now = 0xFFFFF000u64
+    meshblood.core.SensorMesh.start(mut n)
+    assert(n.host.role.pending_sends.len() == 0u64 && n.host.role.mgr.out_packets.len() == 1u64)
+    assert(n.host.role.mgr.out_sched[0u64] == 0x00002E80u64)
+    n.host.role.clock.now = 5000u64
+    meshblood.core.SensorMesh.app_step(mut n)
+    assert(n.host.role.mgr.out_packets.len() == 1u64 && n.host.role.mgr.out_next == 0u64)
+    assert(n.host.role.mgr.out_sched[0u64] == 0x00002E80u64)
 }
 
 test "sensor: disabled boot advert leaves both queues empty" {
-    let rig = sm_rig()
-    rig.role.advert_on_boot = false
-    meshblood.core.SensorMesh.begin(mut rig.role)
-    assert(rig.role.pending_sends.len() == 0u64)
-    assert(rig.role.mgr.out_packets.len() == 0u64)
-    rig.role.clock.now = 16999u64
-    let _ = meshblood.core.SensorMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
-    meshblood.core.SensorMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
-    rig.role.clock.now = 17001u64
-    let _ = meshblood.core.SensorMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
-    meshblood.core.SensorMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
-    assert(rig.role.pending_sends.len() == 0u64)
-    assert(rig.role.mgr.out_packets.len() == 0u64)
+    let n = sm_app_node()
+    n.host.role.advert_on_boot = false
+    meshblood.core.SensorMesh.start(mut n)
+    assert(n.host.role.pending_sends.len() == 0u64 && n.host.role.mgr.out_packets.len() == 0u64)
+    for i in 0u64..32u64 {
+        n.host.role.clock.now = 5000u64 + i
+        meshblood.core.SensorMesh.app_step(mut n)
+    }
+    n.host.role.clock.now = 16999u64
+    meshblood.core.SensorMesh.app_step(mut n)
+    n.host.role.clock.now = 17001u64
+    meshblood.core.SensorMesh.app_step(mut n)
+    assert(n.host.role.pending_sends.len() == 0u64 && n.host.role.mgr.out_packets.len() == 0u64)
+    assert(n.radio.radio.send_started.len() == 0u64)
 }
 
 test "sensor: prefs and identity persist across begin" {
@@ -1527,13 +1555,9 @@ impl meshblood.core.Radio for SmAppPlatform {
 }
 
 test "sensor app: loop order, independent feature gates and one boot advert" {
-    let rig = sm_rig()
-    let host = meshblood.core.MeshNodeHost.new(move rig.role, move rig.mesh)
-    let platform = SmAppPlatform { trace: "", radio: MockRadio.new() }
-    let n = meshblood.core.MeshNode.new(move host, move rig.d, move platform)
-    meshblood.core.MeshNode.begin(mut n)
-    meshblood.core.SensorMesh.begin(mut n.host.role)
-    assert(n.host.role.pending_sends.len() == 1u64)
+    let n = sm_app_node()
+    meshblood.core.SensorMesh.start(mut n)
+    assert(n.host.role.pending_sends.len() == 0u64 && n.host.role.mgr.out_packets.len() == 1u64)
     assert(!n.host.role.display_class && !n.host.role.has_external_watchdog)
     n.radio.radio.noise_floor = -112i64
     meshblood.core.SensorMesh.app_step(mut n)

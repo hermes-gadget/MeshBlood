@@ -773,10 +773,23 @@ pub fn RoomMesh.begin<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + 
     RoomMesh.update_flood_advert_timer(mut r)
     let adc: f32 = r.prefs.power.adc_multiplier
     let _ = r.board.set_adc_multiplier(adc)
+}
 
-    // main.cpp setup: enqueue once after preferences and periodic timers are ready.
-    if r.advert_on_boot {
-        RoomMesh.send_self_advertisement(mut r, 16000i32, false)
+// Production setup after identity initialization. Bare begin only initializes the role.
+pub fn RoomMesh.start<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables + RoomTables, R: meshblood.core.Radio>(
+    mut n: meshblood.core.MeshNode<RoomMesh<F, B, S, K, G, C, M, A, D>, T, R>) {
+    meshblood.core.MeshNode.begin(mut n)
+    RoomMesh.begin(mut n.host.role)
+    // Build and schedule during setup: neither the RTC timestamp nor the delay
+    // should depend on when the first application pass runs.
+    if n.host.role.advert_on_boot {
+        let pkt: Option<meshblood.core.Packet> = RoomMesh.create_self_advert(mut n.host.role, mut n.host.mesh, mut n.d)
+        match pkt {
+            .Some(p) => {
+                meshblood.core.Mesh.send_zero_hop(mut n.host.mesh, mut n.host.role, mut n.d, move p, 16000u32)
+            },
+            .None => {}
+        }
     }
 }
 

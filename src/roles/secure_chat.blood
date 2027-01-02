@@ -847,7 +847,6 @@ pub fn SecureChatRole.show_welcome<G: meshblood.core.Rng, C: meshblood.core.Mill
     secure_println(mut h.chat.app.console, "WELCOME  $name")
     let idhex: str = meshblood.core.to_hex(h.chat.self_id.pub_key)
     secure_println(mut h.chat.app.console, idhex)
-    secure_println(mut h.chat.app.console, "")
     secure_println(mut h.chat.app.console, "   (enter 'help' for basic commands)")
     secure_println(mut h.chat.app.console, "")
 }

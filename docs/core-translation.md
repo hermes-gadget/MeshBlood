@@ -4849,8 +4849,8 @@ immediately after the `BaseChatMesh` call returns (so the file is already update
 | `InternalFS/LittleFS/SPIFFS.begin(); the_mesh.begin(fs)` | M5 mounts the `FileStore`; `identity_dir` is `""` for NRF52, `"/identity"` otherwise |
 | `StdRNG::begin(millis())` before the `ENTER` identity draw | M5 RNG binding (see D7) |
 | `rtc_clock.tick()` in `loop()` | M5 RTC binding (`SecureChatClock` is the RTClib-equivalent clock; `tick()`/RTClib itself is outside the pinned tree) |
-| `ENABLE_ADVERT_ON_BOOT == 1`: `the_mesh.sendSelfAdvert(1200)` | M5 setup calls `SecureChatRole.send_self_advert(mut role, mut mesh, mut d, 1200u32)` when the build define is on |
-| `setup()` order | M5 driver: Serial/board/watchdog/radio/RNG/FS → `SecureChatNode.begin(mut node)` → radio params from getters → `SecureChatRole.show_welcome(mut role)` → optional boot advert; `loop()` → `SecureChatNode.r#loop(mut node)` → `rtc_clock.tick()` |
+| `ENABLE_ADVERT_ON_BOOT == 1`: `the_mesh.sendSelfAdvert(1200)` | Handled by `SecureChatNode.begin`: when `role.advert_on_boot` (default true) it creates the advert and queues it flood at 1200 ms against the startup clock. M5 must NOT call `send_self_advert` separately (that would double-send). |
+| `setup()` order | M5 driver: Serial/board/watchdog/radio/RNG/FS → `SecureChatNode.begin(mut node)` (includes the boot advert when `advert_on_boot`) → radio params from getters → `SecureChatRole.show_welcome(mut role)`; `loop()` → `SecureChatNode.r#loop(mut node)` → `rtc_clock.tick()` |
 
 ## 9. Deviations from upstream (all documented at the site)
 
@@ -4935,9 +4935,10 @@ immediately after the `BaseChatMesh` call returns (so the file is already update
   `send_flood_scoped_channel` (default scope → `sendFlood(pkt)` path hash size 1). The
   only difference is a name longer than 158 characters (impossible through the 31-byte
   `node_name`): the core helper returns false instead of cutting the name mid-way.
-- **D17 — boot advert & setup.** `ENABLE_ADVERT_ON_BOOT` is a build define that exists
-  only in `examples/*/main.cpp` (never in `src/`); the role exposes
-  `send_self_advert(..., 1200)` and does not send on `begin`.
+- **D17 — boot advert & setup.** `ENABLE_ADVERT_ON_BOOT` is a build define from
+  `examples/*/main.cpp` modelled by `advert_on_boot` (default true); `SecureChatNode.begin`
+  schedules the one 1200 ms flood boot advert against the startup clock when enabled. M5 must not
+  schedule another advert after `begin`; `send_self_advert(..., 1200)` remains the runtime API.
 - **D18 — `IdentityStore::load` edge cases.** Upstream reads the 32-byte name trailer
   unconditionally after `id.readFrom(file)` (partial reads leave the old `node_name`
   bytes) and sets `display_name[31] = 0` even when the identity read failed. Here the
@@ -5538,8 +5539,12 @@ section records the resulting contract.
   (0 sentinel); while held, `now - down >= 1500` (32-bit wrap) writes `"Powering off...\r\n"` to
   the console and calls `platform.power_off()` and returns (hardware never returns); a release
   pass resets the timestamp. The step is skipped entirely when `display_class` is set. Tests
-  cover press/record, 1499/1500/1501 boundaries, release-reset, wrap (down `0xFFFFFF00`, now
-  `0x000004DC` = 1500 ms — the brief's example was 988 ms and corrected), and the disabled flag.
+  cover press/record, the 1499/1500 boundary, a 1501 ms first poll firing `power_off`, a
+  returning mock repeating the call on later held passes (upstream assumes hardware never
+  returns and has no latch), release-reset, the t=0 sentinel quirk (a press at millis zero is
+  re-recorded on the next nonzero sample, restarting the hold window), wrap (down
+  `0xFFFFFF00`, now `0x000004DC` = 1500 ms — the brief's example was 988 ms and corrected), and
+  the disabled flag.
 - **Power saving**: when `prefs.power.powersaving_enabled` and `!RepeaterMesh.has_pending_work()`,
   `role.nrf52_platform` calls `board_sleep(0)` unconditionally; otherwise the strict upstream
   check `millisHasNowPassed(firstsleep_secs * 1000)` (`(long)(now - deadline) > 0`) calls
@@ -5620,10 +5625,41 @@ role loops are now production host-tested code:
   which already handles the mesh console input) → `platform.rtc_tick()` → `platform.watchdog_loop()`
   only when `role.has_external_watchdog` (new default-false flag). Upstream's outer loop has no
   UI, board or sensor calls. Seam trait `SecureChatAppPlatform { rtc_tick, watchdog_loop }` is
-  implemented by the RTC/platform type (`RtcClock + SecureChatAppPlatform` bound on
+  implemented by the RTC/platform type (`SecureChatClock + SecureChatAppPlatform` bound on
   `SecureChatNode.app_step`); serial command handling stays `SecureChatNode.handle_command` /
   `poll_console` inside the mesh step and is not polled twice.
+- **M5 platform-ownership obligation**: room and sensor attach their peripheral loop methods
+  (`sensors_loop`, `ui_loop`, `rtc_tick`, `board_loop`, `watchdog_loop`) to the radio/platform
+  adapter parameter while the role separately owns board, sensor and clock services. M5 must bind
+  both views to the same underlying devices/state; the host mock traces establish call order, not
+  that shared-state property.
 - Tests: one ordered-trace test per role (`room app: ...`, `sensor app: ...`,
   `secure_chat: app_step ...` / `default app_step ...`) proving the full order, independent
   feature gates (UI/Ethernet/watchdog skipped when disabled), and that repeated passes do not
   duplicate the single boot advert from `begin`.
+
+## Controller contract update — M4 review 7 fixes (supersedes earlier statements where they conflict)
+
+- **Boot advert creation boundary**: `RepeaterMesh.begin` / `RoomMesh.begin` / `SensorMesh.begin`
+  no longer record a delayed advert intent. Boot adverts are created and queued at the composed
+  production startup boundary — `RepeaterHost.begin` (16,000 ms zero-hop), `RoomMesh.start` and
+  `SensorMesh.start` (`MeshNode.begin` + role `begin` + `create_self_advert` +
+  `Mesh.send_zero_hop(…, 16000)`) — matching upstream `createSelfAdvert()` + `sendZeroHop(pkt,
+  16000)` during setup. The advert payload timestamp is the startup RTC time and the dispatcher
+  deadline is startup clock + 16,000 ms (32-bit wrap); a delayed first application pass does not
+  move it. `SecureChatNode.begin` already creates/queues its 1,200 ms flood advert immediately
+  after identity sync. Tests cover immediate queueing, startup timestamp bytes, zero-hop routing,
+  delayed first pass, no duplication, dispatch after the deadline, disabled flag and wrap
+  (`0xFFFFF000` → `0x00002E80`). `send_self_advertisement` remains the runtime/CLI API.
+- **Repeater button upstream quirks**: a press first observed at millis zero is re-recorded on
+  the next nonzero sample (0 sentinel), so its hold window restarts; at/after the 1500 ms hold
+  the production code calls `power_off()` on each held pass (upstream assumes the call never
+  returns and has no latch) — both behaviours are pinned by tests, production unchanged.
+- **Secure-chat welcome**: the public-key hex is followed by exactly one newline (upstream
+  `printHex` + `println`); an exact byte-sequence welcome test asserts the full output.
+- **Naming/boundaries**: the secure-chat app-step bound is `SecureChatClock + SecureChatAppPlatform`;
+  the room/sensor seam traits live on the platform parameter while roles separately own board,
+  sensor and clock services — M5 must bind both views to the same underlying devices/state.
+- **Docs/ledger**: stale manifest counts and "boot advert deferred to M5" text corrected; removed
+  field references cleaned; setup/D17 instructions no longer tell M5 to schedule a separate
+  secure-chat advert.

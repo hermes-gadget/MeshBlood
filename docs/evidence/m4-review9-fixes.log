@@ -1,0 +1,28 @@
+# M4 review 9 fixes — full host validation, uncached (BLOOD_NO_VERDICT_CACHE=1)
+# date: 2027-01-02T02:35:01Z
+# tested tree commit: 1599c6e661002c4a2dea4257b250111982212f7b
+# tested tree object: 30701366344479f8ac41f76b63cf0010a9a6d86e
+# worktree clean at run: yes
+# compiler: blood 0.0.29 (store vintage #2fd8df65)  binary sha256 7a49cc47c4b08f3a7a0d497f702d7f3536d64f4c045f3f2abab7417ad911a6a4
+# compiler source (Blood-ESP32): a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b
+# upstream MeshCore pin: 0ec908371c9e3e6c9244edff323990cfcf794a88
+# provenance note: this tested source/test tree commit precedes the PR's later commits, which change only parity-manifest.json, docs/PARITY.md and this log — never source or tests.
+# review 9 scope: (B1) SensorManager::getSettingByKey value-presence semantics via shared common_setting_present(sensors,key) in src/core/common_cli.blood (first matching name must have Some value; Some("") present; absent value = missing key; duplicate after absent ignored); companion startup and repeater/room/sensor begin use it before legacy gps_interval write; tests absent/empty/missing/duplicate/positive/zero. (B2) ENV_INCLUDE_GPS consistency: companion CMD_SET_CUSTOM_VAR always calls setter and replies OK/ERR, but gps/gps_interval prefs update+save only when env_include_gps; companion_interval_seconds C-atoi semantics + clamp 0..86400 with command-path + /prefs.json persistence tests; repeater/room/sensor derive cli.gps_aliases = env_include_gps on every CommonCli.handle_command dispatch with enabled/disabled gps setloc + gps advert role-path tests. (B3) ledger/contract ENV_INCLUDE_GPS deferral rewritten. Non-blocking: secure-chat startup ordering documented deviation; M5 guard/display-hook obligations; env_include_gps board-variant note (heltec_v4); welcome/has_esp_mdns/provenance residue corrected.
+
+## TEST
+$ cd /home/ben/projects/MeshBlood && BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb test tests/unit/ tests/golden/
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+ok listed=0 picked=618 executed=618 passed=618 failed=0 skipped=0 refused=0
+
+## CHECK
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb check src/core/*.blood src/routing/*.blood src/roles/*.blood
+ok: check
+
+## LINT
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb lint src/core/common_cli.blood src/roles/companion_mesh.blood src/roles/repeater_mesh.blood src/roles/room_mesh.blood src/roles/sensor_mesh.blood tests/unit/companion_mesh_tests.blood tests/unit/repeater_mesh_tests.blood tests/unit/room_mesh_tests.blood tests/unit/sensor_mesh_tests.blood
+ok: 0 lint findings
+
+## LEDGER
+$ cd /home/ben/projects/MeshBlood && python3 tools/check_ledger.py --tree-root /home/ben/meshblood-work/meshcore-upstream
+ledger check ok: 988 entries, 128411 lines, statuses {'inventoried': 934, 'host verified': 54}

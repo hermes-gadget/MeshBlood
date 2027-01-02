@@ -319,6 +319,12 @@ pub struct BaseChatMesh<G: Rng, C: MillisecondClock, M: PacketManager, A: Airtim
     pub connections: [ConnectionInfo; 16],
     pub contacts: Vec<ContactInfo>,
     pub num_contacts: i64,
+    // Upstream MAX_CONTACTS is a compile-time macro: header default 32, overridden to
+    // 100 by the chat examples before including BaseChatMesh.h (companion_radio
+    // MyMesh.h, simple_secure_chat main.cpp). Blood has no preprocessor, so the
+    // effective capacity is a runtime field (default MAX_CONTACTS) that a role sets
+    // with set_capacity() before it loads contacts.
+    pub max_contacts: u64,
     pub matching_peer_indexes: [i64; 24],
     pub txt_send_timeout: u64,
     pub pending_sends: Vec<PendingSend>,
@@ -376,6 +382,7 @@ pub fn BaseChatMesh.new_with_channel_capacity<G: Rng, C: MillisecondClock, M: Pa
         connections: connections,
         contacts: contacts,
         num_contacts: MAX_ANON_CONTACTS.to_i64(),
+        max_contacts: MAX_CONTACTS,
         matching_peer_indexes: mpi,
         txt_send_timeout: 0u64,
         pending_sends: [],
@@ -391,11 +398,21 @@ pub fn BaseChatMesh.new_with_channel_capacity<G: Rng, C: MillisecondClock, M: Pa
 pub fn BaseChatMesh.reset_contacts<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut m: BaseChatMesh<G, C, M, A, P>) {
     m.contacts.truncate(0u64)
     let i: u64 = 0u64
-    while i < MAX_ANON_CONTACTS + MAX_CONTACTS {
+    while i < MAX_ANON_CONTACTS + m.max_contacts {
         m.contacts.push(ContactInfo.new())
         i += 1u64
     }
     m.num_contacts = MAX_ANON_CONTACTS.to_i64()
+}
+
+// Blood-only helper for upstream's example override `#define MAX_CONTACTS 100` before
+// including BaseChatMesh.h: resize the slot table (MAX_ANON_CONTACTS transient slots
+// plus `capacity` permanent slots, all zeroed, num_contacts = MAX_ANON_CONTACTS) and
+// record the effective capacity. Call before loading contacts.
+pub fn BaseChatMesh.set_capacity<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(
+    mut b: BaseChatMesh<G, C, M, A, P>, capacity: u64) {
+    b.max_contacts = capacity
+    BaseChatMesh.reset_contacts(mut b)
 }
 
 // int BaseChatMesh::getTotalContactSlots() const
@@ -433,7 +450,7 @@ pub fn BaseChatMesh.allocate_contact_slot<G: Rng, C: MillisecondClock, M: Packet
             return oldest_idx
         }
     } else {
-        if m.num_contacts < (MAX_ANON_CONTACTS + MAX_CONTACTS).to_i64() {
+        if m.num_contacts < (MAX_ANON_CONTACTS + m.max_contacts).to_i64() {
             let idx: i64 = m.num_contacts
             m.num_contacts = m.num_contacts + 1i64
             return idx

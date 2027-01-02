@@ -7,7 +7,7 @@ pub const COMPANION_CHANNEL_FILE: str = "/channels2"
 pub const COMPANION_PREFS_FILE: str = "/prefs.json"
 pub const COMPANION_CONTACT_BYTES: u64 = 152u64
 pub const COMPANION_CHANNEL_BYTES: u64 = 68u64
-pub const COMPANION_CONTACT_LIMIT: u64 = 100u64
+pub const COMPANION_CONTACT_LIMIT: u64 = COMPANION_MAX_CONTACTS
 pub const COMPANION_CHANNEL_LIMIT: u64 = 40u64
 
 pub trait DataStoreHost {
@@ -17,10 +17,21 @@ pub trait DataStoreHost {
     fn get_channel_for_save(h: Self, idx: u8, mut channel: meshblood.core.ChannelDetails) -> bool;
 }
 
-// Platform selection (including a secondary volume where needed) is explicit
-// at the call site. The default blob layout is ESP32/RP2040's /bl/<hex>.
+pub struct CompanionDirEntry {
+    pub name: str,
+    pub is_dir: bool,
+    pub size: u32
+}
+
+// Paths are rooted on the selected volume; false is the FileStore's default
+// volume. A missing secondary volume can return [], None, and false respectively.
+// The default blob layout is ESP32/RP2040's /bl/<hex>.
 pub trait CompanionFileOps {
-    fn remove_file(mut fs: Self, path: str) -> bool;
+    fn list_dir(mut fs: Self, path: str, secondary: bool) -> Vec<CompanionDirEntry>;
+    // None means open/read failed; Some([]) is a successfully read empty file.
+    fn read_whole_file(mut fs: Self, path: str, secondary: bool) -> Option<Vec<u8>>;
+    fn remove_file(mut fs: Self, path: str, secondary: bool) -> bool;
+    // Format UserData and, on platforms that have it, ExtraFS.
     fn format_filesystem(mut fs: Self) -> bool;
     fn storage_used_kb(fs: Self) -> u32;
     fn storage_total_kb(fs: Self) -> u32;
@@ -299,7 +310,7 @@ pub fn CompanionDataStore.put_blob_by_key<F: meshblood.core.FileStore + Companio
         if src.len() > 255u64 { return false }
         let path: str = companion_blob_path(key)
         if fs.write_file(path, src) { return true }
-        let _ = fs.remove_file(path)
+        let _ = fs.remove_file(path, false)
         return false
     }
     if key.len() < 7u64 || src.len() < 100u64 || src.len() > 166u64 { return false }
@@ -328,7 +339,7 @@ pub fn CompanionDataStore.put_blob_by_key<F: meshblood.core.FileStore + Companio
 }
 
 pub fn CompanionDataStore.delete_blob_by_key<F: CompanionFileOps>(s: CompanionDataStore, mut fs: F, key: [u8]) -> bool {
-    if s.packed_blob_records == 0u64 { let _ = fs.remove_file(companion_blob_path(key)) }
+    if s.packed_blob_records == 0u64 { let _ = fs.remove_file(companion_blob_path(key), false) }
     true
 }
 
@@ -336,10 +347,10 @@ pub fn CompanionDataStore.delete_blob_by_key<F: CompanionFileOps>(s: CompanionDa
 // successful copy, or if the destination was already authoritative.
 priv fn companion_move_file<A: meshblood.core.FileStore + CompanionFileOps, B: meshblood.core.FileStore>(mut src: A, mut dst: B, path: str, cap: u64, overwrite: bool) -> bool {
     if !src.exists(path) { return true }
-    if !overwrite && dst.exists(path) { return src.remove_file(path) }
+    if !overwrite && dst.exists(path) { return src.remove_file(path, false) }
     let data = companion_read_image(mut src, path, cap + 1u64)
     if data.len() > cap || !dst.write_file(path, data.view_of()) { return false }
-    src.remove_file(path)
+    src.remove_file(path, false)
 }
 
 pub fn CompanionDataStore.migrate_secondary<A: meshblood.core.FileStore + CompanionFileOps, B: meshblood.core.FileStore + CompanionFileOps>(s: CompanionDataStore, mut primary: A, mut secondary: B) -> bool {
@@ -357,7 +368,7 @@ pub fn CompanionDataStore.migrate_secondary<A: meshblood.core.FileStore + Compan
             companion_copy(mut target.items.slice_mut(0u64, n), data.view_of()[0u64..n])
             blobs = secondary.write_file("/adv_blobs", target.view_of())
         }
-        if blobs { blobs = primary.remove_file("/adv_blobs") }
+        if blobs { blobs = primary.remove_file("/adv_blobs", false) }
     }
     contacts && channels && identity && prefs && blobs
 }

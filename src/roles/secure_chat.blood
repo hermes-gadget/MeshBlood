@@ -39,8 +39,9 @@ pub const SECURE_CHAT_LORA_BW: f32 = 250.0f32
 pub const SECURE_CHAT_LORA_SF: u8 = 10u8
 pub const SECURE_CHAT_LORA_CR: u8 = 5u8
 pub const SECURE_CHAT_LORA_TX_POWER: i8 = 20i8
-// #ifndef MAX_CONTACTS #define MAX_CONTACTS 100. The shared BaseChatMesh allocator
-// is fixed at 32 permanent + 8 anon slots, so this build default is informational.
+// #ifndef MAX_CONTACTS #define MAX_CONTACTS 100 (upstream main.cpp 39-41, defined
+// before including BaseChatMesh.h). SecureChatRole.begin installs it as the
+// BaseChatMesh slot capacity with set_capacity before loading contacts/prefs.
 pub const SECURE_CHAT_MAX_CONTACTS: u64 = 100u64
 pub const SECURE_CHAT_SEND_TIMEOUT_BASE_MILLIS: u32 = 500u32
 pub const SECURE_CHAT_FLOOD_SEND_TIMEOUT_FACTOR: f32 = 16.0f32
@@ -661,14 +662,16 @@ pub fn SecureChatRole.sync<G: meshblood.core.Rng, C: meshblood.core.MillisecondC
     h.chat.app.now_ms = ms
 }
 
-// MyMesh::loadContacts (main.cpp 91-126). Reads 140-byte records until EOF or the
-// first addContact failure (full table), zeroing gps_lat/gps_lon and lastmod. The
-// upstream stack-local ContactInfo leaves sync_since and shared_secret_valid
-// uninitialised; ContactInfo.new() zeroes them here.
+// MyMesh::loadContacts (main.cpp 91-126). Reads 140-byte records until EOF, a
+// partial record, or the first addContact failure (full table), zeroing
+// gps_lat/gps_lon and lastmod. The upstream stack-local ContactInfo leaves
+// sync_since and shared_secret_valid uninitialised; ContactInfo.new() zeroes them.
+// The 16,384-byte read buffer holds the full 100-contact table (100 * 140 = 14,000
+// bytes) installed by begin's set_capacity call.
 pub fn SecureChatRole.load_contacts<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
     mut h: SecureChatRole<G, C, M, A, F, K, Q>) {
     if !h.chat.app.fs.exists(SECURE_CHAT_CONTACTS_FILE) { return }
-    let buf: [u8; 8192] = [0u8; 8192]
+    let buf: [u8; 16384] = [0u8; 16384]
     let n: u64 = h.chat.app.fs.read_file(SECURE_CHAT_CONTACTS_FILE, mut buf)
     let pos: u64 = 0u64
     let full: bool = false
@@ -700,8 +703,9 @@ pub fn SecureChatRole.load_contacts<G: meshblood.core.Rng, C: meshblood.core.Mil
     }
 }
 
-// MyMesh::saveContacts (main.cpp 128-158): rewrite /contacts with the current table
-// (index MAX_ANON_CONTACTS..num_contacts, 140 bytes each).
+// MyMesh::saveContacts (main.cpp 128-158): rewrite /contacts with every permanent
+// contact via ContactsIterator (index MAX_ANON_CONTACTS..num_contacts, 140 bytes
+// each; up to 100 records = 14,000 bytes with the capacity installed by begin).
 pub fn SecureChatRole.save_contacts<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
     mut h: SecureChatRole<G, C, M, A, F, K, Q>) -> bool {
     let img: Vec<u8> = secure_chat_contacts_image(h.chat)
@@ -803,6 +807,10 @@ pub fn SecureChatRole.load_or_create_identity<G: meshblood.core.Rng, C: meshbloo
 // calls SecureChatNode.begin (or Dispatcher.begin) before this method.
 pub fn SecureChatRole.begin<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole>(
     mut h: SecureChatRole<G, C, M, A, F, K, Q>) {
+    // Upstream defines MAX_CONTACTS 100 before including BaseChatMesh.h; install that
+    // as the runtime slot capacity (8 anon + 100 permanent zeroed slots) before any
+    // contact loading or channel/identity work.
+    meshblood.core.BaseChatMesh.set_capacity(mut h.chat, SECURE_CHAT_MAX_CONTACTS)
     // IdentityStore::begin(): RP2040 creates the "/identity" directory.
     if h.identity_dir.starts_with("/") {
         let dir: str = h.identity_dir.clone()

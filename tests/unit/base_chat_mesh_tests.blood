@@ -1493,3 +1493,46 @@ test "base_chat_mesh: a pending direct ACK does not retry after the packet pool 
     meshblood.core.BaseChatMesh.flush_pending(mut n.host.role, mut n.host.mesh, mut n.d)
     assert n.host.role.mgr.out_packets.len() == 0u64
 }
+
+// ── runtime contact capacity (examples define MAX_CONTACTS 100) ───────────
+
+test "base_chat_mesh: set_capacity(100) gives 108 slots and holds 100 permanent contacts" {
+    let role = bcm_new_role(1u8)
+    assert(role.max_contacts == 32u64)
+    role.set_capacity(100u64)
+    assert(role.max_contacts == 100u64)
+    assert(role.contacts.len() == 108u64)
+    assert(role.num_contacts == 8i64 && role.get_num_contacts() == 0i64)
+    assert(role.get_total_contact_slots() == 8i64)
+
+    let i: u64 = 0u64
+    while i < 100u64 {
+        let c: meshblood.core.ContactInfo = bcm_contact_named(meshblood.core.ADV_TYPE_CHAT, 1700000000u32 + i.to_u32(), "C")
+        let pk: [u8; 32] = [0u8; 32]
+        pk[0u64] = 0x21u8
+        pk[1u64] = (i + 1u64).to_u8()
+        pk[2u64] = (i >> 8u64).to_u8()
+        c.id = meshblood.core.Identity.from_bytes(pk)
+        assert(role.add_contact(c))
+        i += 1u64
+    }
+    assert(role.num_contacts == 108i64 && role.get_num_contacts() == 100i64)
+    assert(role.get_total_contact_slots() == 108i64)
+
+    // full: no transient slots free (all type CHAT) and overwrite is disabled
+    let extra: meshblood.core.ContactInfo = bcm_contact_named(meshblood.core.ADV_TYPE_CHAT, 1800000000u32, "X")
+    assert(!role.add_contact(extra))
+    assert(role.allocate_contact_slot(false) == -1i64)
+    assert(role.num_contacts == 108i64)
+
+    // the contacts iterator walks the 100 permanent slots
+    let it: meshblood.core.ContactsIterator = role.start_contacts_iterator()
+    let dest: meshblood.core.ContactInfo = meshblood.core.ContactInfo.new()
+    let n: u64 = 0u64
+    while meshblood.core.has_next(mut it, role, mut dest) { n += 1u64 }
+    assert(n == 100u64)
+
+    // shrinking back to the header default restores the 40-slot table
+    role.set_capacity(32u64)
+    assert(role.contacts.len() == 40u64 && role.num_contacts == 8i64 && role.get_num_contacts() == 0i64)
+}

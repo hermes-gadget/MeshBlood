@@ -23,8 +23,8 @@
 //    cleared on entry to the direct-packet hooks.
 //
 // Arduino main.cpp (identity load, serial console, display/ethernet), the
-// physical filesystems, board attachDynamicPrefs and sensor initialisation are
-// M5 bindings or build-gated regions and are listed in the contract.
+// physical filesystems and sensor initialisation are platform bindings or build-gated
+// regions. The role calls the board's dynamic prefs seam at begin.
 //
 // The role uses SHA-256 for ACK hashes and pushes, and Mesh.create_* for signed
 // adverts, encrypted datagrams and transport scope codes; the M5 crypto
@@ -79,9 +79,11 @@ priv const ROOM_LPP_VOLTAGE: u8 = 116u8
 
 // ── Narrow platform seams (M5 binds these to MainBoard / SensorManager / radio driver) ──
 
-// The one extra MainBoard reading this role needs beyond CliBoard + StatsBoard.
+// MainBoard hooks beyond CliBoard + StatsBoard.
 pub trait RoomBoard {
     fn get_mcu_temperature(b: Self) -> f32;
+    // Receives the loaded custom ConfigSerializer text. Boards without dynamic prefs return true.
+    fn attach_dynamic_prefs(mut b: Self, prefs: str) -> bool;
 }
 
 // SensorManager::querySensors(perm_mask, telemetry): appends CayenneLPP entries for
@@ -754,7 +756,8 @@ pub fn RoomMesh.begin<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + 
     r.radio_driver.set_tx_power(radio.tx_power_dbm)
     let _ = r.radio_driver.set_rx_boosted_gain_mode(radio.rx_boosted_gain != 0u8)
 
-    // board.attachDynamicPrefs(_prefs.getCustom()) is a MainBoard binding (M5).
+    let custom: str = meshblood.core.cli_custom_prefs_text(mut r.prefs.custom)
+    let _ = r.board.attach_dynamic_prefs(custom)
     RoomMesh.update_advert_timer(mut r)
     RoomMesh.update_flood_advert_timer(mut r)
     let adc: f32 = r.prefs.power.adc_multiplier

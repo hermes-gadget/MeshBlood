@@ -1210,7 +1210,7 @@ with public fields `rng`, `clock`, `mgr`, `airtime` (inserted after `self_id`), 
   need mesh/dispatcher/RTC: `… (mut b, mut m: Mesh<T>, mut d: Dispatcher, …, mut rtc)` — callers
   pass disjoint fields (`n.host.role`, `n.host.mesh`, `n.d`, `n.rtc`).
 
-#### Slice 12b contract (folded from the worker draft, 2027-01-01)
+#### Slice 12b contract (folded from the worker draft, 2027-01-01; historical worker draft — the code, the controller integration notes below and docs/evidence logs are the verified contract, so the status lines inside this draft are superseded)
 
 ### Slice 12b — BaseChatMesh services, airtime, and outbound packets
 
@@ -1334,7 +1334,7 @@ Deviation note for the ledger: the receive path is synchronous like upstream exc
 the role originates inside a hook are queued and sent by `flush_pending` at the end of the same
 loop pass (upstream sends them immediately inside the hook).
 
-#### Slice 12c contract (folded from the worker draft, 2027-01-01)
+#### Slice 12c contract (folded from the worker draft, 2027-01-01; historical worker draft — the code, the controller integration notes below and docs/evidence logs are the verified contract, so the status lines inside this draft are superseded)
 
 # Slice 12c — BaseChatMesh receive path
 
@@ -1447,7 +1447,7 @@ All fields are public. `PendingPacketKind` variants:
 - Slice lengths replace C++ terminator writes, pointer/length pairs and mutable aliases. Empty/short slices and invalid indices/path encodings are guarded. The missing extended-attempt byte is zero instead of reading beyond plaintext. Path callbacks receive read-only paths/extra bytes; they can replace base behavior but cannot mutate Mesh's simultaneous view of those buffers. App callbacks cannot call inherited stateful helpers synchronously as in C++; an app must track state it needs or return/record decisions for the driver. Scope callbacks choose framing rather than directly own the packet. `MyMesh`, role-specific CLI permission decisions, listener/host forwarding, and connection event orchestration remain M4.
 - `tests/unit/base_chat_mesh_tests.blood`: 27 existing tests migrated to `MockApp`, plus 14 new tests. The signed advert and encrypted flood TXT_MSG fixtures run through `MockRadio` → `MeshNode.r#loop` → `Mesh` → the production BaseChatMesh hooks, and verify normalized storage/zero-hop sharing and the flushed encrypted PATH ACK respectively. Direct role tests cover transient promotion/replays, policy gates/full/overwrite, signed ACK and invalid TXT, both CLI subtypes with scoped flood, request FIFO/frozen path, path override and embedded ACK, standalone ACK retry, response override, group parsing, timer wrap, and failed allocation consuming the intent. Test fixtures use synthetic fixed seeds and mock services only. None was compiled or executed by the author.
 
-#### Slice 13 contract (folded from the worker draft, 2027-01-01)
+#### Slice 13 contract (folded from the worker draft, 2027-01-01; historical worker draft — the code, the controller integration notes below and docs/evidence logs are the verified contract, so the status lines inside this draft are superseded)
 
 # Slice 13 — `src/core/config_serializer.blood` (ConfigSerializer + DynamicConfigSerializer)
 
@@ -1795,7 +1795,7 @@ newline, dynamic values "11"/"Scott"/"333"/"56".
   pointer to any `KeyValueStore`.
 - Nothing in these files needs the network, hardware or platform services; only `Stream`.
 
-#### Slice 14 contract (folded from the worker draft, 2027-01-01)
+#### Slice 14 contract (folded from the worker draft, 2027-01-01; historical worker draft — the code, the controller integration notes below and docs/evidence logs are the verified contract, so the status lines inside this draft are superseded)
 
 # Slice 14 — `src/core/node_prefs.blood` (CommonRadioPrefs, CommonGpsPrefs, CompanionNodePrefs)
 
@@ -2295,7 +2295,7 @@ Read/write use `meshblood.core.MemoryStream` (slice 10): `np_reader` fills `inpu
   `NoFallback` and `std.text`/`std.num`.
 
 
-#### Slice 15 contract (folded from the worker draft, 2027-01-01)
+#### Slice 15 contract (folded from the worker draft, 2027-01-01; historical worker draft — the code, the controller integration notes below and docs/evidence logs are the verified contract, so the status lines inside this draft are superseded)
 
 # Slice 15 — M3 helper modules: ClientACL, ReplyEchoGuard, StatsFormatHelper, TransportKeyStore, RegionMap
 
@@ -2884,7 +2884,7 @@ Blood shape (no inheritance, no pointers, no raw char*):
   file handles that does not need hardware (ver, board, role, prefs, set/get key cases, region
   cases, ACL cases, advert data length/type), prefs load/save round trip, buildAdvertData.
 
-#### Slice 16 contract (folded from the worker draft, 2027-01-01)
+#### Slice 16 contract (folded from the worker draft, 2027-01-01; historical worker draft — the code, the controller integration notes below and docs/evidence logs are the verified contract, so the status lines inside this draft are superseded)
 
 # Slice 16: CommonCLI, CLI prefs, radio/GPS commands, and float formatting
 
@@ -3318,7 +3318,7 @@ pub fn txtdata_vectors() -> Vec<TxtDataVector>
   `MAX_FRAME_SIZE = 176` (+4 transport-code bytes upstream note).
 - Tests: `tests/unit/interfaces_tests.blood` 2 (dummy listener + dummy serial framing).
 
-#### Slice 18 contract (folded from the worker draft, 2027-01-01)
+#### Slice 18 contract (folded from the worker draft, 2027-01-01; historical worker draft — the code, the controller integration notes below and docs/evidence logs are the verified contract, so the status lines inside this draft are superseded)
 
 > Controller note: the modules live in namespace `meshblood.core` (the worker draft and its tests said `meshblood.roles`; renamed so core types resolve without qualification). Controller fixes: generic role structs declare `+ Discard` on their type parameters (struct headers do not get it implicitly); duplicate REQ_TYPE_*/RESP_SERVER_LOGIN_OK constants removed from repeater (reused from base_chat_mesh.blood); explicit `.clone()`s for moved values; `mut r` on format_neighbors_reply; RepeaterCliFlags struct replacing two bool params; test expectations corrected against upstream (path_len zero-hop encoding, rate limiter initial window [0, secs), CayenneLPP addVoltage truncation 4.2f*100=419, telemetry order voltage/sensors/temp, fromHex("zz")=zeros, "get acl" fallthrough to CommonCLI "??: acl", uptime from loop-accumulated uptime_millis, ACL 6-byte pubkey prefix bytes).
 
@@ -3360,7 +3360,7 @@ The controller must run the host tests before folding this contract into the mai
 `tests/unit/companion_mesh_tests.blood` contains 17 source-derived tests, including a real `MeshNode` receive test, the companion Dispatcher adapter with a `StaticPoolPacketManager`, settings and mailbox frame bytes, storage restart/migration, advert fields, replay permission, scope, and separate timeout/retransmit cases. No Blood compiler, build, tests, oracle, RF, network, or hardware ran in the worker. Static comparison found no differences in the numeric wire constants. Controller should run the scoped unit file and the full suite, then add pinned differential traces for command responses, channel/offline frames, ACK sequence, and store interoperability before a parity sign-off.
 
 
-#### Slice 19 contract (folded from the worker draft, 2027-01-01)
+#### Slice 19 contract (folded from the worker draft, 2027-01-01; historical worker draft — the code, the controller integration notes below and docs/evidence logs are the verified contract, so the status lines inside this draft are superseded)
 
 > Controller note: the modules live in namespace `meshblood.core` (the worker draft and its tests said `meshblood.roles`; renamed so core types resolve without qualification). Controller fixes: generic role structs declare `+ Discard` on their type parameters (struct headers do not get it implicitly); duplicate REQ_TYPE_*/RESP_SERVER_LOGIN_OK constants removed from repeater (reused from base_chat_mesh.blood); explicit `.clone()`s for moved values; `mut r` on format_neighbors_reply; RepeaterCliFlags struct replacing two bool params; test expectations corrected against upstream (path_len zero-hop encoding, rate limiter initial window [0, secs), CayenneLPP addVoltage truncation 4.2f*100=419, telemetry order voltage/sensors/temp, fromHex("zz")=zeros, "get acl" fallthrough to CommonCLI "??: acl", uptime from loop-accumulated uptime_millis, ACL 6-byte pubkey prefix bytes).
 
@@ -3563,7 +3563,7 @@ with zeroed dispatcher stats (stats-* commands are serial-only upstream, gated o
 - Arduino/SPIFFS/LittleFS/InternalFS specifics, `Serial`, display and `main.cpp`: M5.
 - `MESH_DEBUG*` prints: omitted, as elsewhere in the translation.
 
-## Tests (`tests/unit/repeater_mesh_tests.blood`, 20)
+## Tests (`tests/unit/repeater_mesh_tests.blood`, 24) — historical count 20 in the worker draft; controller run has 24
 
 `repeater:` RateLimiter window; advert bytes (type/name/lat-lon, pubkey prefix, allocation);
 constructor defaults + ver/role/board CLI; allow_packet_forward (scope NULL, disable_fwd, hop
@@ -3582,7 +3582,7 @@ persistence across `begin`; MeshNode + MockRadio end-to-end (flood advert → ne
 queued with self hash). All inputs are synthetic seeds and mock services. None was compiled or
 executed by the author.
 
-#### Slice 20 contract (folded from the worker draft, 2027-01-01)
+#### Slice 20 contract (folded from the worker draft, 2027-01-01; historical worker draft — the code, the controller integration notes below and docs/evidence logs are the verified contract, so the status lines inside this draft are superseded)
 
 # Slice 20 draft — simple_room_server application role
 
@@ -3873,7 +3873,7 @@ author.
 - No Blood compiler, tests, oracle, RF, network, or hardware ran in the worker.
 
 
-#### Slice 21 contract (folded from the worker draft, 2027-01-01)
+#### Slice 21 contract (folded from the worker draft, 2027-01-01; historical worker draft — the code, the controller integration notes below and docs/evidence logs are the verified contract, so the status lines inside this draft are superseded)
 
 # Slice 21 contract — kiss_modem application role
 
@@ -4193,7 +4193,7 @@ UART. Set the radio's RX-boost callback capability (`rx_boosted_gain_supported`)
 - kiss_modem_tests.blood: `200i8` is out of i8 range; upstream passes int8_t rssi (-56 == byte 0xC8).
 - Ledger: role MyMesh entries for companion/repeater/room stay `inventoried` (destination, tests and evidence filled) because optional build-flag/board regions are deferred (listed in each entry's notes); only files translated in full take `host verified`.
 
-#### Slice 22 contract (folded from the worker draft, 2027-01-01)
+#### Slice 22 contract (folded from the worker draft, 2027-01-01; historical worker draft — the code, the controller integration notes below and docs/evidence logs are the verified contract, so the status lines inside this draft are superseded)
 
 # Slice 22 contract — simple_sensor application role
 
@@ -4546,7 +4546,7 @@ author.
 - No Blood compiler, tests, oracle, RF, network, or hardware ran in the worker.
 
 
-#### Slice 23 contract (folded from the worker draft, 2027-01-01)
+#### Slice 23 contract (folded from the worker draft, 2027-01-01; historical worker draft — the code, the controller integration notes below and docs/evidence logs are the verified contract, so the status lines inside this draft are superseded)
 
 # Slice 23 contract draft — `simple_secure_chat` application role
 
@@ -5024,3 +5024,106 @@ The controller compiles the crate and runs the unit suite; expected evidence pat
 
 - sensor_mesh.blood: `sensor_calc_great_arc_meters` returns f32 (converts the f64 body); `save_regions` takes `mut r`; `process_alerts` clones the trigger before storing it and reloads the client; SUBSCRIBE now stores `push_tag` before the validity check (upstream memcpy order, kept on the error path); test fixes: `region` is a keyword (renamed `rgn`), second MockRng draw gives multiplier 5 (direct retransmit delay 1200).
 - secure_chat_tests.blood: send/direct timeout expectations derive from the composed packet's raw length while route bits are still 0 (TRANSPORT_FLOOD, hasTransportCodes adds 4 -> raw 26, air 52, est 1332/1062); AdvertTimeHelper prints minutes from 60 s ("1 mins ago", "10 mins ago", anon "- 18 mins ago"); the decrypted group plaintext is padded to the 16-byte block (32 bytes, text NUL-terminated at 22); secure_atof masks digit bytes `& 127` to satisfy the unsafe_text_push_byte lint.
+## Controller contract update — M4 review 1 fixes (authoritative over the folded drafts)
+
+Where this section contradicts a folded worker draft (slice 18 deviation list, slice 19 guarded
+regions, slice 21/22/23 deviation lists, secure-chat D15, the sensor main.cpp notes), **this
+section wins**; the drafts are historical documents kept for provenance.
+
+### Shared BaseChatMesh contact capacity (src/core/base_chat_mesh.blood)
+
+Upstream `MAX_CONTACTS` is a preprocessor macro: `BaseChatMesh.h` defaults it to 32, but both chat
+examples define `MAX_CONTACTS 100` **before** including `BaseChatMesh.h` (companion
+`MyMesh.h:57-69`, secure chat `main.cpp:39-43`). Blood has no preprocessor, so the capacity is a
+runtime field:
+
+- `BaseChatMesh.max_contacts: u64` (public; constructor default `MAX_CONTACTS` = 32, the header
+  default, so upstream header-default unit tests are unchanged).
+- `BaseChatMesh.set_capacity(mut b: BaseChatMesh<G, C, M, A, P>, capacity: u64)` resets the slot
+  table to `MAX_ANON_CONTACTS + capacity` zeroed slots with `num_contacts = MAX_ANON_CONTACTS` and
+  records `max_contacts`.
+- `reset_contacts`, `allocate_contact_slot` and `add_contact` use `m.max_contacts` (anon slots stay
+  `MAX_ANON_CONTACTS` = 8). `base_chat_mesh_tests.blood` adds a capacity-100 test (108 slots, 100
+  permanent contacts, 101st rejected, iterator over 100, shrink back to 40).
+
+### companion_radio (src/roles/companion_data_store.blood, companion_mesh.blood)
+
+- `COMPANION_MAX_CONTACTS: u64 = 100`; `CompanionRole` calls `BaseChatMesh.set_capacity(…, 100)`
+  before prefs/contacts/channels load. `RESP_CODE_DEVICE_INFO` advertises capacity
+  `max_contacts / 2` = **50** (upstream `MAX_CONTACTS / 2` of 100).
+- `CompanionPlatform.get_adc_multiplier(p: Self) -> f32` returns the effective board multiplier;
+  `get adc.multiplier` replies `Error: unsupported` for 0.0 else `> %.3f` (ties-to-even 3dp via
+  `std.text.push_f32_ties_even`); `set adc.multiplier` success replies `OK - using default board
+  multiplier` for 0, else `OK - multiplier set to %.3f`, failure `Error: unsupported`; bounds
+  `Error, must be from 0 to 10`. `get tz.offset` reproduces upstream
+  `(q == (int)q && ((int)q & 1)) ? "> %.2f" : "> %.1f"` with `q = tz*4`.
+- `CompanionPlatform.attach_dynamic_prefs(mut p: Self, prefs: str) -> bool` is called at the
+  upstream begin site after radio parameters with the serialized custom prefs text.
+- Rescue CLI (`CompanionNode.feed_rescue`) now mirrors upstream `checkCLIRescueCmd`: an
+  `[u8; 80]` line buffer (`rescue_line`, 78 characters max: the 79th byte is replaced by the CR),
+  echo of every consumed byte via `rescue_write([u8])`, LF ignored, CR or a full buffer completes
+  the line. Dispatch order: app CLI (with upstream `xx|` correlation-prefix reflection; a handled
+  command prints `  <prefix><reply>` and suppresses filesystem builtins) -> `rebuild` / `erase`
+  (`format_filesystem`, rebuild re-saves identity/prefs/contacts/channels) -> `ls` -> `cat` ->
+  `rm` -> the CLI reboot tier (via the CLI dispatch's platform reboot) -> `  Error: unknown command`.
+  `ls`/`cat` match by upstream `memcmp` prefixes (2/3 bytes); `rm` requires `rm `. `ls` and `rm`
+  accept an unqualified path (primary volume); only `cat` requires a `UserData/` or `ExtraFS/`
+  prefix (`Invalid path provided, must start with UserData/ or ExtraFS/`); `rm` rejects empty or
+  `/` with `Invalid path provided`; listing lines are `Listing files in %s\n`,
+  `[dir]  UserData%s/%s\n` / `[file] UserData%s/%s (%d bytes)\n` (and `ExtraFS` for the secondary
+  volume, which `ls` also lists when the path is empty or `/`); `cat` prints uppercase hex + `\n`;
+  `rm` replies `File removed` / `Failed to remove file`. `CompanionFileOps` gains
+  `list_dir(path, secondary) -> Vec<CompanionDirEntry>` (name, is_dir, size),
+  `read_whole_file(path, secondary) -> Option<Vec<u8>>` and `remove_file(path, secondary) -> bool`.
+- Supersedes: slice 18 "32 vs 100" parity gap, "rescue incomplete", ADC/TZ unresolved differential
+  notes, and the `CompanionFileOps` method list in the folded draft.
+
+### simple_repeater (src/roles/repeater_mesh.blood) and room server (src/roles/room_mesh.blood)
+
+- `RepeaterBridge` trait (`begin`, `end`, `send_packet(pkt: Packet)`, `r#loop`, `is_running`) plus
+  `NullBridge`; `RepeaterMesh.new_with_bridge(…, bridge, bridge_kind)` injects a transport and the
+  compile-time bridge kind (`REPEATER_BRIDGE_UART = 0x01`, `REPEATER_BRIDGE_ESPNOW = 0x03`; kind 0
+  = no bridge compiled in). Wiring follows upstream: `begin` starts the bridge when
+  `bridge_enabled`; `RepeaterHost.r#loop` runs the bridge loop before dispatch; `log_rx` forwards
+  to the bridge when `bridge_pkt_src == 1`, `log_tx` when `bridge_pkt_src == 0`; `has_pending_work`
+  is true while the bridge is running; the anon clock feature byte ORs `bridge_kind` (0x01/0x03)
+  and `0x80` when `disable_fwd`. `RepeaterCli` records `bridge_state: Option<bool>` /
+  `restart_bridge`; `apply_cli` applies them (no-op when the state already matches; restart = end
+  then begin).
+- `RepeaterRadioDriver.config_side_detectors(mut d, sfs: [u8], num: u8, bw: f32) -> bool`: the
+  `set extra.sf` callback args are recorded by `RepeaterCli` and applied in `apply_cli`; only a
+  true result updates `prefs.extra_sf` (upstream CommonCLI rule) and marks prefs dirty.
+- `RepeaterBoard.attach_dynamic_prefs(mut b: Self, prefs: str) -> bool` and
+  `RoomBoard.attach_dynamic_prefs` are called in `begin` with the serialized custom prefs text.
+- Physical RS232/ESP-NOW transports, LR2021 side-detector hardware drivers and board dynamic-prefs
+  behaviour remain M6/M5 platform bindings; the role-side behaviour is now exercised through mocks.
+
+### simple_sensor (src/roles/sensor_mesh.blood, sensor_app.blood)
+
+- `SensorMesh` gains a generic app type `P: SensorApp` (struct header `+ Discard`). `SensorApp`
+  trait: `on_sensor_data_read(mut a, battery_voltage: f32, now: u32, mut alerts: SensorAlerts)`,
+  `query_series_data(a, now, start_secs_ago, end_secs_ago, mut dest: [MinMaxAvg]) -> u64`,
+  `handle_custom_command(mut a, sender_timestamp, command) -> Option<str>`; `NoSensorApp` is the
+  no-op default for mechanism-only tests. `SensorAlerts` owns trigger handles (`new_trigger`,
+  `trigger_active`, `alert_if`, `process_alerts`) so the app never borrows the role.
+- Loop order matches upstream `SensorMesh.cpp:1171-1179`: subscriber delta pushes ->
+  `app.on_sensor_data_read(...)` -> `process_alerts` once per pass. `GET_AVG_MIN_MAX` calls
+  `app.query_series_data`; custom commands call `app.handle_custom_command`.
+- `sensor_app.blood` (`SensorAppState`) is the upstream `simple_sensor/main.cpp` `MyMesh` subclass:
+  `TimeSeriesData(12*24, 5*60)` battery series sampled at each poll; `alert_if` critical
+  (`batt < 3.4`, HIGH, "Battery is critical!") then low (`batt < 3.6`, LOW, "Battery is low");
+  `query_series_data` returns one entry (`TELEM_CHANNEL_SELF`, `LPP_VOLTAGE`); custom command
+  `magic` -> `**Magic now done**`. `SensorConsole` provides the upstream 160-byte serial framing
+  (LF ignored, CR terminates, buffer-full replaces byte 158 with CR) with `format_reply` (`  -> `).
+  UART/board bindings stay M5.
+- Supersedes: slice 22 "driver runs onSensorDataRead after r#loop" and "main.cpp is M5 board only"
+  statements.
+
+### Architecture wording (M4 review N1)
+
+Companion, repeater, room, sensor and secure-chat roles implement `MeshHooks + HostServices`; KISS
+implements the default `MeshHooks` only (standalone modem, no `HostServices`). Pending intents are
+flushed by the driver, not inside `r#loop`: `RepeaterHost.r#loop` runs
+`poll_bridge -> sync_radio -> Dispatcher.r#loop -> loop_after_dispatch -> flush`; `RoomMesh.r#loop`
+and `SensorMesh.r#loop` are followed by an explicit `flush` call from the driver; companion and
+secure-chat drivers flush inside their node loops (see their driver functions).

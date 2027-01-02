@@ -1,0 +1,109 @@
+// Host-testable application policy and serial framing from examples/simple_sensor/main.cpp.
+// Upstream MyMesh owns two Trigger objects. SensorAppState instead owns their stable
+// handles, allocated once on its first poll from the role's SensorAlerts. The callback
+// sets or clears the conditions through SensorAlerts.alert_if; SensorMesh still owns
+// the queue, retries and ACK handling. The app does not borrow SensorMesh or send packets.
+// Actual UART, board setup, filesystem mounting and hardware loop bindings stay external.
+namespace meshblood.core;
+
+pub struct SensorAppState {
+    pub battery_data: TimeSeriesData,
+    pub low_batt: i64,
+    pub critical_batt: i64,
+}
+
+pub fn SensorAppState.new() -> SensorAppState {
+    SensorAppState {
+        battery_data: TimeSeriesData.new(12u64 * 24u64, 5u32 * 60u32),
+        low_batt: -1i64,
+        critical_batt: -1i64,
+    }
+}
+
+impl SensorApp for SensorAppState {
+    fn on_sensor_data_read(mut a: Self, battery_voltage: f32, now: u32, mut alerts: SensorAlerts) {
+        TimeSeriesData.record_data(mut a.battery_data, now, battery_voltage)
+        if a.critical_batt < 0i64 {
+            a.critical_batt = SensorAlerts.new_trigger(mut alerts)
+        }
+        if a.low_batt < 0i64 {
+            a.low_batt = SensorAlerts.new_trigger(mut alerts)
+        }
+        // Keep upstream's ordering: if both thresholds are crossed in this poll,
+        // the critical task is appended before the low task.
+        SensorAlerts.alert_if(mut alerts, a.critical_batt, battery_voltage < 3.4f32,
+            SENSOR_HIGH_PRI_ALERT, "Battery is critical!")
+        SensorAlerts.alert_if(mut alerts, a.low_batt, battery_voltage < 3.6f32,
+            SENSOR_LOW_PRI_ALERT, "Battery is low")
+    }
+
+    fn query_series_data(a: Self, now: u32, start_secs_ago: u32, end_secs_ago: u32, mut dest: [MinMaxAvg]) -> u64 {
+        if dest.len() == 0u64 {
+            return 0u64
+        }
+        dest[0u64] = TimeSeriesData.calc_min_max_avg(a.battery_data, now, start_secs_ago, end_secs_ago,
+            SENSOR_TELEM_CHANNEL_SELF, SENSOR_LPP_VOLTAGE)
+        1u64
+    }
+
+    fn handle_custom_command(mut a: Self, sender_timestamp: u32, command: str) -> Option<str> {
+        let _ = a
+        let _ = sender_timestamp
+        if command == "magic" {
+            return Option.Some("**Magic now done**")
+        }
+        Option.None
+    }
+}
+
+pub struct SensorConsole {
+    priv command: [u8; 160],
+}
+
+pub fn SensorConsole.new() -> SensorConsole {
+    SensorConsole { command: [0u8; 160] }
+}
+
+pub struct SensorConsoleRead {
+    // The caller consumes and echoes exactly this prefix of the input, including LF.
+    pub consumed: u64,
+    pub command: Option<str>,
+}
+
+// One main.cpp serial loop pass. Input is the currently available bytes; leave the
+// suffix unread for the next pass. Upstream checks for trailing CR after draining
+// available bytes, not on each byte. A full buffer forces CR over its last byte,
+// leaving 158 command bytes and a NUL terminator.
+pub fn SensorConsole.read(mut s: SensorConsole, input: [u8]) -> SensorConsoleRead {
+    let len: u64 = sensor_c_byte_len(s.command)
+    let consumed: u64 = 0u64
+    while consumed < input.len() && len < 159u64 {
+        let b: u8 = input[consumed]
+        consumed += 1u64
+        if b != 10u8 {
+            s.command[len] = b
+            len += 1u64
+            s.command[len] = 0u8
+        }
+    }
+    if len == 159u64 {
+        s.command[158u64] = 13u8
+    }
+    if len > 0u64 && s.command[len - 1u64] == 13u8 {
+        s.command[len - 1u64] = 0u8
+        let n: u64 = sensor_c_byte_len(s.command)
+        // The Blood CLI expects text. Invalid UTF-8 is echoed but not dispatched.
+        let command: Option<str> = try {
+            Option.Some(std.text.from_utf8_slice(s.command[0u64..n])?)
+        } catch { std.Malformed { .. } => Option.None }
+        s.command[0u64] = 0u8
+        return SensorConsoleRead { consumed: consumed, command: command }
+    }
+    SensorConsoleRead { consumed: consumed, command: Option.None }
+}
+
+// Pass a completed command to SensorMesh.handle_command with sender timestamp 0;
+// write this line only if there was a reply (Arduino Serial.println adds CR/LF).
+pub fn SensorConsole.format_reply(reply: str) -> str {
+    if reply == "" { "" } else { "  -> $reply\r\n" }
+}

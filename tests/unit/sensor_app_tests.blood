@@ -1,0 +1,209 @@
+// Integration tests for examples/simple_sensor/main.cpp's production SensorAppState.
+// Reuse the sensor role's platform doubles; battery policy is never registered by a test.
+namespace meshblood.tests;
+
+priv fn sm_app_rig() -> SmRig<meshblood.core.SensorAppState> {
+    sm_rig_with_app(move SmTestFs.new(), "/identity", move meshblood.core.SensorAppState.new())
+}
+
+priv fn sm_app_poll(mut rig: SmRig<meshblood.core.SensorAppState>, after_secs: u32, batt_mv: u16) -> bool {
+    rig.role.rtc.now += after_secs
+    rig.role.clock.now += after_secs.to_u64() * 1000u64
+    rig.role.board.batt_mv = batt_mv
+    meshblood.core.SensorMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
+}
+
+priv fn sm_app_ack(mut rig: SmRig<meshblood.core.SensorAppState>, trigger: i64, attempt: u64) {
+    let expected: u32 = rig.role.alerts.triggers[trigger.to_u64()].expected_acks[attempt]
+    assert(expected != 0u32)
+    let ack: meshblood.core.Packet = sm_packet(meshblood.core.ROUTE_TYPE_DIRECT, meshblood.core.PAYLOAD_TYPE_ACK, 0u16)
+    meshblood.core.SensorMesh.recv_ack(mut rig.role, mut ack, expected)
+    assert(meshblood.core.Packet.is_marked_do_not_retransmit(ack))
+    assert(rig.role.alerts.triggers[trigger.to_u64()].attempt == 4u8)
+    assert(rig.role.alerts.triggers[trigger.to_u64()].send_expiry == 0u32)
+}
+
+priv fn sm_app_assert_alert(send: meshblood.core.SensorSend, attempt: u8, message: str) {
+    assert(send.kind == meshblood.core.SensorSendKind.Datagram)
+    assert(send.typ == meshblood.core.PAYLOAD_TYPE_TXT_MSG)
+    assert(send.data.len() == 5u64 + message.len())
+    assert(send.data[4u64] == ((meshblood.core.TXT_TYPE_PLAIN << 2u8) | attempt))
+    let body: str = std.text.from_utf8_slice(send.data.view_of()[5u64..send.data.len()]) ?? ""
+    assert(body == message)
+}
+
+test "sensor app: battery samples wrap at 24 hours and answer AVG_MIN_MAX" {
+    let rig = sm_app_rig()
+    let reader: i64 = sm_add_client(mut rig, 0x21u8, meshblood.core.PERM_ACL_READ_ONLY)
+    assert(rig.role.app.battery_data.data.len() == 288u64)
+    assert(rig.role.app.battery_data.interval_secs == 300u32)
+
+    assert(sm_app_poll(mut rig, 0u32, 4750u16))
+    let first_at: u32 = rig.role.rtc.now
+    assert(rig.role.app.battery_data.data[0u64] == 4.75f32)
+    assert(sm_app_poll(mut rig, 60u32, 4250u16))   // sensor poll, but too soon for a new sample
+    assert(rig.role.app.battery_data.next == 1u64)
+    assert(rig.role.app.battery_data.last_timestamp == first_at)
+    assert(sm_app_poll(mut rig, 240u32, 3750u16)) // exactly 300 seconds after the first sample
+    assert(rig.role.app.battery_data.data[1u64] == 3.75f32)
+    let i: u64 = 2u64
+    while i < 288u64 {
+        assert(sm_app_poll(mut rig, 300u32, 4000u16))
+        i += 1u64
+    }
+    assert(rig.role.app.battery_data.next == 0u64)
+    assert(sm_app_poll(mut rig, 300u32, 4500u16))
+    assert(rig.role.rtc.now - first_at == 86400u32)
+    assert(rig.role.app.battery_data.next == 1u64)
+    assert(rig.role.app.battery_data.data[0u64] == 4.5f32) // replaced 4.75 V
+    assert(rig.role.app.battery_data.data[1u64] == 3.75f32)
+
+    // Window [0, 600) contains 4.50 and 4.00, not the third (exactly 600 seconds old).
+    let payload: [u8; 10] = [88u8, 2u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let out: Vec<u8> = meshblood.core.SensorMesh.handle_request(mut rig.role, reader, 0x44332211u32,
+        meshblood.core.SENSOR_REQ_TYPE_GET_AVG_MIN_MAX, payload, meshblood.core.REGION_REF_NONE)
+    assert(out.len() == 16u64)
+    assert(out[0u64] == 0x11u8 && out[3u64] == 0x44u8)
+    let now: [u8; 4] = sm_u32_bytes(rig.role.rtc.now)
+    assert(out[4u64] == now[0u64] && out[5u64] == now[1u64] && out[6u64] == now[2u64] && out[7u64] == now[3u64])
+    assert(out[8u64] == meshblood.core.SENSOR_TELEM_CHANNEL_SELF)
+    assert(out[9u64] == meshblood.core.SENSOR_LPP_VOLTAGE)
+    assert(out[10u64] == 1u8 && out[11u64] == 144u8) // min: 400
+    assert(out[12u64] == 1u8 && out[13u64] == 194u8) // max: 450
+    assert(out[14u64] == 1u8 && out[15u64] == 169u8) // avg: 425
+}
+
+test "sensor app: low sends after subscriber push; critical ACK advances to the next client" {
+    let rig = sm_app_rig()
+    let admin: u8 = meshblood.core.PERM_ACL_ADMIN
+    let lo: u8 = meshblood.core.SENSOR_PERM_RECV_ALERTS_LO
+    let hi: u8 = meshblood.core.SENSOR_PERM_RECV_ALERTS_HI
+    let first: i64 = sm_add_client(mut rig, 0x21u8, admin | lo | hi)
+    // Voltage as seen by the app is the LPP value, quantised to hundredths.
+    assert(sm_app_poll(mut rig, 0u32, 3601u16)) // 3.60 V: neither trigger
+    let low: i64 = rig.role.app.low_batt
+    let critical: i64 = rig.role.app.critical_batt
+    assert(low >= 0i64 && critical >= 0i64 && low != critical)
+    assert(rig.role.alerts.tasks.len() == 0u64)
+    assert(rig.role.pending_sends.len() == 0u64)
+
+    let home: i64 = meshblood.core.RegionMap.put_region(mut rig.role.region_map, "Home", 0u16)
+    let entry: meshblood.core.RegionEntry = meshblood.core.RegionMap.entry_of(rig.role.region_map, home)
+    let c: meshblood.core.ClientInfo = rig.role.acl.clients[first.to_u64()]
+    c.extra.sensor.scope_region_id = entry.id
+    c.extra.sensor.expiry_timestamp = rig.role.rtc.now + 600u32
+    c.extra.sensor.min_deltas_len = 4u8
+    c.extra.sensor.min_deltas[0u64] = 1u8
+    c.extra.sensor.min_deltas[1u64] = 103u8  // temperature
+    c.extra.sensor.min_deltas[3u64] = 5u8    // 0.5 C minimum delta
+    c.extra.sensor.prev_telem[0u64] = 1u8
+    c.extra.sensor.prev_telem[1u64] = 103u8
+    c.extra.sensor.prev_telem[3u64] = 250u8  // 25.0 C baseline
+    rig.role.acl.clients[first.to_u64()] = c
+    rig.role.board.temp = 30.0f32
+
+    assert(sm_app_poll(mut rig, 60u32, 3401u16)) // 3.40 V: low only, not critical
+    assert(rig.role.alerts.tasks.len() == 1u64 && rig.role.alerts.tasks[0u64] == low)
+    assert(meshblood.core.SensorMesh.trigger_active(rig.role, low))
+    assert(!meshblood.core.SensorMesh.trigger_active(rig.role, critical))
+    assert(rig.role.alerts.triggers[low.to_u64()].pri == meshblood.core.SENSOR_LOW_PRI_ALERT)
+    assert(rig.role.pending_sends.len() == 2u64) // not a second process_alerts call
+    assert(rig.role.pending_sends[0u64].typ == meshblood.core.PAYLOAD_TYPE_RESPONSE)
+    sm_app_assert_alert(rig.role.pending_sends[1u64], 3u8, "Battery is low")
+    meshblood.core.SensorMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.mgr.out_packets.len() == 2u64)
+
+    sm_app_ack(mut rig, low, 3u64)
+    assert(!sm_app_poll(mut rig, 0u32, 3401u16))
+    assert(rig.role.alerts.tasks.len() == 0u64)
+    assert(meshblood.core.SensorMesh.trigger_active(rig.role, low)) // still latched
+    assert(rig.role.pending_sends.len() == 0u64)
+
+    let second: i64 = sm_add_client(mut rig, 0x22u8, admin | hi)
+    assert(sm_app_poll(mut rig, 60u32, 3300u16))
+    assert(rig.role.alerts.tasks.len() == 1u64 && rig.role.alerts.tasks[0u64] == critical)
+    assert(meshblood.core.SensorMesh.trigger_active(rig.role, critical))
+    assert(rig.role.alerts.triggers[critical.to_u64()].pri == meshblood.core.SENSOR_HIGH_PRI_ALERT)
+    assert(rig.role.alerts.triggers[critical.to_u64()].curr_contact_idx == first)
+    assert(rig.role.pending_sends.len() == 1u64)
+    sm_app_assert_alert(rig.role.pending_sends[0u64], 0u8, "Battery is critical!")
+    meshblood.core.SensorMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.mgr.out_packets.len() == 3u64)
+
+    sm_app_ack(mut rig, critical, 0u64)
+    assert(!sm_app_poll(mut rig, 0u32, 3300u16)) // ACK does not need another sensor poll
+    assert(rig.role.alerts.triggers[critical.to_u64()].curr_contact_idx == second)
+    assert(rig.role.pending_sends.len() == 1u64)
+    sm_app_assert_alert(rig.role.pending_sends[0u64], 0u8, "Battery is critical!")
+    assert(rig.role.pending_sends[0u64].dest.pub_key[0u64] == 0x22u8)
+    meshblood.core.SensorMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.mgr.out_packets.len() == 4u64)
+
+    sm_app_ack(mut rig, critical, 0u64)
+    assert(!sm_app_poll(mut rig, 0u32, 3300u16))
+    assert(rig.role.alerts.tasks.len() == 0u64)
+    assert(meshblood.core.SensorMesh.trigger_active(rig.role, critical))
+    assert(sm_app_poll(mut rig, 60u32, 3601u16))
+    assert(!meshblood.core.SensorMesh.trigger_active(rig.role, low))
+    assert(!meshblood.core.SensorMesh.trigger_active(rig.role, critical))
+    assert(rig.role.pending_sends.len() == 0u64)
+}
+
+test "sensor app: a critical poll arms both; recovery cancels before an expired retry" {
+    let rig = sm_app_rig()
+    let _ = sm_add_client(mut rig, 0x21u8, meshblood.core.PERM_ACL_READ_ONLY
+        | meshblood.core.SENSOR_PERM_RECV_ALERTS_LO | meshblood.core.SENSOR_PERM_RECV_ALERTS_HI)
+    assert(sm_app_poll(mut rig, 0u32, 3300u16))
+    let critical: i64 = rig.role.app.critical_batt
+    let low: i64 = rig.role.app.low_batt
+    assert(rig.role.alerts.tasks.len() == 2u64)
+    assert(rig.role.alerts.tasks[0u64] == critical && rig.role.alerts.tasks[1u64] == low)
+    assert(rig.role.pending_sends.len() == 1u64)
+    sm_app_assert_alert(rig.role.pending_sends[0u64], 0u8, "Battery is critical!")
+    meshblood.core.SensorMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+
+    // Sixty seconds later the un-ACKed critical retry is due. The poll clears both
+    // alerts before the queue is serviced, so there is no stale retry or low send.
+    assert(sm_app_poll(mut rig, 60u32, 4000u16))
+    assert(rig.role.alerts.tasks.len() == 0u64)
+    assert(!meshblood.core.SensorMesh.trigger_active(rig.role, critical))
+    assert(!meshblood.core.SensorMesh.trigger_active(rig.role, low))
+    assert(rig.role.pending_sends.len() == 0u64)
+    assert(rig.role.mgr.out_packets.len() == 1u64)
+}
+
+test "sensor app: serial magic replies through the role command hook" {
+    let rig = sm_app_rig()
+    let console = meshblood.core.SensorConsole.new()
+    let part: [u8; 3] = [109u8, 97u8, 10u8] // ma + LF
+    let first = meshblood.core.SensorConsole.read(mut console, part)
+    assert(first.consumed == part.len()) // the board echoes all consumed bytes, including LF
+    assert(first.command.is_none())
+    let last: [u8; 5] = [103u8, 105u8, 99u8, 13u8, 10u8] // gic + CR/LF
+    let line = meshblood.core.SensorConsole.read(mut console, last)
+    assert(line.consumed == last.len())
+    let command: str = line.command ?? ""
+    assert(command == "magic")
+    let reply: str = meshblood.core.SensorMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, command)
+    assert(reply == "**Magic now done**")
+    assert(meshblood.core.SensorConsole.format_reply(reply) == "  -> **Magic now done**\r\n")
+    assert(meshblood.core.SensorConsole.format_reply("") == "")
+    let unknown: str = meshblood.core.SensorMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 1u32, "MAGIC")
+    assert(unknown == "Unknown command")
+}
+
+test "sensor app: full serial buffer dispatches 158 bytes and leaves unread input" {
+    let console = meshblood.core.SensorConsole.new()
+    let input: [u8; 160] = [97u8; 160]
+    input[158u64] = 88u8 // overwritten by forced CR in the command, but still echoed
+    input[159u64] = 13u8 // remains unread until the next pass
+    let line = meshblood.core.SensorConsole.read(mut console, input)
+    assert(line.consumed == 159u64)
+    let command: str = line.command ?? ""
+    assert(command.len() == 158u64)
+    assert(!command.contains("X"))
+    let next = meshblood.core.SensorConsole.read(mut console, input[159u64..160u64])
+    assert(next.consumed == 1u64)
+    assert(next.command.is_some())
+    assert((next.command ?? "not empty") == "")
+}

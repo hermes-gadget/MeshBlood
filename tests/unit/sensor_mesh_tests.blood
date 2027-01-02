@@ -422,28 +422,32 @@ priv fn sm_self_id() -> meshblood.core.LocalIdentity {
     id
 }
 
-priv struct SmRig {
-    pub role: meshblood.core.SensorMesh<SmTestFs, SmTestBoard, SmTestSensors, SmTestRtc, MockRng, MockClock, MockManager, SmTestAirtime, SmTestRadio>,
+priv struct SmRig<P: meshblood.core.SensorApp + Discard> {
+    pub role: meshblood.core.SensorMesh<SmTestFs, SmTestBoard, SmTestSensors, SmTestRtc, MockRng, MockClock, MockManager, SmTestAirtime, SmTestRadio, P>,
     pub mesh: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables>,
     pub d: meshblood.core.Dispatcher,
 }
 
-priv fn sm_rig_with_options(move fs: SmTestFs, identity_dir: str) -> SmRig {
+priv fn sm_rig_with_app<P: meshblood.core.SensorApp>(move fs: SmTestFs, identity_dir: str, move app: P) -> SmRig<P> {
     let role = meshblood.core.SensorMesh.new_with_options(move sm_self_id(), move MockRng.new(1u32),
         move MockClock.new(1000u64), move MockManager.new(), move SmTestAirtime.new(),
         move SmTestRtc.new(1700000000u32), move SmTestBoard.new(), move SmTestSensors.new(),
-        move SmTestRadio.new(), move fs, identity_dir, "")
+        move SmTestRadio.new(), move fs, move app, identity_dir, "")
     let mesh: meshblood.core.Mesh<meshblood.routing.SimpleMeshTables> = meshblood.core.Mesh.new(meshblood.routing.SimpleMeshTables.new())
     mesh.self_id = sm_self_id()
     let d: meshblood.core.Dispatcher = meshblood.core.Dispatcher.new(0u64)
     SmRig { role: role, mesh: mesh, d: d }
 }
 
-priv fn sm_rig_with_fs(move fs: SmTestFs) -> SmRig {
+priv fn sm_rig_with_options(move fs: SmTestFs, identity_dir: str) -> SmRig<meshblood.core.NoSensorApp> {
+    sm_rig_with_app(move fs, identity_dir, move meshblood.core.NoSensorApp.new())
+}
+
+priv fn sm_rig_with_fs(move fs: SmTestFs) -> SmRig<meshblood.core.NoSensorApp> {
     sm_rig_with_options(move fs, "/identity")
 }
 
-priv fn sm_rig() -> SmRig {
+priv fn sm_rig() -> SmRig<meshblood.core.NoSensorApp> {
     sm_rig_with_fs(move SmTestFs.new())
 }
 
@@ -476,7 +480,7 @@ priv fn sm_push_u32(mut out: Vec<u8>, v: u32) {
 }
 
 // Add one ACL entry and return its index.
-priv fn sm_add_client(mut rig: SmRig, pub_first: u8, perms: u8) -> i64 {
+priv fn sm_add_client<P: meshblood.core.SensorApp>(mut rig: SmRig<P>, pub_first: u8, perms: u8) -> i64 {
     let pk: [u8; 32] = [0u8; 32]
     pk[0u64] = pub_first
     let i: u64 = 1u64
@@ -529,7 +533,7 @@ priv fn sm_txt_data(ts: u32, txt_type: u8, attempt: u8, text: str) -> Vec<u8> {
 // ── tests ────────────────────────────────────────────────────────────────────
 
 test "sensor: constructor defaults and ver/role/board CLI" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig()
     assert(meshblood.core.sensor_cstr(rig.role.prefs.node_name[0u64..32u64]) == "sensor")
     assert(meshblood.core.sensor_cstr(rig.role.prefs.password[0u64..16u64]) == "password")
     assert(rig.role.prefs.advert_interval == 1u8)
@@ -546,7 +550,7 @@ test "sensor: constructor defaults and ver/role/board CLI" {
     assert(rf.radio_fem_rxgain == 1u8 && rf.radio_fem_txgain == 0u8)
     assert(rig.role.matching_peer_indexes[0u64] == -1i64)
     assert(rig.role.matching_peer_indexes[23u64] == -1i64)
-    assert(rig.role.triggers.len() == 0u64 && rig.role.alert_tasks.len() == 0u64)
+    assert(rig.role.alerts.triggers.len() == 0u64 && rig.role.alerts.tasks.len() == 0u64)
     let r1: str = meshblood.core.SensorMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "ver")
     assert(r1 == "v1.19.0 (Build: 3 Dec 2026)")
     let r2: str = meshblood.core.SensorMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "get role")
@@ -556,7 +560,7 @@ test "sensor: constructor defaults and ver/role/board CLI" {
 }
 
 test "sensor: self advert carries the sensor type, name and prefs coordinates" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig()
     let pkt: Option<meshblood.core.Packet> = meshblood.core.SensorMesh.create_self_advert(mut rig.role, mut rig.mesh, mut rig.d)
     assert(rig.role.mgr.alloc_count == 1u64)
     match pkt {
@@ -581,7 +585,7 @@ test "sensor: self advert carries the sensor type, name and prefs coordinates" {
 }
 
 test "sensor: anonymous admin login creates an admin client and queues a path return" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig()
     let sender: meshblood.core.Identity = sm_identity(0x21u8)
     let pkt: meshblood.core.Packet = sm_packet(meshblood.core.ROUTE_TYPE_FLOOD, meshblood.core.PAYLOAD_TYPE_ANON_REQ, 0u16)
     let secret: [u8; 32] = [0u8; 32]
@@ -627,7 +631,7 @@ test "sensor: anonymous admin login creates an admin client and queues a path re
 }
 
 test "sensor: login password mapping (read-only, guest, blank ACL member)" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig()
     meshblood.core.str_helper_strncpy(mut rig.role.prefs.ro_password, "ro")
     meshblood.core.str_helper_strncpy(mut rig.role.prefs.guest_password, "guest")
     let pkt: meshblood.core.Packet = sm_packet(meshblood.core.ROUTE_TYPE_FLOOD, meshblood.core.PAYLOAD_TYPE_ANON_REQ, 0u16)
@@ -679,7 +683,7 @@ test "sensor: login password mapping (read-only, guest, blank ACL member)" {
 }
 
 test "sensor: REQ GET_TELEMETRY_DATA builds voltage, sensors and temperature in order" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig()
     let admin: i64 = sm_add_client(mut rig, 0x11u8, meshblood.core.PERM_ACL_ADMIN)
     let guest: i64 = sm_add_client(mut rig, 0x33u8, meshblood.core.PERM_ACL_GUEST)
     let shared: i64 = sm_add_client(mut rig, 0x44u8, meshblood.core.PERM_ACL_READ_ONLY)
@@ -755,21 +759,45 @@ test "sensor: TimeSeriesData ring buffer records per interval and wraps" {
     assert(!(r4.min == r4.min) && !(r4.max == r4.max) && !(r4.avg == r4.avg))
 }
 
+// A small series app for the request-layer mechanism test. The real
+// simple_sensor policy is exercised separately in sensor_app_tests.blood.
+priv struct SmSeriesApp {
+    pub series: meshblood.core.TimeSeriesData,
+}
+
+impl meshblood.core.SensorApp for SmSeriesApp {
+    fn on_sensor_data_read(mut a: Self, battery_voltage: f32, now: u32, mut alerts: meshblood.core.SensorAlerts) {
+        let _ = alerts
+        meshblood.core.TimeSeriesData.record_data(mut a.series, now, battery_voltage)
+    }
+    fn query_series_data(a: Self, now: u32, start_secs_ago: u32, end_secs_ago: u32,
+        mut dest: [meshblood.core.MinMaxAvg]) -> u64 {
+        if dest.len() == 0u64 {
+            return 0u64
+        }
+        dest[0u64] = meshblood.core.TimeSeriesData.calc_min_max_avg(a.series, now, start_secs_ago, end_secs_ago,
+            1u8, meshblood.core.SENSOR_LPP_VOLTAGE)
+        1u64
+    }
+    fn handle_custom_command(mut a: Self, sender_timestamp: u32, command: str) -> Option<str> {
+        let _ = a
+        let _ = sender_timestamp
+        let _ = command
+        Option.None
+    }
+}
+
 test "sensor: REQ GET_AVG_MIN_MAX aggregates the registered series and gates on role" {
-    let rig: SmRig = sm_rig()
+    let app: SmSeriesApp = SmSeriesApp { series: meshblood.core.TimeSeriesData.new(8u64, 60u32) }
+    let rig = sm_rig_with_app(move SmTestFs.new(), "/identity", move app)
     let admin: i64 = sm_add_client(mut rig, 0x11u8, meshblood.core.PERM_ACL_ADMIN)
     let guest: i64 = sm_add_client(mut rig, 0x33u8, meshblood.core.PERM_ACL_GUEST)
-    let sidx: i64 = meshblood.core.SensorMesh.add_series(mut rig.role, 8u64, 60u32, 1u8,
-        meshblood.core.SENSOR_LPP_VOLTAGE)
-    assert(sidx == 0i64)
-    rig.role.rtc.now = 1000u32
-    meshblood.core.SensorMesh.record_series(mut rig.role, sidx, 3.5f32)
-    rig.role.rtc.now = 1060u32
-    meshblood.core.SensorMesh.record_series(mut rig.role, sidx, 3.7f32)
-    rig.role.rtc.now = 1119u32
-    meshblood.core.SensorMesh.record_series(mut rig.role, sidx, 9.9f32)   // ignored, too soon
+    meshblood.core.TimeSeriesData.record_data(mut rig.role.app.series, 1000u32, 3.5f32)
+    meshblood.core.TimeSeriesData.record_data(mut rig.role.app.series, 1060u32, 3.7f32)
+    meshblood.core.TimeSeriesData.record_data(mut rig.role.app.series, 1119u32, 9.9f32) // ignored, too soon
+    meshblood.core.TimeSeriesData.record_data(mut rig.role.app.series, 1120u32, 3.9f32)
+    assert(rig.role.app.series.next == 3u64)
     rig.role.rtc.now = 1120u32
-    meshblood.core.SensorMesh.record_series(mut rig.role, sidx, 3.9f32)
 
     // start=40, end=0, res bytes 0: only the 3.9 sample is in [0,40) ago.
     let payload: [u8; 10] = [40u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
@@ -793,10 +821,17 @@ test "sensor: REQ GET_AVG_MIN_MAX aggregates the registered series and gates on 
     let denied: Vec<u8> = meshblood.core.SensorMesh.handle_request(mut rig.role, guest, 1u32,
         meshblood.core.SENSOR_REQ_TYPE_GET_AVG_MIN_MAX, payload, meshblood.core.REGION_REF_NONE)
     assert(denied.len() == 0u64)
+
+    // With no app policy, the same allowed request has just the tag and RTC time.
+    let bare = sm_rig()
+    let reader: i64 = sm_add_client(mut bare, 0x11u8, meshblood.core.PERM_ACL_READ_ONLY)
+    let no_series: Vec<u8> = meshblood.core.SensorMesh.handle_request(mut bare.role, reader, 1u32,
+        meshblood.core.SENSOR_REQ_TYPE_GET_AVG_MIN_MAX, payload, meshblood.core.REGION_REF_NONE)
+    assert(no_series.len() == 8u64)
 }
 
 test "sensor: REQ SUBSCRIBE and UNSUBSCRIBE manage subscriber state and the scope name" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig()
     let idx: i64 = sm_add_client(mut rig, 0x21u8, meshblood.core.PERM_ACL_READ_WRITE)
     let home: i64 = meshblood.core.RegionMap.put_region(mut rig.role.region_map, "Home", 0u16)
     assert(home != meshblood.core.REGION_REF_NONE)
@@ -879,7 +914,7 @@ test "sensor: REQ SUBSCRIBE and UNSUBSCRIBE manage subscriber state and the scop
 }
 
 test "sensor: REQ GET_ACCESS_LIST returns admin-only 6-byte prefixes" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig()
     let admin: i64 = sm_add_client(mut rig, 0x11u8, meshblood.core.PERM_ACL_ADMIN)
     let _guest: i64 = sm_add_client(mut rig, 0x33u8, meshblood.core.PERM_ACL_GUEST)
     let _rw: i64 = sm_add_client(mut rig, 0x44u8, meshblood.core.PERM_ACL_READ_WRITE)
@@ -903,7 +938,7 @@ test "sensor: REQ GET_ACCESS_LIST returns admin-only 6-byte prefixes" {
 }
 
 test "sensor: peer REQ telemetry is served inline and records the reply send" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig()
     let idx: i64 = sm_add_client(mut rig, 0x21u8, meshblood.core.PERM_ACL_READ_ONLY)
     rig.role.matching_peer_indexes[0u64] = idx
     let secret: [u8; 32] = [0u8; 32]
@@ -960,7 +995,7 @@ test "sensor: peer REQ telemetry is served inline and records the reply send" {
 }
 
 test "sensor: admin CLI over the air replies, echo and UTF-8 checks, plain text ignored" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig()
     let idx: i64 = sm_add_client(mut rig, 0x21u8, meshblood.core.PERM_ACL_ADMIN)
     rig.role.matching_peer_indexes[0u64] = idx
     let secret: [u8; 32] = [0u8; 32]
@@ -1023,17 +1058,17 @@ test "sensor: admin CLI over the air replies, echo and UTF-8 checks, plain text 
 }
 
 test "sensor: alerts arm, send, ACK-advance and cancel" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig()
     let idx: i64 = sm_add_client(mut rig, 0x21u8, 0xC3u8)   // ADMIN | RECV_ALERTS_HI | LO
     rig.role.matching_peer_indexes[0u64] = idx
     let tid: i64 = meshblood.core.SensorMesh.new_trigger(mut rig.role)
     assert(tid == 0i64)
     meshblood.core.SensorMesh.alert_if(mut rig.role, tid, true, meshblood.core.SENSOR_HIGH_PRI_ALERT,
         "Battery is critical!")
-    assert(rig.role.alert_tasks.len() == 1u64)
+    assert(rig.role.alerts.tasks.len() == 1u64)
     assert(meshblood.core.SensorMesh.trigger_active(rig.role, tid))
-    assert(rig.role.triggers[0u64].attempt == 4u8)
-    assert(rig.role.triggers[0u64].curr_contact_idx == -1i64)
+    assert(rig.role.alerts.triggers[0u64].attempt == 4u8)
+    assert(rig.role.alerts.triggers[0u64].curr_contact_idx == -1i64)
 
     rig.role.clock.now = 5000u64
     meshblood.core.SensorMesh.process_alerts(mut rig.role)
@@ -1046,7 +1081,7 @@ test "sensor: alerts arm, send, ACK-advance and cancel" {
     assert(s.data[4u64] == 0u8)   // (TXT_TYPE_PLAIN << 2) | attempt 0
     let body: str = std.text.from_utf8_slice(s.data.view_of()[5u64..s.data.len()]) ?? ""
     assert(body == "Battery is critical!")
-    let tr: meshblood.core.Trigger = rig.role.triggers[0u64]
+    let tr: meshblood.core.Trigger = rig.role.alerts.triggers[0u64]
     assert(tr.attempt == 1u8)
     assert(tr.send_expiry == 13000u32)   // 5000 + 8000
     assert(tr.timestamp == 1700000000u32)
@@ -1055,17 +1090,17 @@ test "sensor: alerts arm, send, ACK-advance and cancel" {
     // The matching ACK advances the task and marks the packet do-not-retransmit.
     let ack: meshblood.core.Packet = sm_packet(meshblood.core.ROUTE_TYPE_DIRECT, meshblood.core.PAYLOAD_TYPE_ACK, 0u16)
     meshblood.core.SensorMesh.recv_ack(mut rig.role, mut ack, tr.expected_acks[0u64])
-    assert(rig.role.triggers[0u64].attempt == 4u8)
-    assert(rig.role.triggers[0u64].send_expiry == 0u32)
+    assert(rig.role.alerts.triggers[0u64].attempt == 4u8)
+    assert(rig.role.alerts.triggers[0u64].send_expiry == 0u32)
     assert(meshblood.core.Packet.is_marked_do_not_retransmit(ack))
 
     // cancel: alertIf(false) clears the trigger and removes the task
     meshblood.core.SensorMesh.alert_if(mut rig.role, tid, false, meshblood.core.SENSOR_HIGH_PRI_ALERT, "")
     assert(!meshblood.core.SensorMesh.trigger_active(rig.role, tid))
-    assert(rig.role.alert_tasks.len() == 0u64)
+    assert(rig.role.alerts.tasks.len() == 0u64)
 
     // Low-priority alerts start at attempt 3 (a single try).
-    let rig2: SmRig = sm_rig()
+    let rig2 = sm_rig()
     let _ = sm_add_client(mut rig2, 0x21u8, 0xC3u8)
     let t2: i64 = meshblood.core.SensorMesh.new_trigger(mut rig2.role)
     meshblood.core.SensorMesh.alert_if(mut rig2.role, t2, true, meshblood.core.SENSOR_LOW_PRI_ALERT, "Battery is low")
@@ -1073,17 +1108,17 @@ test "sensor: alerts arm, send, ACK-advance and cancel" {
     assert(rig2.role.pending_sends.len() == 1u64)
     let s2: meshblood.core.SensorSend = rig2.role.pending_sends[0u64]
     assert(s2.data[4u64] == 3u8)   // attempt 3
-    assert(rig2.role.triggers[0u64].attempt == 4u8)
+    assert(rig2.role.alerts.triggers[0u64].attempt == 4u8)
 
     // A trigger that has run through every contact is dequeued (text left set).
     rig2.role.clock.now = 20000u64
     meshblood.core.SensorMesh.process_alerts(mut rig2.role)
-    assert(rig2.role.alert_tasks.len() == 0u64)
+    assert(rig2.role.alerts.tasks.len() == 0u64)
     assert(meshblood.core.SensorMesh.trigger_active(rig2.role, t2))
 }
 
 test "sensor: control DISCOVER_REQ answers with a zero-hop sensor response" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig()
     let pkt: meshblood.core.Packet = sm_packet(meshblood.core.ROUTE_TYPE_DIRECT, meshblood.core.PAYLOAD_TYPE_CONTROL, 0u16)
     pkt.snr = 24i8
     pkt.payload[0u64] = 0x80u8                          // NODE_DISCOVER_REQ
@@ -1137,7 +1172,7 @@ test "sensor: control DISCOVER_REQ answers with a zero-hop sensor response" {
 }
 
 test "sensor: loop pushes telemetry deltas to subscribers and strips GPS for shared logins" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig()
     let idx: i64 = sm_add_client(mut rig, 0x21u8, meshblood.core.PERM_ACL_READ_ONLY)
     let home: i64 = meshblood.core.RegionMap.put_region(mut rig.role.region_map, "Home", 0u16)
     let home_entry: meshblood.core.RegionEntry = meshblood.core.RegionMap.entry_of(rig.role.region_map, home)
@@ -1159,7 +1194,7 @@ test "sensor: loop pushes telemetry deltas to subscribers and strips GPS for sha
     rig.role.rtc.now = 1700000100u32
 
     let did: bool = meshblood.core.SensorMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
-    assert(did)                                  // onSensorDataRead call point
+    assert(did)                                  // sensor poll completed
     assert(rig.role.last_read_time == 1700000100u32)
     assert(rig.role.pending_sends.len() == 1u64)
     let s: meshblood.core.SensorSend = rig.role.pending_sends[0u64]
@@ -1198,7 +1233,7 @@ test "sensor: loop pushes telemetry deltas to subscribers and strips GPS for sha
 }
 
 test "sensor: loop timers — advert, temp radio, lazy ACL save, poll interval" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig()
     let _ = sm_add_client(mut rig, 0x21u8, meshblood.core.PERM_ACL_ADMIN)
     rig.role.last_read_time = 1700000000u32     // no poll this pass
 
@@ -1244,7 +1279,7 @@ test "sensor: loop timers — advert, temp radio, lazy ACL save, poll interval" 
 }
 
 test "sensor: setperm, get acl, io, erase, region commands and custom commands" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig_with_app(move SmTestFs.new(), "/identity", move meshblood.core.SensorAppState.new())
     let id: meshblood.core.Identity = sm_identity(0x44u8)
     let pk: [u8; 32] = id.pub_key
     let hex: str = meshblood.core.to_hex(pk)
@@ -1293,8 +1328,7 @@ test "sensor: setperm, get acl, io, erase, region commands and custom commands" 
     assert(saved == "OK")
     assert(rig.role.fs.has_regions)
 
-    // custom command table + companion prefix reflection
-    meshblood.core.SensorMesh.add_custom_command(mut rig.role, "magic", "**Magic now done**")
+    // app callback + companion prefix reflection
     let m1: str = meshblood.core.SensorMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "magic")
     assert(m1 == "**Magic now done**")
     let m2: str = meshblood.core.SensorMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "12|magic")
@@ -1302,7 +1336,7 @@ test "sensor: setperm, get acl, io, erase, region commands and custom commands" 
 }
 
 test "sensor: prefs and identity persist across begin" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig()
     let r: str = meshblood.core.SensorMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "set name SensorX")
     assert(r == "OK")
     assert(rig.role.fs.has_json)
@@ -1328,7 +1362,7 @@ test "sensor: prefs and identity persist across begin" {
 }
 
 test "sensor: forwarding policy, peer search cap, path storage and delays" {
-    let rig: SmRig = sm_rig()
+    let rig = sm_rig()
     let p: meshblood.core.Packet = sm_packet(meshblood.core.ROUTE_TYPE_FLOOD, meshblood.core.PAYLOAD_TYPE_TXT_MSG, 0u16)
     assert(!meshblood.core.SensorMesh.allow_packet_forward(rig.role, p))   // default disable_fwd
     rig.role.prefs.repeat.disable_fwd = 0u8

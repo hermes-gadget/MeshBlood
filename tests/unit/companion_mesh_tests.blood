@@ -2,7 +2,65 @@
 namespace meshblood.tests;
 
 priv struct CompanionTestFile { path: str, data: Vec<u8> }
-priv struct CompanionTestFs { files: Vec<CompanionTestFile> }
+priv struct CompanionTestFs {
+    files: Vec<CompanionTestFile>,
+    extra: Vec<CompanionTestFile>,
+    format_ok: bool
+}
+
+priv fn CompanionTestFs.new() -> CompanionTestFs {
+    CompanionTestFs { files: [], extra: [], format_ok: true }
+}
+
+priv fn comp_fs_put(mut files: Vec<CompanionTestFile>, path: str, data: [u8]) {
+    let b: Vec<u8> = []
+    for byte in data { b.push(byte) }
+    let c = CompanionTestFile { path: path.clone(), data: b }
+    for i in 0u64..files.len() {
+        if files[i].path == path {
+            files[i] = c
+            return
+        }
+    }
+    files.push(move c)
+}
+
+priv fn comp_fs_whole(files: Vec<CompanionTestFile>, path: str) -> Option<Vec<u8>> {
+    for i in 0u64..files.len() {
+        if files[i].path == path { return Option.Some(files[i].data.clone()) }
+    }
+    Option.None
+}
+
+priv fn comp_fs_remove(mut files: Vec<CompanionTestFile>, path: str) -> bool {
+    for i in 0u64..files.len() {
+        if files[i].path == path {
+            let _ = files.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+priv fn comp_fs_list(files: Vec<CompanionTestFile>, path: str) -> Vec<meshblood.core.CompanionDirEntry> {
+    let prefix: str = if path.ends_with("/") { path.clone() } else { "$path/" }
+    let entries: Vec<meshblood.core.CompanionDirEntry> = []
+    for i in 0u64..files.len() {
+        let file_path: str = files[i].path.clone()
+        if !file_path.starts_with(prefix) || file_path.len() == prefix.len() { continue }
+        let tail: str = file_path[prefix.len()..file_path.len()].clone()
+        let end: u64 = tail.find("/") ?? tail.len()
+        let name: str = tail[0u64..end].clone()
+        let is_dir: bool = end < tail.len()
+        let found: bool = false
+        for j in 0u64..entries.len() { if entries[j].name == name { found = true } }
+        if !found {
+            let size: u32 = if is_dir { 0u32 } else { files[i].data.len().to_u32() }
+            entries.push(meshblood.core.CompanionDirEntry { name: name, is_dir: is_dir, size: size })
+        }
+    }
+    entries
+}
 
 impl meshblood.core.FileStore for CompanionTestFs {
     fn mkdir(mut s: Self, path: str) -> bool { true }
@@ -20,31 +78,26 @@ impl meshblood.core.FileStore for CompanionTestFs {
         0u64
     }
     fn write_file(mut s: Self, path: str, data: [u8]) -> bool {
-        let b: Vec<u8> = []
-        for i in 0u64..data.len() { b.push(data[i]) }
-        let c = CompanionTestFile { path: path.clone(), data: b }
-        for i in 0u64..s.files.len() {
-            if s.files[i].path == path {
-                s.files[i] = c
-                return true
-            }
-        }
-        s.files.push(move c)
+        comp_fs_put(mut s.files, path, data)
         true
     }
 }
 impl meshblood.core.CompanionFileOps for CompanionTestFs {
-    fn remove_file(mut s: Self, path: str) -> bool {
-        for i in 0u64..s.files.len() {
-            if s.files[i].path == path {
-                let _ = s.files.try_remove(i)
-                return true
-            }
-        }
-        false
+    fn list_dir(mut s: Self, path: str, secondary: bool) -> Vec<meshblood.core.CompanionDirEntry> {
+        if secondary { comp_fs_list(s.extra, path) } else { comp_fs_list(s.files, path) }
     }
-    fn format_filesystem(mut s: Self) -> bool { s.files.truncate(0u64)
-        true }
+    fn read_whole_file(mut s: Self, path: str, secondary: bool) -> Option<Vec<u8>> {
+        if secondary { comp_fs_whole(s.extra, path) } else { comp_fs_whole(s.files, path) }
+    }
+    fn remove_file(mut s: Self, path: str, secondary: bool) -> bool {
+        if secondary { comp_fs_remove(mut s.extra, path) } else { comp_fs_remove(mut s.files, path) }
+    }
+    fn format_filesystem(mut s: Self) -> bool {
+        if !s.format_ok { return false }
+        s.files.truncate(0u64)
+        s.extra.truncate(0u64)
+        true
+    }
     fn storage_used_kb(s: Self) -> u32 { 12u32 }
     fn storage_total_kb(s: Self) -> u32 { 96u32 }
 }
@@ -94,8 +147,20 @@ impl meshblood.core.AirtimeEstimator for CompanionTestAir {
     fn get_est_airtime_for(s: Self, len: i64) -> u32 { len.to_u32() * s.ms }
 }
 
-@derive(Copy)
-priv struct CompanionTestPlatform { now: u32, lat: f64, lon: f64, tx: i8, permissions: u8 }
+priv struct CompanionTestPlatform {
+    now: u32,
+    lat: f64,
+    lon: f64,
+    tx: i8,
+    permissions: u8,
+    adc_default: f32,
+    adc_effective: f32,
+    dynamic_prefs: str,
+    dynamic_prefs_tx: i8,
+    dynamic_prefs_calls: u32,
+    console: std.bytes.Bytes,
+    reboots: u32
+}
 impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
     fn manufacturer(p: Self) -> str { "Synthetic" }
     fn max_tx_power(p: Self) -> i8 { 20i8 }
@@ -104,16 +169,31 @@ impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
     fn set_location(mut p: Self, lat: f64, lon: f64) { p.lat = lat
         p.lon = lon }
     fn radio_params_changed(mut p: Self, prefs: meshblood.core.RadioPrefs) { p.tx = prefs.tx_power_dbm }
+    fn attach_dynamic_prefs(mut p: Self, prefs: str) -> bool {
+        p.dynamic_prefs = prefs.clone()
+        p.dynamic_prefs_tx = p.tx
+        p.dynamic_prefs_calls += 1u32
+        true
+    }
     fn battery_mv(mut p: Self) -> u16 { 4000u16 }
     fn mcu_temp(p: Self) -> Option<f32> { Option.None }
     fn sensor_lpp(mut p: Self, permissions: u8, mut out: [u8]) -> u64 { p.permissions = permissions
         0u64 }
-    fn adc_multiplier(mut p: Self, multiplier: f32) -> bool { true }
-    fn cli_variant(mut p: Self, command: str, sender_timestamp: u32, mut prefs: meshblood.core.NodePrefs) -> Option<str> { Option.None }
-    fn reboot_device(mut p: Self) {}
+    fn adc_multiplier(mut p: Self, multiplier: f32) -> bool {
+        if p.adc_default == 0.0f32 { return false }
+        p.adc_effective = if multiplier == 0.0f32 { p.adc_default } else { multiplier }
+        true
+    }
+    fn get_adc_multiplier(p: Self) -> f32 { p.adc_effective }
+    fn cli_variant(mut p: Self, command: str, sender_timestamp: u32, mut prefs: meshblood.core.NodePrefs) -> Option<str> {
+        // A board handler wins over the rescue builtin regardless of its reply text.
+        if command == "ls UserData/handled" { return Option.Some("Unknown command") }
+        Option.None
+    }
+    fn reboot_device(mut p: Self) { p.reboots += 1u32 }
     fn power_off_device(mut p: Self) {}
     fn radio_packet_totals(p: Self) -> [u32; 3] { [0u32; 3] }
-    fn rescue_write(mut p: Self, text: str) {}
+    fn rescue_write(mut p: Self, bytes: [u8]) { p.console.push_bytes(bytes) }
 }
 
 impl meshblood.core.CliSensors for CompanionTestPlatform {
@@ -179,10 +259,14 @@ impl meshblood.core.CommonCliCallbacks for CompanionTestPlatform {
 }
 
 priv fn comp_fixture() -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, CompanionTestSerial, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
-    let fs = CompanionTestFs { files: [] }
+    let fs = CompanionTestFs.new()
     let serial = CompanionTestSerial { online: true, tx: [], rx: [] }
     let listener = CompanionTestListener { messages: 0u64, queue_size: 0i64, controls: 0u64, confirms: 0u64 }
-    let platform = CompanionTestPlatform { now: 100u32, lat: 0.0f64, lon: 0.0f64, tx: 0i8, permissions: 0u8 }
+    let platform = CompanionTestPlatform {
+        now: 100u32, lat: 0.0f64, lon: 0.0f64, tx: 0i8, permissions: 0u8,
+        adc_default: 2.5f32, adc_effective: 2.5f32, dynamic_prefs: "", dynamic_prefs_tx: 0i8,
+        dynamic_prefs_calls: 0u32, console: std.bytes.Bytes.new(), reboots: 0u32
+    }
     let store = meshblood.core.CompanionDataStore.new("/identity", 0u64)
     let app = meshblood.core.CompanionMesh.new(move store, move fs, move serial, move listener, move platform)
     let air = CompanionTestAir { ms: 10u32 }
@@ -269,10 +353,83 @@ test "companion: v14 device query runs through the serial poll" {
     n.r#loop()
     let frame: [u8] = n.host.role.chat.app.serial.tx[0u64].view_of()
     assert frame.len() == 82u64
-    assert comp_eq(frame[0u64..4u64], [13u8, 14u8, 16u8, 4u8])
+    assert comp_eq(frame[0u64..4u64], [13u8, 14u8, 50u8, 4u8])
     assert frame[20u64] == 83u8
     assert frame[60u64] == 118u8
     assert n.host.role.chat.app.app_target_ver == 14u8
+}
+
+test "companion: begin loads 100 contacts3 records and device query preserves the roster" {
+    let n = comp_fixture()
+    let image = std.bytes.Bytes.new()
+    for i in 1u64..102u64 {
+        let c = comp_contact()
+        c.id.pub_key[0u64] = i.to_u8()
+        c.lastmod = i.to_u32()
+        let raw = meshblood.core.companion_contact_record(c)
+        image.push_bytes(raw.view_of())
+    }
+    assert n.host.role.chat.app.fs.write_file("/contacts3", image.view_of())
+    n.begin("Synthetic")
+    assert n.host.role.chat.get_num_contacts() == 100i64
+    assert n.host.role.chat.contacts.len() == 108u64
+    n.handle_cmd_frame([meshblood.core.CMD_DEVICE_QUERY, 14u8])
+    assert comp_eq(n.host.role.chat.app.serial.tx[0u64].view_of()[0u64..4u64], [13u8, 14u8, 50u8, 4u8])
+    assert n.host.role.chat.get_num_contacts() == 100i64
+    let c = meshblood.core.ContactInfo.new()
+    assert n.host.role.chat.get_contact_by_idx(107u32, mut c)
+    assert c.id.pub_key[0u64] == 100u8 && c.lastmod == 100u32
+}
+
+test "companion: ADC CLI reports the effective board value and exact set replies" {
+    let n = comp_fixture()
+    n.begin("Synthetic")
+    assert n.host.role.chat.app.prefs.companion.adc_multiplier == 0.0f32
+    assert n.host.role.chat.app.handle_cli("get adc.multiplier", 0u32) == "> 2.500"
+    assert n.host.role.chat.app.handle_cli("set adc.multiplier 1.0625", 0u32) == "OK - multiplier set to 1.062"
+    assert n.host.role.chat.app.prefs.companion.adc_multiplier == 1.0625f32
+    assert n.host.role.chat.app.handle_cli("get adc.multiplier", 0u32) == "> 1.062"
+    assert n.host.role.chat.app.handle_cli("set adc.multiplier 11", 0u32) == "Error, must be from 0 to 10"
+    assert n.host.role.chat.app.handle_cli("set adc.multiplier 0", 0u32) == "OK - using default board multiplier"
+    assert n.host.role.chat.app.prefs.companion.adc_multiplier == 0.0f32
+    assert n.host.role.chat.app.handle_cli("get adc.multiplier", 0u32) == "> 2.500"
+    n.host.role.chat.app.platform.adc_default = 0.0f32
+    n.host.role.chat.app.platform.adc_effective = 0.0f32
+    n.host.role.chat.app.prefs.companion.adc_multiplier = 1.25f32
+    assert n.host.role.chat.app.handle_cli("get adc.multiplier", 0u32) == "Error: unsupported"
+    assert n.host.role.chat.app.handle_cli("set adc.multiplier 3", 0u32) == "Error: unsupported"
+    assert n.host.role.chat.app.prefs.companion.adc_multiplier == 1.25f32
+}
+
+test "companion: timezone CLI uses two decimals only for odd quarter hours" {
+    let n = comp_fixture()
+    let values: [str; 8] = ["5", "5.5", "5.75", "5.25", "-3.5", "-3.75", "1.125", "-0.03125"]
+    let replies: [str; 8] = ["> 5.0", "> 5.5", "> 5.75", "> 5.25", "> -3.5", "> -3.75", "> 1.1", "> -0.0"]
+    for i in 0u64..values.len() {
+        assert n.host.role.chat.app.handle_cli("set tz.offset ${values[i]}", 0u32) == "OK"
+        assert n.host.role.chat.app.handle_cli("get tz.offset", 0u32) == replies[i]
+    }
+    assert n.host.role.chat.app.handle_cli("set tz.offset -13", 0u32) == "Error, must be from -12 to +14"
+    assert n.host.role.chat.app.handle_cli("get tz.offset", 0u32) == "> -0.0"
+}
+
+test "companion: begin attaches restored custom prefs including FEM fallback after radio setup" {
+    let n = comp_fixture()
+    let prefs = meshblood.core.companion_default_prefs()
+    assert prefs.custom.set_by_key("fem_rxgain", "2")
+    assert prefs.custom.set_by_key("fem_txgain", "3")
+    assert prefs.custom.set_by_key("board_setting", "example")
+    let r = prefs.get_radio()
+    r.tx_power_dbm = 14i8
+    prefs.set_radio(r)
+    assert meshblood.core.CompanionDataStore.save_prefs(mut n.host.role.chat.app.fs, mut prefs)
+    assert n.host.role.chat.app.platform.dynamic_prefs_calls == 0u32
+    n.begin("Synthetic")
+    assert n.host.role.chat.app.platform.dynamic_prefs_calls == 1u32
+    assert n.host.role.chat.app.platform.dynamic_prefs_tx == 14i8
+    assert n.host.role.chat.app.platform.dynamic_prefs.contains("fem_rxgain:\"2\"")
+    assert n.host.role.chat.app.platform.dynamic_prefs.contains("fem_txgain:\"3\"")
+    assert n.host.role.chat.app.platform.dynamic_prefs.contains("board_setting:\"example\"")
 }
 
 test "companion: binary tuning changes survive a prefs reload" {
@@ -472,4 +629,188 @@ test "companion: region wire name and scope key are retained independently" {
     assert n.host.role.chat.app.serial.tx[1u64][0u64] == meshblood.core.RESP_CODE_DEFAULT_FLOOD_SCOPE
     assert n.host.role.chat.app.serial.tx[1u64][1u64] == 88u8
     assert n.host.role.chat.app.serial.tx[1u64][32u64] == 5u8
+}
+
+test "companion: rescue echoes raw input, ignores LF and dispatches on CR" {
+    let n = comp_fixture()
+    n.feed_rescue(std.bytes.of_str("board\r"))
+    assert n.host.role.chat.app.platform.console.len() == 0u64
+    n.host.role.chat.app.enter_cli_rescue()
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("========= CLI Rescue =========\r\n"))
+    n.host.role.chat.app.platform.console.clear()
+    n.feed_rescue(std.bytes.of_str("ge\nt name"))
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("ge\nt name"))
+    n.feed_rescue([13u8, 10u8])
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("ge\nt name\r  > NONAME\r\n\n"))
+    n.host.role.chat.app.platform.console.clear()
+    n.feed_rescue([255u8, 13u8])
+    let expected = std.bytes.Bytes.new()
+    expected.push_bytes([255u8, 13u8])
+    expected.push_str("  Error: unknown command\r\n")
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), expected.view_of())
+}
+
+test "companion: a full rescue buffer echoes but replaces its last byte and resets" {
+    let n = comp_fixture()
+    n.host.role.chat.app.enter_cli_rescue()
+    n.host.role.chat.app.platform.console.clear()
+    let b = std.bytes.Bytes.new()
+    // upstream cli_command[80]: 78 characters fill bytes 0..77; the next byte (78) is
+    // replaced by the end-of-line CR and dispatches the 78 stored characters.
+    for k in 0u64..73u64 { b.push_byte(32u8) }
+    b.push_str("board")
+    n.feed_rescue(b.view_of())
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), b.view_of())
+    n.feed_rescue(std.bytes.of_str("Xboard\r"))
+    b.push_str("X  Synthetic\r\nboard\r  Synthetic\r\n")
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), b.view_of())
+}
+
+test "companion: rescue prioritizes handled board commands over filesystem builtins" {
+    let n = comp_fixture()
+    n.host.role.chat.app.enter_cli_rescue()
+    n.host.role.chat.app.platform.console.clear()
+    n.feed_rescue(std.bytes.of_str(" ls UserData/handled\rzz|board\rnot-a-command\r"))
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str(
+        " ls UserData/handled\r  Unknown command\r\nzz|board\r  zz|Synthetic\r\nnot-a-command\r  Error: unknown command\r\n"))
+}
+
+test "companion: rescue lists UserData and ExtraFS with pinned line formatting" {
+    let n = comp_fixture()
+    assert n.host.role.chat.app.fs.write_file("/data/nested/file", [1u8])
+    assert n.host.role.chat.app.fs.write_file("/data/shared", [1u8, 2u8])
+    comp_fs_put(mut n.host.role.chat.app.fs.extra, "/data/sub/file", [1u8])
+    comp_fs_put(mut n.host.role.chat.app.fs.extra, "/data/shared", [1u8, 2u8, 3u8])
+    n.host.role.chat.app.enter_cli_rescue()
+    n.host.role.chat.app.platform.console.clear()
+    n.feed_rescue(std.bytes.of_str("ls UserData/data\rls ExtraFS/data\rls UserData/\rls /data\r"))
+    let expected: str = "ls UserData/data\rListing files in /data\n[dir]  UserData/data/nested\n[file] UserData/data/shared (2 bytes)\nls ExtraFS/data\rListing files in /data\n[dir]  ExtraFS/data/sub\n[file] ExtraFS/data/shared (3 bytes)\nls UserData/\rListing files in /\n[dir]  UserData//data\n[dir]  ExtraFS//data\nls /data\rListing files in /data\n[dir]  UserData/data/nested\n[file] UserData/data/shared (2 bytes)\n"
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str(expected))
+}
+
+test "companion: rescue cats and removes files on both volumes independently" {
+    let n = comp_fixture()
+    assert n.host.role.chat.app.fs.write_file("/shared", [0u8, 171u8, 255u8])
+    comp_fs_put(mut n.host.role.chat.app.fs.extra, "/shared", [222u8, 173u8])
+    comp_fs_put(mut n.host.role.chat.app.fs.extra, "/empty", [])
+    n.host.role.chat.app.enter_cli_rescue()
+    n.host.role.chat.app.platform.console.clear()
+    n.feed_rescue(std.bytes.of_str("cat UserData/shared\rcat ExtraFS/shared\rcat ExtraFS/empty\rcat ExtraFS/missing\rcat /shared\r"))
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str(
+        "cat UserData/shared\r00ABFF\ncat ExtraFS/shared\rDEAD\ncat ExtraFS/empty\r\ncat ExtraFS/missing\rcat /shared\rInvalid path provided, must start with UserData/ or ExtraFS/\r\n"))
+    n.host.role.chat.app.platform.console.clear()
+    // upstream rm accepts an unqualified path (primary volume) as well as the prefixes
+    n.feed_rescue(std.bytes.of_str("rm ExtraFS/shared\rrm ExtraFS/shared\rrm /shared\rrm /shared\rrm /\rrm \r"))
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str(
+        "rm ExtraFS/shared\rFile removed\r\nrm ExtraFS/shared\rFailed to remove file\r\nrm /shared\rFile removed\r\nrm /shared\rFailed to remove file\r\nrm /\rInvalid path provided\r\nrm \rInvalid path provided\r\n"))
+    assert !n.host.role.chat.app.fs.exists("/shared")
+    assert n.host.role.chat.app.fs.read_whole_file("/shared", true).is_none()
+    assert n.host.role.chat.app.fs.read_whole_file("/empty", true).is_some()
+}
+
+test "companion: rescue rebuild preserves live state but erase leaves both volumes empty" {
+    let n = comp_fixture()
+    assert n.host.role.chat.app.fs.write_file("/old", [1u8])
+    comp_fs_put(mut n.host.role.chat.app.fs.extra, "/old", [2u8])
+    let c = comp_contact()
+    assert n.host.role.chat.add_contact(c)
+    let ch = meshblood.core.ChannelDetails.new()
+    ch.name[0u64] = 82u8
+    ch.channel.secret[0u64] = 21u8
+    assert n.host.role.chat.set_channel(0i64, ch)
+    assert n.host.role.chat.app.handle_cli("set name Saved", 0u32) == "OK"
+    n.host.role.chat.app.enter_cli_rescue()
+    n.host.role.chat.app.platform.console.clear()
+    n.feed_rescue(std.bytes.of_str("rebuild\r"))
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("rebuild\r  > erase and rebuild done\r\n"))
+    let id = meshblood.core.LocalIdentity.new()
+    assert n.host.role.chat.app.store.load_main_identity(mut n.host.role.chat.app.fs, mut id)
+    assert id.pub_key[0u64] == 66u8
+    let prefs = meshblood.core.NodePrefs.new()
+    assert meshblood.core.CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut prefs)
+    assert comp_eq(prefs.node_name[0u64..5u64], std.bytes.of_str("Saved"))
+    let contacts = n.host.role.chat.app.fs.read_whole_file("/contacts3", false) ?? []
+    let channels = n.host.role.chat.app.fs.read_whole_file("/channels2", false) ?? []
+    let expected_contact = meshblood.core.companion_contact_record(c)
+    assert comp_eq(contacts.view_of(), expected_contact.view_of())
+    assert channels[4u64] == 82u8 && channels[36u64] == 21u8
+    assert !n.host.role.chat.app.fs.exists("/old") && n.host.role.chat.app.fs.extra.len() == 0u64
+    n.host.role.chat.app.platform.console.clear()
+    n.host.role.chat.app.fs.format_ok = false
+    n.feed_rescue(std.bytes.of_str("erase\rrebuild\r"))
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("erase\r  Error: erase failed\r\nrebuild\r  Error: erase failed\r\n"))
+    assert n.host.role.chat.app.fs.exists("/contacts3")
+    n.host.role.chat.app.platform.console.clear()
+    n.host.role.chat.app.fs.format_ok = true
+    comp_fs_put(mut n.host.role.chat.app.fs.extra, "/old", [2u8])
+    n.feed_rescue(std.bytes.of_str("erase\r"))
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("erase\r  > erase done\r\n"))
+    assert n.host.role.chat.app.fs.files.len() == 0u64 && n.host.role.chat.app.fs.extra.len() == 0u64
+}
+
+test "companion: rescue reboot stops before consuming more bytes" {
+    let n = comp_fixture()
+    n.host.role.chat.app.enter_cli_rescue()
+    n.host.role.chat.app.platform.console.clear()
+    n.feed_rescue(std.bytes.of_str("reboot\rboard\r"))
+    assert n.host.role.chat.app.platform.reboots == 1u32
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("reboot\r"))
+}
+
+test "companion: secondary FS migration moves contacts out and legacy prefs back" {
+    let primary = CompanionTestFs.new()
+    let secondary = CompanionTestFs.new()
+    let c = comp_contact()
+    let contact = meshblood.core.companion_contact_record(c)
+    assert primary.write_file("/contacts3", contact.view_of())
+    let legacy: [u8; 140] = [0u8; 140]
+    legacy[4u64] = 77u8
+    assert primary.write_file("/new_prefs", [1u8])
+    assert secondary.write_file("/new_prefs", legacy)
+    let store = meshblood.core.CompanionDataStore.new("", 0u64)
+    assert store.migrate_secondary(mut primary, mut secondary)
+    let moved_contacts = secondary.read_whole_file("/contacts3", false) ?? []
+    let moved_prefs = primary.read_whole_file("/new_prefs", false) ?? []
+    assert comp_eq(moved_contacts.view_of(), contact.view_of())
+    assert comp_eq(moved_prefs.view_of(), legacy)
+    assert !primary.exists("/contacts3") && !secondary.exists("/new_prefs")
+}
+
+test "companion: migration keeps an existing ExtraFS roster and removes the stale primary copy" {
+    let primary = CompanionTestFs.new()
+    let secondary = CompanionTestFs.new()
+    let c = comp_contact()
+    let stale = meshblood.core.companion_contact_record(c)
+    c.id.pub_key[0u64] = 32u8
+    let kept = meshblood.core.companion_contact_record(c)
+    assert primary.write_file("/contacts3", stale.view_of())
+    assert secondary.write_file("/contacts3", kept.view_of())
+    let store = meshblood.core.CompanionDataStore.new("", 0u64)
+    assert store.migrate_secondary(mut primary, mut secondary)
+    let got = secondary.read_whole_file("/contacts3", false) ?? []
+    assert comp_eq(got.view_of(), kept.view_of())
+    assert !primary.exists("/contacts3")
+}
+
+test "companion: packed adv blobs persist in fixed records and match the seven-byte prefix" {
+    let fs = CompanionTestFs.new()
+    let store = meshblood.core.CompanionDataStore.new("", 20u64)
+    store.begin(mut fs)
+    let key: [u8; 8] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+    let data: [u8; 104] = [42u8; 104]
+    data[103u64] = 99u8
+    assert store.put_blob_by_key(mut fs, key, data, 123u32)
+    let raw = fs.read_whole_file("/adv_blobs", false) ?? []
+    assert raw.len() == 3600u64
+    assert meshblood.core.companion_u32_at(raw.view_of(), 0u64) == 123u32
+    assert comp_eq(raw.view_of()[4u64..11u64], key[0u64..7u64])
+    assert raw[11u64] == 104u8 && raw[115u64] == 99u8
+    let reopened = meshblood.core.CompanionDataStore.new("", 20u64)
+    reopened.begin(mut fs)
+    key[7u64] = 9u8
+    let out: [u8; 166] = [0u8; 166]
+    assert reopened.get_blob_by_key(mut fs, key, mut out) == 104u8
+    assert comp_eq(out[0u64..104u64], data)
+    key[6u64] = 9u8
+    assert reopened.get_blob_by_key(mut fs, key, mut out) == 0u8
 }

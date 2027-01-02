@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-02T05:42:12Z",
+  "generated_at": "2027-01-02T15:09:45Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-02T05:42:12Z"
+    "latest_observed_checked_at": "2027-01-02T15:09:45Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree; destination/notes say whether any code is translated and what is still missing",
@@ -133,8 +133,8 @@
     "entries": 988,
     "lines": 128411,
     "by_status": {
-      "inventoried": 934,
-      "host verified": 54
+      "inventoried": 929,
+      "host verified": 59
     },
     "by_subsystem": {
       "arch:esp32": {
@@ -2547,8 +2547,8 @@
       "kind": "source",
       "lines": 228,
       "status": "host verified",
-      "requirement": "Mesh.h: Mesh class interface — GroupChannel, virtual hooks, protected state (self_id, tables, rng, rtc), builders and senders.",
-      "behaviour": "Complete: class → generic struct Mesh<T> + MeshHooks trait; GroupChannel in mesh_hooks.blood; hooks and defaults as documented in the trait.",
+      "requirement": "Mesh.h: Mesh class interface \u2014 GroupChannel, virtual hooks, protected state (self_id, tables, rng, rtc), builders and senders.",
+      "behaviour": "Complete: class \u2192 generic struct Mesh<T> + MeshHooks trait; GroupChannel in mesh_hooks.blood; hooks and defaults as documented in the trait.",
       "destination": "src/core/mesh.blood; src/core/mesh_hooks.blood",
       "symbols": [
         "meshblood.core.Mesh",
@@ -3884,7 +3884,7 @@
       "lines": 1040,
       "status": "host verified",
       "requirement": null,
-      "behaviour": "Complete: CommonCLI.cpp — loadPrefs/loadPrefsInt legacy migration, savePrefs, handleCommand, handleSetCmd, handleGetCmd, handleRegionCmd, buildAdvertData over CliNodePrefs and the CommonCliCallbacks/CliBoard/CliSensors/CliClock seams.",
+      "behaviour": "Complete: CommonCLI.cpp \u2014 loadPrefs/loadPrefsInt legacy migration, savePrefs, handleCommand, handleSetCmd, handleGetCmd, handleRegionCmd, buildAdvertData over CliNodePrefs and the CommonCliCallbacks/CliBoard/CliSensors/CliClock seams.",
       "destination": "src/core/common_cli.blood",
       "symbols": [],
       "roles": [],
@@ -3919,7 +3919,7 @@
       "lines": 365,
       "status": "host verified",
       "requirement": null,
-      "behaviour": "Complete: CommonCLI.h — CliNodePrefs/BridgePrefs/GPSPrefs/PowerPrefs/RepeatPrefs/RoomPrefs structs (renamed with Cli prefix to avoid clashing with the companion NodePrefs of slice 14), CommonCliCallbacks trait, CommonCLI functions.",
+      "behaviour": "Complete: CommonCLI.h \u2014 CliNodePrefs/BridgePrefs/GPSPrefs/PowerPrefs/RepeatPrefs/RoomPrefs structs (renamed with Cli prefix to avoid clashing with the companion NodePrefs of slice 14), CommonCliCallbacks trait, CommonCLI functions.",
       "destination": "src/core/common_cli.blood",
       "symbols": [],
       "roles": [],
@@ -3954,7 +3954,7 @@
       "lines": 319,
       "status": "host verified",
       "requirement": null,
-      "behaviour": "Complete: CommonGpsPrefs.cpp — set_gps_enabled/set_gps_period/apply_guard_reference/on_clock_set_manually/apply/handle_command over the CliSensors seam.",
+      "behaviour": "Complete: CommonGpsPrefs.cpp \u2014 set_gps_enabled/set_gps_period/apply_guard_reference/on_clock_set_manually/apply/handle_command over the CliSensors seam.",
       "destination": "src/core/common_cli.blood",
       "symbols": [],
       "roles": [],
@@ -4029,7 +4029,7 @@
       "lines": 248,
       "status": "host verified",
       "requirement": null,
-      "behaviour": "Complete: CommonRadioPrefs.cpp — common_radio_get_by_key/set_by_key/handle_command.",
+      "behaviour": "Complete: CommonRadioPrefs.cpp \u2014 common_radio_get_by_key/set_by_key/handle_command.",
       "destination": "src/core/common_cli.blood",
       "symbols": [],
       "roles": [],
@@ -5350,7 +5350,7 @@
       "lines": 179,
       "status": "host verified",
       "requirement": null,
-      "behaviour": "Complete: TxtDataHelpers.cpp — strncpy/strzcpy/is_blank/from_hex (slice 12a) + _ftoa/ftoa/ftoa3 (slice 16), golden oracle vectors in tests/golden/txtdata_vectors.blood.",
+      "behaviour": "Complete: TxtDataHelpers.cpp \u2014 strncpy/strzcpy/is_blank/from_hex (slice 12a) + _ftoa/ftoa/ftoa3 (slice 16), golden oracle vectors in tests/golden/txtdata_vectors.blood.",
       "destination": "src/core/txt_data_helpers.blood",
       "symbols": [],
       "roles": [],
@@ -5385,7 +5385,7 @@
       "lines": 22,
       "status": "host verified",
       "requirement": null,
-      "behaviour": "Complete: TxtDataHelpers.h — TXT_TYPE_*/DATA_TYPE_* constants and StrHelper signatures.",
+      "behaviour": "Complete: TxtDataHelpers.h \u2014 TXT_TYPE_*/DATA_TYPE_* constants and StrHelper signatures.",
       "destination": "src/core/txt_data_helpers.blood",
       "symbols": [],
       "roles": [],
@@ -7013,19 +7013,34 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 16,
-      "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "status": "host verified",
+      "requirement": "BaseUITask.cpp: shared render loop (if display isOn and millis >= next_refresh: startFrame, renderCurrScreen, endFrame, next_refresh = millis + interval; if millis > auto_off: turnOff).",
+      "behaviour": "Implemented inside the per-task loops: companion_ui_step (splash/home/msg-preview + auto-off) and server_ui_loop use the same start_frame/render/end_frame timing and strict auto-off compare.",
+      "destination": "src/platform/companion_ui.blood; src/platform/server_ui.blood",
+      "symbols": [
+        "meshblood.platform.companion_ui_step",
+        "meshblood.platform.server_ui_loop"
+      ],
+      "roles": [
+        "companion_radio"
+      ],
+      "platforms": [
+        "all"
+      ],
+      "build_flags": [
+        "all"
+      ],
+      "tests": [
+        "companion ui: alert popup draws until expiry and forces a refresh at the deadline",
+        "companion ui: auto display-off is strictly after the deadline and disabled at zero",
+        "server ui: loop refreshes at the interval, auto-offs strictly after 20 s, and button events"
+      ],
+      "evidence": [
+        "docs/evidence/m5-companion-ui.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "b8b71e037dbba31a22236dcb2378c8f4c3a180c1",
+      "notes": "No separate BaseUITask value type: the 16-line loop is folded into each task step, matching upstream millis() >= next_refresh and millis() > auto_off.",
       "upstream_blob": "4df2d37bbbb59f5d652ea39b61b1c3d12a6e6799"
     },
     {
@@ -7106,18 +7121,39 @@
       "kind": "source",
       "lines": 114,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "DisplayDriver.h: UIColor palette values, DisplayDriver pure drawing surface and the virtual base bodies (drawTextCentered/RightAlign/LeftAlign, translateUTF8ToBlocks, drawTextEllipsized, printWordWrap, isEink, forceFullRefresh, setBusyHook, turnOn(max_partial), turnOff(blank)).",
+      "behaviour": "SSD1306 palette constants; 16 required trait methods; base bodies as free helpers; CP437 block byte mapped to ASCII ? (Blood str is UTF-8).",
+      "destination": "src/core/display_driver.blood; src/core/display_text.blood",
+      "symbols": [
+        "meshblood.core.DisplayDriver",
+        "meshblood.core.draw_text_centered",
+        "meshblood.core.translate_utf8_to_blocks",
+        "meshblood.core.draw_text_left_align",
+        "meshblood.core.draw_text_right_align",
+        "meshblood.core.draw_text_ellipsized",
+        "meshblood.core.print_word_wrap_default"
+      ],
+      "roles": [
+        "companion_radio"
+      ],
+      "platforms": [
+        "all"
+      ],
+      "build_flags": [
+        "all"
+      ],
+      "tests": [
+        "ui text: translate_utf8_to_blocks keeps ASCII and collapses UTF-8 runs",
+        "ui text: ellipsized keeps short text and truncates long text with an ellipsis",
+        "ui text: word-wrap default prints unchanged (SSD1306 override absent)",
+        "display: draw_text_centered centres the text on the screen"
+      ],
+      "evidence": [
+        "docs/evidence/m5-companion-ui.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "b8b71e037dbba31a22236dcb2378c8f4c3a180c1",
+      "notes": "Trait and all display-side base bodies used by the server and companion UI tasks are translated; deferred: setBusyHook (e-ink driver slice), byte-exact CP437 0xDB block (Blood str cannot hold it), colour palettes for non-SSD1306 displays, and separate trait methods for isEink/forceFullRefresh/turnOn(max_partial)/turnOff(blank) (SSD1306 overrides none; e-ink slices add them with their driver).",
       "upstream_blob": "7f544fafa092723fd8612416bda4b52086d2a490"
     },
     {
@@ -7358,19 +7394,37 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 144,
-      "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "status": "host verified",
+      "requirement": "MomentaryButton.cpp: click/long-press/double/triple-click state machine (280 ms multiclick window, optional repeat, cancelClick).",
+      "behaviour": "Host-tested core state machine used by the server and companion shells (GPIO0, reverse active-low, 1000 ms long press, multiclick).",
+      "destination": "src/core/momentary_button.blood",
+      "symbols": [
+        "meshblood.core.MomentaryButton",
+        "meshblood.core.MomentaryButton.new",
+        "meshblood.core.MomentaryButton.check",
+        "meshblood.core.MomentaryButton.cancel_click"
+      ],
+      "roles": [
+        "companion_radio"
+      ],
+      "platforms": [
+        "all"
+      ],
+      "build_flags": [
+        "all"
+      ],
+      "tests": [
+        "button: reverse momentary click fires after the multi-click window",
+        "button: long press fires at the threshold and suppresses a pending click",
+        "button: double and triple clicks and the repeat flag"
+      ],
+      "evidence": [
+        "docs/evidence/m5-oled-ui.log",
+        "docs/evidence/m5-companion-ui.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "b8b71e037dbba31a22236dcb2378c8f4c3a180c1",
+      "notes": "Translated in an earlier OLED slice; linked here because the companion UI shells use it (GPIO0).",
       "upstream_blob": "9d01e5b011a6327346d7dd4bae8252bd372d82a8"
     },
     {
@@ -7381,19 +7435,36 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 33,
-      "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "status": "host verified",
+      "requirement": "MomentaryButton.h: BUTTON_EVENT_* codes and constructor/fields declaration.",
+      "behaviour": "Event constants and struct fields in src/core/momentary_button.blood.",
+      "destination": "src/core/momentary_button.blood",
+      "symbols": [
+        "meshblood.core.BUTTON_EVENT_CLICK",
+        "meshblood.core.BUTTON_EVENT_LONG_PRESS",
+        "meshblood.core.BUTTON_EVENT_DOUBLE_CLICK",
+        "meshblood.core.BUTTON_EVENT_TRIPLE_CLICK",
+        "meshblood.core.MomentaryButtonFlags"
+      ],
+      "roles": [
+        "companion_radio"
+      ],
+      "platforms": [
+        "all"
+      ],
+      "build_flags": [
+        "all"
+      ],
+      "tests": [
+        "button: double and triple clicks and the repeat flag"
+      ],
+      "evidence": [
+        "docs/evidence/m5-oled-ui.log",
+        "docs/evidence/m5-companion-ui.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "b8b71e037dbba31a22236dcb2378c8f4c3a180c1",
+      "notes": "Header constants/flags translated in src/core/momentary_button.blood (earlier OLED slice).",
       "upstream_blob": "351545cef2179a0d2f4b93359c0bd9ea637874dc"
     },
     {
@@ -8002,19 +8073,36 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 25,
-      "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "status": "host verified",
+      "requirement": "UIScreen.h: key code macros (KEY_LEFT/UP/DOWN/RIGHT/SELECT/ENTER/CANCEL/HOME/NEXT/PREV/CONTEXT_MENU) and UIScreen contract (render returns next-render millis, handleInput, poll).",
+      "behaviour": "Key constants in companion_ui.blood; the three screens dispatch render/handleInput/poll by screen id in companion_ui_step/render helpers.",
+      "destination": "src/platform/companion_ui.blood",
+      "symbols": [
+        "meshblood.platform.UI_KEY_ENTER",
+        "meshblood.platform.UI_KEY_NEXT",
+        "meshblood.platform.UI_KEY_PREV",
+        "meshblood.platform.UI_KEY_SELECT"
+      ],
+      "roles": [
+        "companion_radio"
+      ],
+      "platforms": [
+        "all"
+      ],
+      "build_flags": [
+        "all"
+      ],
+      "tests": [
+        "companion ui: KEY_NEXT/KEY_PREV cycle pages and alert on RECENT and DISCOVERY entry",
+        "companion ui: step dismisses the splash at 3 s and renders the home page",
+        "companion ui: message preview renders and responds to NEXT and ENTER"
+      ],
+      "evidence": [
+        "docs/evidence/m5-companion-ui.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "b8b71e037dbba31a22236dcb2378c8f4c3a180c1",
+      "notes": "UIScreen virtuals become screen-state dispatch (splash/home/msg-preview); all eleven key codes kept (only ENTER/NEXT/PREV/SELECT/LEFT/RIGHT are reachable on the V4 build).",
       "upstream_blob": "6aa1d69c103b0732c2bc7a312ac8a00e40e5c73f"
     },
     {
@@ -8072,18 +8160,116 @@
       "kind": "source",
       "lines": 1408,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "Companion-new UITask.cpp: AbstractUITask/MeshEventListener companion display task (SplashScreen, HomeScreen pages FIRST/RECENT/RADIO/BLUETOOTH/ADVERT/GPS/SENSORS/DISCOVERY/hibernate, MsgPreviewScreen, alert popup, input mapping, auto-off, low-battery screen, listener callbacks, GPS/advert/BLE/discovery actions).",
+      "behaviour": "Host-tested companion UI policy on Heltec V4 (PIN_USER_BTN-only, SSD1306 128x64): splash then home page cycle, battery/charging icons, message preview ring and WLAN/BLE/pin states, page dots, alerts, long/double/triple/click mapping with wake-and-consume, CLI rescue window, advert/discover/GPS/BLE intents, auto display-off, 3400 mV low-battery screen (BLE env), discovery/recents/message listeners. Shell applies requests.",
+      "destination": "src/platform/companion_ui.blood; src/platform/companion_ui_icons.blood; src/core/display_text.blood; src/platform/ui_frame_hash.blood",
+      "symbols": [
+        "meshblood.platform.CompanionUi",
+        "meshblood.platform.CompanionUi.new",
+        "meshblood.platform.CompanionUiListener",
+        "meshblood.platform.CompanionUiRequests",
+        "meshblood.platform.companion_ui_begin",
+        "meshblood.platform.companion_ui_step",
+        "meshblood.platform.companion_ui_handle_key",
+        "meshblood.platform.companion_ui_render_home",
+        "meshblood.platform.companion_ui_render_splash",
+        "meshblood.platform.companion_ui_render_msg_preview",
+        "meshblood.platform.companion_ui_render_discovery",
+        "meshblood.platform.companion_ui_drain_events",
+        "meshblood.platform.companion_ui_show_alert",
+        "meshblood.platform.companion_ui_advert_result",
+        "meshblood.platform.companion_ui_gps_toggle_result",
+        "meshblood.platform.companion_ui_discover_start",
+        "meshblood.platform.companion_ui_discover_sent",
+        "meshblood.platform.companion_ui_gps_setting_on",
+        "meshblood.platform.companion_ui_add_preview",
+        "meshblood.platform.companion_ui_add_recent"
+      ],
+      "roles": [
+        "companion_radio"
+      ],
+      "platforms": [
+        "all"
+      ],
+      "build_flags": [
+        "AUTO_OFF_MILLIS",
+        "AUTO_SHUTDOWN_MILLIVOLTS",
+        "BACKLIGHT_BTN",
+        "BATT_MAX_MILLIVOLTS",
+        "BATT_MIN_MILLIVOLTS",
+        "BLE_PIN_CODE",
+        "DISP_BACKLIGHT",
+        "DISPLAY_CLASS",
+        "ENABLE_WIFI_INTERFACE",
+        "ENV_INCLUDE_GPS",
+        "EXP_PIN_BACKLIGHT",
+        "KEEP_DISPLAY_ON_USB",
+        "PIN_BUZZER",
+        "PIN_STATUS_LED",
+        "PIN_USER_BTN",
+        "PIN_USER_BTN_ANA",
+        "PIN_VIBRATION",
+        "UI_DISCOVER_SCREEN",
+        "UI_HAS_JOYSTICK",
+        "UI_HAS_NAV_INPUT",
+        "UI_HAS_ROTARY_INPUT",
+        "UI_MSG_PREVIEW_SIZE",
+        "UI_NO_HIBERNATE",
+        "UI_RECENT_LIST_SIZE",
+        "UI_SENSORS_PAGE"
+      ],
+      "tests": [
+        "companion ui: ADVERT page renders the icon and ENTER requests a zero-hop advert",
+        "companion ui: BLUETOOTH page shows the on/off icon and the long-press hint",
+        "companion ui: DISCOVERY key handling rate-limits ENTER and SELECT toggles names",
+        "companion ui: DISCOVERY page shows hex prefixes or names and the rate limiter",
+        "companion ui: FIRST page compact clock on the USB build uses the size-2 clock",
+        "companion ui: FIRST page compact clock with Wi-Fi build shows time, date and IP",
+        "companion ui: FIRST page invalid RTC shows dashes and Pin instead of Connected",
+        "companion ui: FIRST page without clock on the USB build shows the large MSG label",
+        "companion ui: FIRST page without clock shows MSG and Pin on BLE builds",
+        "companion ui: GPS hardware/software enable mismatch states",
+        "companion ui: GPS page ENTER toggles or triggers by ui.gps_action",
+        "companion ui: GPS page with a fix shows pos and alt, period and active state",
+        "companion ui: GPS page with a provider but no fix stops after sat",
+        "companion ui: GPS page without a provider shows 'gps off' and Can't access GPS",
+        "companion ui: GPS time formats follow the largest dividing unit",
+        "companion ui: KEY_NEXT/KEY_PREV cycle pages and alert on RECENT and DISCOVERY entry",
+        "companion ui: RADIO page prints freq, bw, sf, cr, tx power and noise floor",
+        "companion ui: RECENT page lists the ring with ages and ellipsizes long names",
+        "companion ui: SHUTDOWN page arms on ENTER and requests shutdown after button release",
+        "companion ui: SSD1306 frame hashes are stable goldens",
+        "companion ui: alert popup draws until expiry and forces a refresh at the deadline",
+        "companion ui: auto display-off is strictly after the deadline and disabled at zero",
+        "companion ui: battery charging icon shows the bolt below 95% and the plug at 95%+",
+        "companion ui: begin strips the dash suffix, arms timers and shows the splash",
+        "companion ui: builds without AUTO_SHUTDOWN_MILLIVOLTS never draw the low battery screen",
+        "companion ui: discover request bytes and response parsing",
+        "companion ui: discovered-contact and control-data events reach recents and discovery",
+        "companion ui: double click maps KEY_PREV, triple click is consumed, display wake rules",
+        "companion ui: first click wakes a blank display and is consumed; later clicks page",
+        "companion ui: gps setting lookup mirrors getGPSState/toggleGPS scans",
+        "companion ui: home header, battery indicator and page dots",
+        "companion ui: listener records mesh events and drain applies the upstream callbacks",
+        "companion ui: long press requests CLI rescue in the first 8 s and maps ENTER after",
+        "companion ui: low battery draws the warning screen and requests shutdown",
+        "companion ui: message preview renders and responds to NEXT and ENTER",
+        "companion ui: page order follows the enabled build features",
+        "companion ui: queue-size events update the counter and jump home at zero",
+        "companion ui: splash renders the logo, website, version and build date",
+        "companion ui: step dismisses the splash at 3 s and renders the home page",
+        "ui text: ellipsized keeps short text and truncates long text with an ellipsis",
+        "ui text: epoch to UTC civil date fields (RTClib DateTime parity)",
+        "ui text: printf float shapes with zero padding and signs",
+        "ui text: translate_utf8_to_blocks keeps ASCII and collapses UTF-8 runs",
+        "ui text: word-wrap default prints unchanged (SSD1306 override absent)"
+      ],
+      "evidence": [
+        "docs/evidence/m5-companion-ui.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "b8b71e037dbba31a22236dcb2378c8f4c3a180c1",
+      "notes": "Companion-new UITask translated for the Heltec V4 companion builds; 44 companion_ui tests + frame-hash goldens equal the device MB:UI markers (evidence m5-companion-ui.log). Deferred/unbound regions (all compile-guarded out for the pinned Heltec V4 envs): UI_SENSORS_PAGE + CayenneLPP reader (sensors slice); joystick/NAV-input/rotary/analogue-button/backlight/buzzer/vibration/status-LED blocks; EINK_REFRESH_LOOP/e-ink branches (SSD1306 isEink false); KEEP_DISPLAY_ON_USB; UI_DISCOVER_SCREEN=0 and UI_NO_HIBERNATE variants; non-ASCII CP437 block renders as ASCII ?; physical button presses and the hibernate/low-battery paths are host-tested only.",
       "upstream_blob": "4af7df63f3c1427e6e235bfd372cc27a1cf27029"
     },
     {
@@ -8095,18 +8281,45 @@
       "kind": "source",
       "lines": 149,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "Companion-new UITask.h: DiscoveredNode table (UI_DISCOVER_SCREEN/UI_RECENT_LIST_SIZE) and UITask class declaration (display/sensors/mesh/ble pin/prefs/alert state, screens, methods and MeshEventListener overrides).",
+      "behaviour": "Header types/constants captured as CompanionUiFlags/CompanionUiAdvert/CompanionUiDiscovered/CompanionUiMsg and the companion_ui_* function surface.",
+      "destination": "src/platform/companion_ui.blood",
+      "symbols": [
+        "meshblood.platform.CompanionUiFlags",
+        "meshblood.platform.CompanionUiAdvert",
+        "meshblood.platform.CompanionUiDiscovered",
+        "meshblood.platform.CompanionUiMsg",
+        "meshblood.platform.CompanionUiInputs",
+        "meshblood.platform.CompanionUi"
+      ],
+      "roles": [
+        "companion_radio"
+      ],
+      "platforms": [
+        "all"
+      ],
+      "build_flags": [
+        "LED_STATE_ON",
+        "PIN_BUZZER",
+        "PIN_STATUS_LED",
+        "PIN_USER_BTN_ANA",
+        "PIN_VIBRATION",
+        "UI_DISCOVER_SCREEN",
+        "UI_HAS_JOYSTICK",
+        "UI_NO_DISCOVER_SCREEN",
+        "UI_RECENT_LIST_SIZE"
+      ],
+      "tests": [
+        "companion ui: begin strips the dash suffix, arms timers and shows the splash",
+        "companion ui: page order follows the enabled build features",
+        "companion ui: discover request bytes and response parsing"
+      ],
+      "evidence": [
+        "docs/evidence/m5-companion-ui.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "b8b71e037dbba31a22236dcb2378c8f4c3a180c1",
+      "notes": "Header surface translated into CompanionUi/CompanionUiFlags/inputs/requests; pointer members (board/display/sensors/mesh/serial) become per-pass CompanionUiInputs and shell-applied requests. UI_NO_DISCOVER_SCREEN and LED_STATE_ON are header-only (#error guard / default 1).",
       "upstream_blob": "09d2e598bb2b827af0789330b840c23a91ce542f"
     },
     {
@@ -8117,19 +8330,42 @@
       "upstream_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
       "kind": "source",
       "lines": 136,
-      "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "status": "host verified",
+      "requirement": "companion-new/icons.h XBM bitmaps (meshcore_logo 128x13, bluetooth_on/off, power_icon, advert_icon, muted_icon, lock_icon, charging_icon, plug_icon).",
+      "behaviour": "All nine 1-bit XBM arrays transcribed byte-for-byte; rendered via DisplayDriver.draw_xbm.",
+      "destination": "src/platform/companion_ui_icons.blood",
+      "symbols": [
+        "meshblood.platform.UI_ICON_MESHCORE_LOGO",
+        "meshblood.platform.UI_ICON_BLUETOOTH_ON",
+        "meshblood.platform.UI_ICON_BLUETOOTH_OFF",
+        "meshblood.platform.UI_ICON_POWER_ICON",
+        "meshblood.platform.UI_ICON_ADVERT_ICON",
+        "meshblood.platform.UI_ICON_MUTED_ICON",
+        "meshblood.platform.UI_ICON_LOCK_ICON",
+        "meshblood.platform.UI_ICON_CHARGING_ICON",
+        "meshblood.platform.UI_ICON_PLUG_ICON"
+      ],
+      "roles": [
+        "companion_radio"
+      ],
+      "platforms": [
+        "all"
+      ],
+      "build_flags": [
+        "all"
+      ],
+      "tests": [
+        "companion ui: splash renders the logo, website, version and build date",
+        "companion ui: battery charging icon shows the bolt below 95% and the plug at 95%+",
+        "companion ui: BLUETOOTH page shows the on/off icon and the long-press hint",
+        "companion ui: SSD1306 frame hashes are stable goldens"
+      ],
+      "evidence": [
+        "docs/evidence/m5-companion-ui.log"
+      ],
       "reviewer": null,
-      "last_verified_commit": null,
-      "notes": "",
+      "last_verified_commit": "b8b71e037dbba31a22236dcb2378c8f4c3a180c1",
+      "notes": "Full icons.h transcription; muted/lock icons exist for the compile-guarded joystick/buzzer builds (not drawn on Heltec V4).",
       "upstream_blob": "3ee282c1e434db4c7b3e72a740f2074ca57c6dc4"
     },
     {
@@ -9682,7 +9918,7 @@
       "kind": "source",
       "lines": 604,
       "status": "host verified",
-      "requirement": "Companion DataStore persistence: contacts, channels, node preferences, identity and advert blobs in the upstream binary formats, incl. V1 prefs migration and secondary-volume migration without clobbering, with build-selected contact capacity. Cross-build contact loading feeds the complete image through the production allocator (350→100 overwrite retains newest 100, disabled keeps prefix, favourites preserved); secondary migration copies the complete image independently of roster capacity with no-clobber/source-intact rules. Failed, short or oversized reads of existing tables set a recovery flag; mutations/saves retry a complete restore before committing and preserve accepted staged updates, with missing/empty tables still writable. Public DataStore load/save APIs are recovery-safe: load_contacts/load_channels return Option<u64> (None failure, Some(0) missing/empty), sharing recovery state with the role through DataStoreHost; public saves refuse unresolved replacement. Unresolved recovery is bound to the failed storage source id/volume; wrong-source reads/writes cannot clear or discharge the barrier. Per-table recovery queues retain every failed source; startup migration is guarded by pending recovery; the identity marker carries the unresolved secondary source id. Staged edits are preserved across multi-source recovery queue steps and failed commits; pending sources are resolved by stable source id and designation including legitimate absence.",
+      "requirement": "Companion DataStore persistence: contacts, channels, node preferences, identity and advert blobs in the upstream binary formats, incl. V1 prefs migration and secondary-volume migration without clobbering, with build-selected contact capacity. Cross-build contact loading feeds the complete image through the production allocator (350\u2192100 overwrite retains newest 100, disabled keeps prefix, favourites preserved); secondary migration copies the complete image independently of roster capacity with no-clobber/source-intact rules. Failed, short or oversized reads of existing tables set a recovery flag; mutations/saves retry a complete restore before committing and preserve accepted staged updates, with missing/empty tables still writable. Public DataStore load/save APIs are recovery-safe: load_contacts/load_channels return Option<u64> (None failure, Some(0) missing/empty), sharing recovery state with the role through DataStoreHost; public saves refuse unresolved replacement. Unresolved recovery is bound to the failed storage source id/volume; wrong-source reads/writes cannot clear or discharge the barrier. Per-table recovery queues retain every failed source; startup migration is guarded by pending recovery; the identity marker carries the unresolved secondary source id. Staged edits are preserved across multi-source recovery queue steps and failed commits; pending sources are resolved by stable source id and designation including legitimate absence.",
       "behaviour": "Host-verified CompanionDataStore over mock FileStore: binary serialization/parsing of contacts3/channels2/prefs.json/identity/advert blobs, legacy V1 migration, secondary-volume migration, add/update/delete/get blob by key; physical filesystem mounts remain M5.",
       "destination": "src/roles/companion_data_store.blood; src/roles/companion_mesh.blood",
       "symbols": [
@@ -9890,7 +10126,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": "6e2d7ea490c6825bfcfe8349efc1db0690824069",
-      "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 165 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections; main.cpp hardware bring-up stays M5. Review 10: companion persistence suite covered here incl. identity selection persistence and legacy preference byte 92 cases. Review 13: DataStoreHost.contact_capacity() + CompanionDataStore.new_with_build() support 350 permanent contact records (53,200 bytes at 152 bytes/record) in reads/saves/migration, excluding transient contacts; tests full roster 100/350 restart/overflow/migration. Review 14: load_contacts reads full /contacts3 (file size + probe byte, 128 KiB ceiling) and feeds complete records through the production onContactLoaded/allocator until refusal/EOF (cross-build 350→100 overwrite newest 100, disabled prefix, favourites preserved, all-favourite refusal, partial record ignored, identity reload same path; transient save exclusion intact; load_contacts requires CompanionFileOps); migrate_secondary copies complete contacts/channels images via whole-image read/write independent of capacity (listed size + probe byte, 128 KiB ceiling, single read matching listed size, single all-or-nothing write before source removal, source preserved on failed write, no-clobber; 350→100 byte-identical test). Review 15: CompanionFileOps explicit secondary availability/read/write/list/remove; CompanionDataStore.begin runs automatic startup migration when secondary available (DataStore.cpp:49-59); contacts/channels/packed blobs use selected data volume, identity, prefs and /bl primary; migration moves /contacts3 /channels2 /adv_blobs outward and /_main.id /new_prefs back to primary; existing secondary tables win, stale primary copies removed, adv_blobs preallocation order matches upstream; tests use real two-volume fixture startup/save/reload/identity import/unavailable/no-clobber/failed-write/single-volume; whole-image adaptation documented (131,072-byte exact ceiling, reject larger pre-allocation, short-read/ceiling tests, zero-length listing ambiguity, allocation-failure not evidenced). Review 16: rescue secondary operations gated on secondary_available with access-counting mount-enforcing fixtures and absent-secondary tests; outward migration stages then atomically publishes via required CompanionFileOps.publish_secondary (no-clobber, failed copy keeps primary authoritative across ordinary saves/restarts, recovery markers best-effort if primary unwritable); reverse identity/prefs stale copies block imports or are outranked by saved JSON preferences; packed migration writes only complete copied records (max 20×180=3,600 bytes, no zero padding), missing-file preallocation unchanged, put scans actual extent and replaces matching/oldest record without growing short files that contain at least one complete record (zero-record existing file grows to 180 bytes); oversized secondary direct-load and per-volume storage reporting tests. Review 17: contacts/channels loaders distinguish missing/empty from failed/short/oversized reads; recovery flags block replacement from empty/incomplete restore; add-contact/set-channel and direct saves retry complete restore, apply accepted updates to restored records (staged additions preserved), else return file-I/O errors/defer with existing bytes untouched; missing/empty tables writable; rescue rebuild refuses unresolved tables; tests startup→failed restore→mutation→save→restart for contacts (short/oversized; delayed five-second save) and channels (short; synchronous set-channel save as upstream MyMesh.cpp:1767), identity reload (unsaved RAM-only edits intentionally discarded as upstream), missing/empty; marker create/delete/staging-cleanup fault injection, abandoned .moving cleanup, secondary_exists counted (wording: all secondary file operations counted, excluding availability/storage-reporting queries); documented limitation failed /_main.id.pending write leaves primary-only boot unable to enforce stale-identity import guard. Review 18: public load_contacts/load_channels return Option<u64> (None failed/short/oversized existing table, Some(0) missing/empty, Some(n) loaded); direct and role APIs share recovery flags/staged-record recovery via DataStoreHost; public save_contacts/save_channels refuse unresolved replacement; successful complete load clears; direct-API regressions both tables (failed load→mutation→refused save bytes unchanged→repair→successful load→save→restart originals+addition), oversized save refusal, missing/empty saves. Review 19: CompanionFileOps.storage_source_id(fs, secondary); table reads carry CompanionTableSource{id, secondary}; failure latches save barrier with failed source id/volume; only same-source complete restore clears; wrong-source missing/empty cannot discharge; tests both tables direct failure A→composed save B→direct save/load A bytes survive→repair A→originals+addition, secondary removal/replacement/remount, same-source missing/empty; populated-host provenance baseline snapshot overlays only post-failure changed/added records (repaired image wins unchanged defaults/cached secrets). Review 20: independent deduplicated recovery queues per table keyed by (source id, secondary); failing B latches B while A pending; restore A clears only A; recovery in failure order; saves blocked until queue clears; tests both tables two distinct originals; begin_guarded migration guard restores pending primary + staged edits before deferring migration to subsequent begin (existing secondary precedence); identity marker pending byte + 8-byte LE secondary source id, replacement/malformed/legacy fail closed, matching source retirement only; fixture explicit unique source IDs and equal-ID opposite-volume test; canonical-path adapter requirement documented. Review 21: CompanionTableRead.origin/destination; intermediate restores preserve staged RAM/baseline; only final authoritative restore commits delta; failed commit retains staging/barrier; combined-sequence both-table tests; pending source resolved by stable ID+designation before selection incl legitimate absence; separate restore for different destination before writes; both removal-direction tests; DataStoreHost eleven methods; standalone migration precondition and volatile FIFO adaptation documented. Review 22: Public boot-default obligation stays pending until authoritative recovery incl no-edit handoffs; direct and composed recovery publish staged edits to supplied source-checked fs before clearing barriers, failed write restores staged RAM/state; speculative overwrite callbacks queue eviction keys, intermediate/failed discard, authoritative success replays advert-blob deletion/serial notification; tests missing/zero-length destination with no staged edits, failed direct-save→repeated load/begin→retry→restart both tables incl handoff, intermediate large roster + failed final write with blob/serial asserts; direct contact removal tombstone boundary documented; DataStoreHost thirteen methods. Review 23: composed startup establishes Public boot obligation even after failed direct load preserving staged channels (eight variants direct failure→begin→empty/missing same-source/handoff with/without staged edit); eviction replay routes blob deletion through authoritative restore fs, serial on host, packed semantics preserved, duplicate/surviving keys suppressed; distinct-store failed publication/retry/success one-notification and duplicate/reintroduced/packed tests; staged additions/changes protected under capacity pressure; unsatisfiable merge rejected atomically retaining RAM/barrier/bytes no eviction effects; DataStoreHost fourteen methods (finish_contact_overwrites). Review 24: recovery clears matching transient aliases on speculative roster, pins existing permanent edits, promotes staged permanent records through permanent allocator; failed merges restore RAM/barrier and discard eviction effects; publication verifies permanent-slot membership/capacity; transient/permanent same-key tests full favourite/replaceable/spare/hidden matches with same constrained-build restart; binary CMD_REMOVE_CONTACT refusal-during-recovery and success-afterward tests. Review 25: clearing matching transient alias forces normalized permanent image publication even for byte-identical filtered images; failed publication restores prior roster/barrier; every speculative recovery snapshots/resets full roster regardless of permanent count incl transient-only hosts, only permanent delta carries; tests identical matches, multiple aliases, direct+composed/handoff failed publication/retry/same-capacity restart, transient-only populated host, no-delta handoff, binary removal, delayed persistence.",
+      "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 165 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections; main.cpp hardware bring-up stays M5. Review 10: companion persistence suite covered here incl. identity selection persistence and legacy preference byte 92 cases. Review 13: DataStoreHost.contact_capacity() + CompanionDataStore.new_with_build() support 350 permanent contact records (53,200 bytes at 152 bytes/record) in reads/saves/migration, excluding transient contacts; tests full roster 100/350 restart/overflow/migration. Review 14: load_contacts reads full /contacts3 (file size + probe byte, 128 KiB ceiling) and feeds complete records through the production onContactLoaded/allocator until refusal/EOF (cross-build 350\u2192100 overwrite newest 100, disabled prefix, favourites preserved, all-favourite refusal, partial record ignored, identity reload same path; transient save exclusion intact; load_contacts requires CompanionFileOps); migrate_secondary copies complete contacts/channels images via whole-image read/write independent of capacity (listed size + probe byte, 128 KiB ceiling, single read matching listed size, single all-or-nothing write before source removal, source preserved on failed write, no-clobber; 350\u2192100 byte-identical test). Review 15: CompanionFileOps explicit secondary availability/read/write/list/remove; CompanionDataStore.begin runs automatic startup migration when secondary available (DataStore.cpp:49-59); contacts/channels/packed blobs use selected data volume, identity, prefs and /bl primary; migration moves /contacts3 /channels2 /adv_blobs outward and /_main.id /new_prefs back to primary; existing secondary tables win, stale primary copies removed, adv_blobs preallocation order matches upstream; tests use real two-volume fixture startup/save/reload/identity import/unavailable/no-clobber/failed-write/single-volume; whole-image adaptation documented (131,072-byte exact ceiling, reject larger pre-allocation, short-read/ceiling tests, zero-length listing ambiguity, allocation-failure not evidenced). Review 16: rescue secondary operations gated on secondary_available with access-counting mount-enforcing fixtures and absent-secondary tests; outward migration stages then atomically publishes via required CompanionFileOps.publish_secondary (no-clobber, failed copy keeps primary authoritative across ordinary saves/restarts, recovery markers best-effort if primary unwritable); reverse identity/prefs stale copies block imports or are outranked by saved JSON preferences; packed migration writes only complete copied records (max 20\u00d7180=3,600 bytes, no zero padding), missing-file preallocation unchanged, put scans actual extent and replaces matching/oldest record without growing short files that contain at least one complete record (zero-record existing file grows to 180 bytes); oversized secondary direct-load and per-volume storage reporting tests. Review 17: contacts/channels loaders distinguish missing/empty from failed/short/oversized reads; recovery flags block replacement from empty/incomplete restore; add-contact/set-channel and direct saves retry complete restore, apply accepted updates to restored records (staged additions preserved), else return file-I/O errors/defer with existing bytes untouched; missing/empty tables writable; rescue rebuild refuses unresolved tables; tests startup\u2192failed restore\u2192mutation\u2192save\u2192restart for contacts (short/oversized; delayed five-second save) and channels (short; synchronous set-channel save as upstream MyMesh.cpp:1767), identity reload (unsaved RAM-only edits intentionally discarded as upstream), missing/empty; marker create/delete/staging-cleanup fault injection, abandoned .moving cleanup, secondary_exists counted (wording: all secondary file operations counted, excluding availability/storage-reporting queries); documented limitation failed /_main.id.pending write leaves primary-only boot unable to enforce stale-identity import guard. Review 18: public load_contacts/load_channels return Option<u64> (None failed/short/oversized existing table, Some(0) missing/empty, Some(n) loaded); direct and role APIs share recovery flags/staged-record recovery via DataStoreHost; public save_contacts/save_channels refuse unresolved replacement; successful complete load clears; direct-API regressions both tables (failed load\u2192mutation\u2192refused save bytes unchanged\u2192repair\u2192successful load\u2192save\u2192restart originals+addition), oversized save refusal, missing/empty saves. Review 19: CompanionFileOps.storage_source_id(fs, secondary); table reads carry CompanionTableSource{id, secondary}; failure latches save barrier with failed source id/volume; only same-source complete restore clears; wrong-source missing/empty cannot discharge; tests both tables direct failure A\u2192composed save B\u2192direct save/load A bytes survive\u2192repair A\u2192originals+addition, secondary removal/replacement/remount, same-source missing/empty; populated-host provenance baseline snapshot overlays only post-failure changed/added records (repaired image wins unchanged defaults/cached secrets). Review 20: independent deduplicated recovery queues per table keyed by (source id, secondary); failing B latches B while A pending; restore A clears only A; recovery in failure order; saves blocked until queue clears; tests both tables two distinct originals; begin_guarded migration guard restores pending primary + staged edits before deferring migration to subsequent begin (existing secondary precedence); identity marker pending byte + 8-byte LE secondary source id, replacement/malformed/legacy fail closed, matching source retirement only; fixture explicit unique source IDs and equal-ID opposite-volume test; canonical-path adapter requirement documented. Review 21: CompanionTableRead.origin/destination; intermediate restores preserve staged RAM/baseline; only final authoritative restore commits delta; failed commit retains staging/barrier; combined-sequence both-table tests; pending source resolved by stable ID+designation before selection incl legitimate absence; separate restore for different destination before writes; both removal-direction tests; DataStoreHost eleven methods; standalone migration precondition and volatile FIFO adaptation documented. Review 22: Public boot-default obligation stays pending until authoritative recovery incl no-edit handoffs; direct and composed recovery publish staged edits to supplied source-checked fs before clearing barriers, failed write restores staged RAM/state; speculative overwrite callbacks queue eviction keys, intermediate/failed discard, authoritative success replays advert-blob deletion/serial notification; tests missing/zero-length destination with no staged edits, failed direct-save\u2192repeated load/begin\u2192retry\u2192restart both tables incl handoff, intermediate large roster + failed final write with blob/serial asserts; direct contact removal tombstone boundary documented; DataStoreHost thirteen methods. Review 23: composed startup establishes Public boot obligation even after failed direct load preserving staged channels (eight variants direct failure\u2192begin\u2192empty/missing same-source/handoff with/without staged edit); eviction replay routes blob deletion through authoritative restore fs, serial on host, packed semantics preserved, duplicate/surviving keys suppressed; distinct-store failed publication/retry/success one-notification and duplicate/reintroduced/packed tests; staged additions/changes protected under capacity pressure; unsatisfiable merge rejected atomically retaining RAM/barrier/bytes no eviction effects; DataStoreHost fourteen methods (finish_contact_overwrites). Review 24: recovery clears matching transient aliases on speculative roster, pins existing permanent edits, promotes staged permanent records through permanent allocator; failed merges restore RAM/barrier and discard eviction effects; publication verifies permanent-slot membership/capacity; transient/permanent same-key tests full favourite/replaceable/spare/hidden matches with same constrained-build restart; binary CMD_REMOVE_CONTACT refusal-during-recovery and success-afterward tests. Review 25: clearing matching transient alias forces normalized permanent image publication even for byte-identical filtered images; failed publication restores prior roster/barrier; every speculative recovery snapshots/resets full roster regardless of permanent count incl transient-only hosts, only permanent delta carries; tests identical matches, multiple aliases, direct+composed/handoff failed publication/retry/same-capacity restart, transient-only populated host, no-delta handoff, binary removal, delayed persistence.",
       "upstream_blob": "06c56a7a4448947e9ba9ee7fa5d9bc4bbbf0c5ae"
     },
     {
@@ -10319,7 +10555,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": "6e2d7ea490c6825bfcfe8349efc1db0690824069",
-      "notes": "Core companion MyMesh role host-tested (165 tests; mDNS planning is main.cpp policy, see ROLE-COMPANION-0005): ChatMeshApp + MeshHooks/HostServices, build-selected 100/350 contact capacity (device query advertises 50/175), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5). Review 10: reserved-prefix identity selection (initial + up to 10 retries, 11th saved if exhausted) via mockable CompanionPlatform.radio_new_identity + companion_select_identity; stored identity reused; build-selected radio defaults via CompanionRadioBuild/radio_build/companion_build_prefs (fem_rxgain 1, RADIO_FEM_TXGAIN, SX1262/SX1268 boosted-gain default 1 / override) applied before saved prefs; tests cover defaults, overrides, precedence, legacy byte 92. Review 11: requirement/behaviour explicitly attribute the constructor radio defaults (RADIO_FEM_TXGAIN, USE_SX1262/USE_SX1268 boosted gain, fem_rxgain 1 before loadPrefs) and first-boot identity selection (MyMesh.cpp:903-943) to this MyMesh.cpp row. Review 12: CMD_SET_CUSTOM_VAR gps/gps_interval handler (MyMesh.cpp:1858-1867) belongs to this MyMesh.cpp row: setter always called, reply OK/ERR preserved, GPS prefs update+save gated by env_include_gps, atoi-compatible interval parse + clamp with prefs.json persistence tests. Review 12: CompanionRadioBuild extended with frequency/bandwidth/SF/CR/tx power and optional max (absent max inherits tx power); saved prefs override then sanitisation clamps to effective max; startup/self-info/TX share max; CompanionPlatform.max_tx_power removed; tests fallback/PlatformIO/station_g2/heltec_v4/saved override/effective snapshot. Review 13: CompanionRadioBuild.offline_queue_size (16 default; 256 heltec_v4/station_g2 BLE/Wi-Fi envs) heap-reserved with upstream oldest-channel eviction/drop/FIFO, tests 16/128/256; max_contacts (100 default; 350 variants) propagates to BaseChatMesh, allocation, device query /2 (50/175); wire-level self-info max TX power 19/20/22 and TX command ceiling acceptance/rejection tests. Review 14: boot and identity-import reload share the complete-image reader and allocator policy; device-query/channel-boundary tests at 40 and 8 channels (Heltec V4/V2 profiles). Review 15: store initialization precedes mesh initialization; contacts, channels and packed blobs read/write on selected data volume; identity/prefs remain primary; two-volume restart tests replace manual relocation. Review 16: boot/import/save/restart paths exercise staged migration publication and packed extent semantics. Review 17: companion_interval_seconds lives in companion_mesh.blood and is called from the CMD_SET_CUSTOM_VAR gps_interval handler (MyMesh.cpp:1871-1873); it is not a companion main.cpp symbol. Review 17: failed-load recovery flags integrated with production startup, mutations, save paths, rescue rebuild refusal and restart tests; packed zero-record file grows to 180 bytes (files with >=1 complete record do not grow); companion_interval_seconds ownership recorded on this MyMesh.cpp row. Review 18: rescue rebuild refuses format while /_main.id.pending exists and ExtraFS offline (explicit erase unchanged); production regression failed reverse removal→primary-only boot→import refused→rebuild refused marker/primary intact→remount/restart protected. Review 19: populated-host recovery provenance; rescue rm refuses /_main.id.pending and UserData/_main.id.pending both path forms (migration cleanup and explicit erase unchanged) with poll_rescue tests import refusal/remount protection; GPS helper ownership moved to MyMesh.h row (ROLE-COMPANION-0004). Review 20: repeated production begin with failed primary/staged additions/repaired primary/mounted secondary (with and without existing secondary) through restart; rescue rm marker protection; A removal failure→B replacement import/rebuild refused→A remount retires→import/restart tests. Review 21: repeated production begin combined staged-additions + unreadable secondary B queued failure recovery; both removal directions both tables; failed commit retry tests. Review 22: tests three distinct failed sources, edits between successive advancements, failed commit followed by destination change; overwrite-enabled intermediate roster and failed final write deferred-effects coverage. Review 23: bootstrap-after-direct-failure startup tests; capacity-pressure staged merge tests; eviction replay duplicate/reintroduced coverage. Review 24: binary CMD_REMOVE_CONTACT guard/removal tests during and after recovery; transient/permanent promotion startup coverage.",
+      "notes": "Core companion MyMesh role host-tested (165 tests; mDNS planning is main.cpp policy, see ROLE-COMPANION-0005): ChatMeshApp + MeshHooks/HostServices, build-selected 100/350 contact capacity (device query advertises 50/175), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5). Review 10: reserved-prefix identity selection (initial + up to 10 retries, 11th saved if exhausted) via mockable CompanionPlatform.radio_new_identity + companion_select_identity; stored identity reused; build-selected radio defaults via CompanionRadioBuild/radio_build/companion_build_prefs (fem_rxgain 1, RADIO_FEM_TXGAIN, SX1262/SX1268 boosted-gain default 1 / override) applied before saved prefs; tests cover defaults, overrides, precedence, legacy byte 92. Review 11: requirement/behaviour explicitly attribute the constructor radio defaults (RADIO_FEM_TXGAIN, USE_SX1262/USE_SX1268 boosted gain, fem_rxgain 1 before loadPrefs) and first-boot identity selection (MyMesh.cpp:903-943) to this MyMesh.cpp row. Review 12: CMD_SET_CUSTOM_VAR gps/gps_interval handler (MyMesh.cpp:1858-1867) belongs to this MyMesh.cpp row: setter always called, reply OK/ERR preserved, GPS prefs update+save gated by env_include_gps, atoi-compatible interval parse + clamp with prefs.json persistence tests. Review 12: CompanionRadioBuild extended with frequency/bandwidth/SF/CR/tx power and optional max (absent max inherits tx power); saved prefs override then sanitisation clamps to effective max; startup/self-info/TX share max; CompanionPlatform.max_tx_power removed; tests fallback/PlatformIO/station_g2/heltec_v4/saved override/effective snapshot. Review 13: CompanionRadioBuild.offline_queue_size (16 default; 256 heltec_v4/station_g2 BLE/Wi-Fi envs) heap-reserved with upstream oldest-channel eviction/drop/FIFO, tests 16/128/256; max_contacts (100 default; 350 variants) propagates to BaseChatMesh, allocation, device query /2 (50/175); wire-level self-info max TX power 19/20/22 and TX command ceiling acceptance/rejection tests. Review 14: boot and identity-import reload share the complete-image reader and allocator policy; device-query/channel-boundary tests at 40 and 8 channels (Heltec V4/V2 profiles). Review 15: store initialization precedes mesh initialization; contacts, channels and packed blobs read/write on selected data volume; identity/prefs remain primary; two-volume restart tests replace manual relocation. Review 16: boot/import/save/restart paths exercise staged migration publication and packed extent semantics. Review 17: companion_interval_seconds lives in companion_mesh.blood and is called from the CMD_SET_CUSTOM_VAR gps_interval handler (MyMesh.cpp:1871-1873); it is not a companion main.cpp symbol. Review 17: failed-load recovery flags integrated with production startup, mutations, save paths, rescue rebuild refusal and restart tests; packed zero-record file grows to 180 bytes (files with >=1 complete record do not grow); companion_interval_seconds ownership recorded on this MyMesh.cpp row. Review 18: rescue rebuild refuses format while /_main.id.pending exists and ExtraFS offline (explicit erase unchanged); production regression failed reverse removal\u2192primary-only boot\u2192import refused\u2192rebuild refused marker/primary intact\u2192remount/restart protected. Review 19: populated-host recovery provenance; rescue rm refuses /_main.id.pending and UserData/_main.id.pending both path forms (migration cleanup and explicit erase unchanged) with poll_rescue tests import refusal/remount protection; GPS helper ownership moved to MyMesh.h row (ROLE-COMPANION-0004). Review 20: repeated production begin with failed primary/staged additions/repaired primary/mounted secondary (with and without existing secondary) through restart; rescue rm marker protection; A removal failure\u2192B replacement import/rebuild refused\u2192A remount retires\u2192import/restart tests. Review 21: repeated production begin combined staged-additions + unreadable secondary B queued failure recovery; both removal directions both tables; failed commit retry tests. Review 22: tests three distinct failed sources, edits between successive advancements, failed commit followed by destination change; overwrite-enabled intermediate roster and failed final write deferred-effects coverage. Review 23: bootstrap-after-direct-failure startup tests; capacity-pressure staged merge tests; eviction replay duplicate/reintroduced coverage. Review 24: binary CMD_REMOVE_CONTACT guard/removal tests during and after recovery; transient/permanent promotion startup coverage.",
       "upstream_blob": "2ca0c97c5fb7d1fa0c0956380a481b845735b845"
     },
     {
@@ -10553,7 +10789,7 @@
       "status": "inventoried",
       "requirement": "Companion main.cpp application policy: setup ordering (serial/board/radio/RNG/FS, begin, interface registration/start, sensors, GPS apply call, display), BLE/Wi-Fi/mDNS plans, multi-endpoint registration, outer app_step loop and rescue.",
       "behaviour": "Host-tested main.cpp application policy: companion_ble_setup, wifi_start_plan/loop, derived mDNS plan, four-combination mDNS eligibility, companion_apply_gps_prefs at start_interface with positive legacy interval rule, companion_begin_multi/start_interface wiring, CompanionNode.app_step/core/refresh ordering; physical transports/display/GPS/Wi-Fi/BLE calls remain M5. Build-selected radio defaults and first-boot identity selection are MyMesh.cpp constructor/begin policy documented under ROLE-COMPANION-0003/0004, not main.cpp.",
-      "destination": "src/roles/companion_mesh.blood (startup/connection policy: companion_ble_setup, companion_wifi_start_plan, companion_wifi_loop, companion_mdns_name/plan, CompanionMesh.features fields, CompanionPlatform wifi seams, companion_has_esp_mdns(esp_mdns && wifi_interface); source tree src/core/multi_serial_interface.blood (135), companion_mesh.blood (3178))",
+      "destination": "src/roles/companion_mesh.blood (startup/connection policy: companion_ble_setup, companion_wifi_start_plan, companion_wifi_loop, companion_mdns_name/plan, CompanionMesh.features fields, CompanionPlatform wifi seams, companion_has_esp_mdns(esp_mdns && wifi_interface); source tree src/core/multi_serial_interface.blood (135), companion_mesh.blood (3178)); src/platform/companion_ui.blood; src/platform/firmware.blood; src/platform/companion_wifi_firmware.blood; src/platform/companion_ble_firmware.blood",
       "symbols": [
         "meshblood.core.CompanionNode",
         "meshblood.core.CompanionNode.new",
@@ -10568,7 +10804,12 @@
         "meshblood.core.companion_wifi_loop",
         "meshblood.core.companion_ble_setup",
         "meshblood.core.companion_has_esp_mdns",
-        "meshblood.core.companion_mdns_plan"
+        "meshblood.core.companion_mdns_plan",
+        "meshblood.platform.companion_ui_begin",
+        "meshblood.platform.companion_ui_step",
+        "meshblood.platform.companion_ui_drain_events",
+        "meshblood.platform.companion_ui_set_discovered_name",
+        "meshblood.core.CompanionNode.ui_discover_contact_name"
       ],
       "roles": [
         "companion_radio"
@@ -10766,14 +11007,60 @@
         "companion: unsupported GPS still gets the clamped legacy interval before apply stops",
         "companion: v14 device query runs through the serial poll",
         "companion: zero GPS interval preserves legacy setting but applies GPS",
-        "companion: zero length listing accepts a zero read indistinguishable from failed read"
+        "companion: zero length listing accepts a zero read indistinguishable from failed read",
+        "companion ui: ADVERT page renders the icon and ENTER requests a zero-hop advert",
+        "companion ui: BLUETOOTH page shows the on/off icon and the long-press hint",
+        "companion ui: DISCOVERY key handling rate-limits ENTER and SELECT toggles names",
+        "companion ui: DISCOVERY page shows hex prefixes or names and the rate limiter",
+        "companion ui: FIRST page compact clock on the USB build uses the size-2 clock",
+        "companion ui: FIRST page compact clock with Wi-Fi build shows time, date and IP",
+        "companion ui: FIRST page invalid RTC shows dashes and Pin instead of Connected",
+        "companion ui: FIRST page without clock on the USB build shows the large MSG label",
+        "companion ui: FIRST page without clock shows MSG and Pin on BLE builds",
+        "companion ui: GPS hardware/software enable mismatch states",
+        "companion ui: GPS page ENTER toggles or triggers by ui.gps_action",
+        "companion ui: GPS page with a fix shows pos and alt, period and active state",
+        "companion ui: GPS page with a provider but no fix stops after sat",
+        "companion ui: GPS page without a provider shows 'gps off' and Can't access GPS",
+        "companion ui: GPS time formats follow the largest dividing unit",
+        "companion ui: KEY_NEXT/KEY_PREV cycle pages and alert on RECENT and DISCOVERY entry",
+        "companion ui: RADIO page prints freq, bw, sf, cr, tx power and noise floor",
+        "companion ui: RECENT page lists the ring with ages and ellipsizes long names",
+        "companion ui: SHUTDOWN page arms on ENTER and requests shutdown after button release",
+        "companion ui: SSD1306 frame hashes are stable goldens",
+        "companion ui: alert popup draws until expiry and forces a refresh at the deadline",
+        "companion ui: auto display-off is strictly after the deadline and disabled at zero",
+        "companion ui: battery charging icon shows the bolt below 95% and the plug at 95%+",
+        "companion ui: begin strips the dash suffix, arms timers and shows the splash",
+        "companion ui: builds without AUTO_SHUTDOWN_MILLIVOLTS never draw the low battery screen",
+        "companion ui: discover request bytes and response parsing",
+        "companion ui: discovered-contact and control-data events reach recents and discovery",
+        "companion ui: double click maps KEY_PREV, triple click is consumed, display wake rules",
+        "companion ui: first click wakes a blank display and is consumed; later clicks page",
+        "companion ui: gps setting lookup mirrors getGPSState/toggleGPS scans",
+        "companion ui: home header, battery indicator and page dots",
+        "companion ui: listener records mesh events and drain applies the upstream callbacks",
+        "companion ui: long press requests CLI rescue in the first 8 s and maps ENTER after",
+        "companion ui: low battery draws the warning screen and requests shutdown",
+        "companion ui: message preview renders and responds to NEXT and ENTER",
+        "companion ui: page order follows the enabled build features",
+        "companion ui: queue-size events update the counter and jump home at zero",
+        "companion ui: splash renders the logo, website, version and build date",
+        "companion ui: step dismisses the splash at 3 s and renders the home page",
+        "ui text: ellipsized keeps short text and truncates long text with an ellipsis",
+        "ui text: epoch to UTC civil date fields (RTClib DateTime parity)",
+        "ui text: printf float shapes with zero padding and signs",
+        "ui text: translate_utf8_to_blocks keeps ASCII and collapses UTF-8 runs",
+        "ui text: word-wrap default prints unchanged (SSD1306 override absent)",
+        "heltec v4: set_epoch records the epoch and asks the shell to persist it"
       ],
       "evidence": [
-        "docs/evidence/m4-review25-fixes.log"
+        "docs/evidence/m4-review25-fixes.log",
+        "docs/evidence/m5-companion-ui.log"
       ],
       "reviewer": null,
       "last_verified_commit": "6e2d7ea490c6825bfcfe8349efc1db0690824069",
-      "notes": "Host-testable application policy of examples/companion_radio/main.cpp translated and tested (165 tests): build-default Wi-Fi SSID/PWD fallback + effective get wifi.ssid; BLE PIN selection (stored pin, static code, random 100000..999999 only when display_class && display_ready() && code 123456) and BLE name prefix/override; Wi-Fi start plan (saved else build pair, enabled && ssid) with variant policies - ESP32 event-driven (wifi_next_event disconnected/got-ip, 10s default, initial timestamp 0, wifi_disconnect+wifi_reconnect, post-call clock sample) vs RP2040 polled (30s default, post-join initial anchor, 5s WIFI_RETRY_TIMEOUT override via wifi_retry_timeout_ms, wifi_begin_no_block, link-change condition, blank-SSID enabled-pref quirk); mDNS name sanitisation/cap + TXT metadata plan (feature-gated by derived companion_has_esp_mdns = wifi_interface && esp_mdns); MultiSerialInterface registration policy (Bluetooth iff ble_pin_defined, WiFi iff started, optional USB/Ethernet/HardwareSerial via CompanionSerialEndpoint::begin + CompanionLinkEndpoints, upstream order/capacity, startInterface enables manager); loopCore order via core_step (mesh incl. serial receive/rescue after Dispatcher loop, then interface manager loop, then sensors_loop), app_step outer order (UI loop when display_class, rtc tick, board loop, watchdog loop when has_external_watchdog, NRF52 board sleep when idle, Wi-Fi retry last), guarded e-ink refresh_step/refresh_step_with (hook installed iff display_class && display_ready() && eink_refresh_loop, reentrancy guard, core-only). Remaining main.cpp content is hardware bring-up, physical transport/display/sensor driver classes (SerialWifiInterface, SerialBLEInterface, ArduinoSerialInterface, Ethernet interface classes, UI tasks, display drivers) and board mounts = M5/M6. Review 6: rescue_dual_interface derived from wifi_interface && wifi_rp2040 && !usb_interface (MyMesh.cpp:2601-2605) with eight-case truth table; causal ordering tests (deferred pending_rx released by serial r#loop consumed on next mesh pass; queued-outbound NRF52 sleep suppression/resumption). Review 7: boot advert timing and docs/ledger residue cleaned; companion unchanged functionally (derived rescue mode as above). Review 8: GPS startup apply (env_include_gps default off) once at start_interface: legacy gps_interval written only when present and >0 then common_gps_apply; single-link GPS builds defer display hook to start_interface. mDNS eligibility derived companion_has_esp_mdns = wifi_interface && esp_mdns (esp_mdns source flag; no independent has_esp_mdns). Review 9: shared common_setting_present value-presence semantics (first matching name must have Some value; absent value = missing key) for legacy gps_interval write; Review 12: main.cpp-level tests cover build radio fallback, PlatformIO 869.618/62.5/8/5/20, station_g2 TX7/max19, heltec_v4 TX10/max22 and saved overrides through effective startup snapshot; constructor build defaults live in MyMesh.cpp (ROLE-COMPANION-0003). Review 13: startup/connection tests cover selected queue/contact capacity and command-frame max TX power ceilings (19/20/22). Review 14: companion_mdns_plan symbol ownership kept on this main.cpp row; device-query/channel profile coverage aligned with companion role tests. Review 15: companion main.cpp-only mDNS/WiFi/BLE helper symbols removed from MyMesh row; startup ordering and two-volume policy aligned with companion_data_store startup.",
+      "notes": "Host-testable application policy of examples/companion_radio/main.cpp translated and tested (165 tests): build-default Wi-Fi SSID/PWD fallback + effective get wifi.ssid; BLE PIN selection (stored pin, static code, random 100000..999999 only when display_class && display_ready() && code 123456) and BLE name prefix/override; Wi-Fi start plan (saved else build pair, enabled && ssid) with variant policies - ESP32 event-driven (wifi_next_event disconnected/got-ip, 10s default, initial timestamp 0, wifi_disconnect+wifi_reconnect, post-call clock sample) vs RP2040 polled (30s default, post-join initial anchor, 5s WIFI_RETRY_TIMEOUT override via wifi_retry_timeout_ms, wifi_begin_no_block, link-change condition, blank-SSID enabled-pref quirk); mDNS name sanitisation/cap + TXT metadata plan (feature-gated by derived companion_has_esp_mdns = wifi_interface && esp_mdns); MultiSerialInterface registration policy (Bluetooth iff ble_pin_defined, WiFi iff started, optional USB/Ethernet/HardwareSerial via CompanionSerialEndpoint::begin + CompanionLinkEndpoints, upstream order/capacity, startInterface enables manager); loopCore order via core_step (mesh incl. serial receive/rescue after Dispatcher loop, then interface manager loop, then sensors_loop), app_step outer order (UI loop when display_class, rtc tick, board loop, watchdog loop when has_external_watchdog, NRF52 board sleep when idle, Wi-Fi retry last), guarded e-ink refresh_step/refresh_step_with (hook installed iff display_class && display_ready() && eink_refresh_loop, reentrancy guard, core-only). M5 0.0.80 translates the companion-new UI task, SSD1306 binding, GPIO0 button and RTC: UI begin/step wiring lives in the three companion shells (src/platform/firmware.blood, companion_wifi_firmware.blood, companion_ble_firmware.blood) over src/platform/companion_ui.blood, with evidence docs/evidence/m5-companion-ui.log. Remaining main.cpp content is hardware bring-up, physical transport/display/sensor driver classes (SerialWifiInterface, SerialBLEInterface, ArduinoSerialInterface, Ethernet interface classes, non-OLED display drivers) and board mounts = M5/M6. Review 6: rescue_dual_interface derived from wifi_interface && wifi_rp2040 && !usb_interface (MyMesh.cpp:2601-2605) with eight-case truth table; causal ordering tests (deferred pending_rx released by serial r#loop consumed on next mesh pass; queued-outbound NRF52 sleep suppression/resumption). Review 7: boot advert timing and docs/ledger residue cleaned; companion unchanged functionally (derived rescue mode as above). Review 8: GPS startup apply (env_include_gps default off) once at start_interface: legacy gps_interval written only when present and >0 then common_gps_apply; single-link GPS builds defer display hook to start_interface. mDNS eligibility derived companion_has_esp_mdns = wifi_interface && esp_mdns (esp_mdns source flag; no independent has_esp_mdns). Review 9: shared common_setting_present value-presence semantics (first matching name must have Some value; absent value = missing key) for legacy gps_interval write; Review 12: main.cpp-level tests cover build radio fallback, PlatformIO 869.618/62.5/8/5/20, station_g2 TX7/max19, heltec_v4 TX10/max22 and saved overrides through effective startup snapshot; constructor build defaults live in MyMesh.cpp (ROLE-COMPANION-0003). Review 13: startup/connection tests cover selected queue/contact capacity and command-frame max TX power ceilings (19/20/22). Review 14: companion_mdns_plan symbol ownership kept on this main.cpp row; device-query/channel profile coverage aligned with companion role tests. Review 15: companion main.cpp-only mDNS/WiFi/BLE helper symbols removed from MyMesh row; startup ordering and two-volume policy aligned with companion_data_store startup.",
       "upstream_blob": "57a33c175692128496ab3e903266d2f73fe62796"
     },
     {
@@ -10968,7 +11255,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": "6e2d7ea490c6825bfcfe8349efc1db0690824069",
-      "notes": "Application loop of examples/kiss_modem/main.cpp:155-169 translated as KissModem.app_step (modem loop -> guarded poll_radio_rx when neither transmitting nor host-output backed up -> board loop -> 2000 ms noise-floor calibration trigger with clock resample -> radio loop), 6 tests of the 24 KISS tests covering ordinary receive, TX/backpressure suppression, resumption, calibration timing/rollover and call order. Remaining main.cpp content is hardware bring-up (Serial/UART/USB setup, callbacks wiring, board/radio driver loop bodies behind the seams) = M5. Review 10: KISS retry bound stated precisely (initial + up to 10 retries; 11 candidates) with sequence-RNG tests for reserved→valid stop and all-reserved exhaustion saving the 11th candidate. Review 11: exhaustion test reloads the persisted identity and verifies it equals the 11th candidate with zero further draws; valid fourth draw uses sequence index 3. Bounded identity retry is main.cpp application policy (initial draw + up to 10 retries = 11 candidates; 11th reserved saved if exhausted; upstream loops unbounded); the policy attribution is this main.cpp row, not the modem implementation. Identity persistence ownership is examples/kiss_modem/main.cpp:34-54,104 (load/create/save; KissModem receives an identity reference), recorded on this main.cpp row rather than the modem implementation.",
+      "notes": "Application loop of examples/kiss_modem/main.cpp:155-169 translated as KissModem.app_step (modem loop -> guarded poll_radio_rx when neither transmitting nor host-output backed up -> board loop -> 2000 ms noise-floor calibration trigger with clock resample -> radio loop), 6 tests of the 24 KISS tests covering ordinary receive, TX/backpressure suppression, resumption, calibration timing/rollover and call order. Remaining main.cpp content is hardware bring-up (Serial/UART/USB setup, callbacks wiring, board/radio driver loop bodies behind the seams) = M5. Review 10: KISS retry bound stated precisely (initial + up to 10 retries; 11 candidates) with sequence-RNG tests for reserved\u2192valid stop and all-reserved exhaustion saving the 11th candidate. Review 11: exhaustion test reloads the persisted identity and verifies it equals the 11th candidate with zero further draws; valid fourth draw uses sequence index 3. Bounded identity retry is main.cpp application policy (initial draw + up to 10 retries = 11 candidates; 11th reserved saved if exhausted; upstream loops unbounded); the policy attribution is this main.cpp row, not the modem implementation. Identity persistence ownership is examples/kiss_modem/main.cpp:34-54,104 (load/create/save; KissModem receives an identity reference), recorded on this main.cpp row rather than the modem implementation.",
       "upstream_blob": "dd1ee14fbde34b78119059c19f1b8c93148347d5"
     },
     {
@@ -11342,7 +11629,7 @@
       "lines": 212,
       "status": "inventoried",
       "requirement": "Repeater main.cpp application policy: serial/Ethernet console, Ethernet maintain/read, user-button hold action, RepeaterHost.app_step loop ordering, boot advert at startup and low-power sleep decision. Includes first-boot identity load-or-create at the main.cpp startup site.",
-      "behaviour": "Host-tested policy: RepeaterHost.begin queues 16,000 ms zero-hop boot advert at startup (RTC timestamp/deadline anchored; wrap tested), RepeaterHost.app_step orders board → Ethernet → button → mesh → sensors → UI → RTC → watchdog → sleep (NRF52 board_sleep(0), else strict 120 s deadline board_sleep(30)); button 1500 ms hold incl. t=0 sentinel and 1501 ms first poll; serial console caller-side; physical hardware bindings M5.",
+      "behaviour": "Host-tested policy: RepeaterHost.begin queues 16,000 ms zero-hop boot advert at startup (RTC timestamp/deadline anchored; wrap tested), RepeaterHost.app_step orders board \u2192 Ethernet \u2192 button \u2192 mesh \u2192 sensors \u2192 UI \u2192 RTC \u2192 watchdog \u2192 sleep (NRF52 board_sleep(0), else strict 120 s deadline board_sleep(30)); button 1500 ms hold incl. t=0 sentinel and 1501 ms first poll; serial console caller-side; physical hardware bindings M5.",
       "destination": "src/roles/repeater_mesh.blood (RepeaterConsole, RoleConsoleEthernet, RepeaterHost.app_step application loop, RepeaterAppPlatform seams, RepeaterHost.begin immediate startup boot advert: create_self_advert + Mesh.send_zero_hop 16000 (role begin GPS/CLI policy belongs to ROLE-REPEATER-0001))",
       "symbols": [
         "meshblood.core.RepeaterHost",
@@ -11656,7 +11943,7 @@
       "kind": "source",
       "lines": 164,
       "status": "inventoried",
-      "requirement": "Room main.cpp application policy: RoomConsole serial line assembly/Ethernet CLI, RoomMesh.start startup advert, RoomMesh.app_step ordering (Ethernet maintain/read → mesh → sensors → UI → RTC → board → watchdog). Caller-side first-boot identity load-or-create/retry before start.",
+      "requirement": "Room main.cpp application policy: RoomConsole serial line assembly/Ethernet CLI, RoomMesh.start startup advert, RoomMesh.app_step ordering (Ethernet maintain/read \u2192 mesh \u2192 sensors \u2192 UI \u2192 RTC \u2192 board \u2192 watchdog). Caller-side first-boot identity load-or-create/retry before start.",
       "behaviour": "Host-tested policy: serial line echo/reply formatting and Ethernet routing; RoomMesh.start creates/queues 16,000 ms zero-hop boot advert at startup; RoomMesh.app_step feature-gated loop order with board after RTC; serial console caller-side; physical hardware bindings M5/M6.",
       "destination": "src/roles/room_mesh.blood (RoomConsole, RoomMesh.app_step application loop, RoomAppPlatform seams, RoomMesh.start immediate startup boot advert: create_self_advert + Mesh.send_zero_hop 16000 (role begin GPS/CLI policy belongs to ROLE-ROOM-0001)); shared src/roles/repeater_mesh.blood (RoleConsoleEthernet declaration)",
       "symbols": [
@@ -11738,7 +12025,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": "6e2d7ea490c6825bfcfe8349efc1db0690824069",
-      "notes": "Host-testable application policy of examples/simple_room_server/main.cpp translated in room_mesh.blood: serial line assembly/echo/reply formatting (command[152] = MAX_POST_TEXT_LEN+1, ethernet_command[152], upstream echo/CR/full-buffer rules) and Ethernet CLI routing (eth.status local precedence, mesh fallback at timestamp 0, banner/client replacement, read-line framing, reply routing, EthernetCLI.h host logic) — 8 mock-transport console tests within the 48 room tests. Remaining main.cpp content is hardware bring-up = M5/M6. Review 25: RoomMesh.load_or_create_identity direct production-helper tests (stored identity, valid draw, 00/FF reserved retries, exhaustion saves distinct 11th candidate, fresh-store reload without draws/writes); comments clarify caller-side startup obligation before start until M5 wiring.",
+      "notes": "Host-testable application policy of examples/simple_room_server/main.cpp translated in room_mesh.blood: serial line assembly/echo/reply formatting (command[152] = MAX_POST_TEXT_LEN+1, ethernet_command[152], upstream echo/CR/full-buffer rules) and Ethernet CLI routing (eth.status local precedence, mesh fallback at timestamp 0, banner/client replacement, read-line framing, reply routing, EthernetCLI.h host logic) \u2014 8 mock-transport console tests within the 48 room tests. Remaining main.cpp content is hardware bring-up = M5/M6. Review 25: RoomMesh.load_or_create_identity direct production-helper tests (stored identity, valid draw, 00/FF reserved retries, exhaustion saves distinct 11th candidate, fresh-store reload without draws/writes); comments clarify caller-side startup obligation before start until M5 wiring.",
       "upstream_blob": "dad05bba2c60bd62d75357362cf417aad33316a7"
     },
     {
@@ -11751,7 +12038,7 @@
       "lines": 613,
       "status": "inventoried",
       "requirement": "Secure chat role/application: ChatMeshApp hooks with build-selected contact capacity (default 100 / heltec_v4 terminal 350) and channel capacity (default fallback 40 / heltec_v4 terminal 1), console commands, /contacts codec, send/timeout arithmetic, identity/prefs persistence, build-selected radio defaults (LORA_FREQ/BW/SF/CR/TX_POWER), boot advert at begin, app_step loop and welcome output.",
-      "behaviour": "Host-tested secure-chat policy: commands/to/public/set/list/clock/time/ver/help/reset path/import/advert, build-selected contact/channel capacity, contacts codec and persistence with capacity-sized buffers (140-byte records: 14,000 at 100 / 49,000 at 350), flood/direct send and timeout formulas, adverts, SecureChatNode.begin applies effective radio config once before immediate 1,200 ms flood boot advert, app_step mesh → RTC tick → feature-gated watchdog, exact host-LF welcome output; physical board/Serial/RTC/File bindings remain M5/M6.",
+      "behaviour": "Host-tested secure-chat policy: commands/to/public/set/list/clock/time/ver/help/reset path/import/advert, build-selected contact/channel capacity, contacts codec and persistence with capacity-sized buffers (140-byte records: 14,000 at 100 / 49,000 at 350), flood/direct send and timeout formulas, adverts, SecureChatNode.begin applies effective radio config once before immediate 1,200 ms flood boot advert, app_step mesh \u2192 RTC tick \u2192 feature-gated watchdog, exact host-LF welcome output; physical board/Serial/RTC/File bindings remain M5/M6.",
       "destination": "src/roles/secure_chat.blood (role logic, SecureChatNode.begin immediate 1200 ms flood boot advert, SecureChatNode.app_step, SecureChatAppPlatform seam, exact show_welcome output)",
       "symbols": [
         "meshblood.core.SecureChatRole",
@@ -11817,7 +12104,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": "6e2d7ea490c6825bfcfe8349efc1db0690824069",
-      "notes": "Role logic of simple_secure_chat/main.cpp host-tested in secure_chat.blood (25 tests): ChatMeshApp, BaseChatMesh hooks with build-selected 100/350 contact capacity and 40/1 channels, SecureChatNode driver, commands, /contacts codec (capacity-sized heap loader: 14,000/49,000 bytes at 140-byte records), timeouts. Deferred: Arduino board/Serial/RTC/File bindings, watchdog (M5). Default-enabled ENABLE_ADVERT_ON_BOOT=1: SecureChatNode.begin schedules one 1200 ms flood advert (sendSelfAdvert = createSelfAdvert + sendFlood) after identity sync when advert_on_boot (default true); disabled/no-repeat/delay/routing tested. Remaining main.cpp hardware bring-up = M5/M6. SecureChatNode.app_step reproduces main.cpp:607-613: mesh step (incl. console), RTC tick, watchdog when has_external_watchdog; SecureChatAppPlatform seam. Review 7: show_welcome emits the public-key hex followed by exactly one newline (upstream printHex + println), asserted as exact host LF bytes; Arduino Serial.println CRLF normalization is a documented deviation. Review 9/13: SecureChatNode.begin applies the effective radio configuration once (build-selected BW/SF/CR + saved frequency/tx power) and then queues the 1,200 ms flood boot advert; show_welcome is still a caller/M5 call immediately after begin, so the only remaining upstream ordering difference is that upstream prints showWelcome before queuing the advert (main.cpp:596-603); M5 must NOT apply radio parameters again. Review 12: SecureChatRadioBuild + SecureChatMesh.new_with_radio + SecureChatAppPlatform.apply_radio; startup applies saved frequency/tx power with build-selected BW/SF/CR before the boot advert; tests fallback/PlatformIO/station_g2/heltec_v4/saved overrides/effective driver snapshot. Review 13: SecureChatRadioBuild.max_contacts (100/350) + max_group_channels (40/1) reach BaseChatMesh; heap contact buffers replace 16 KiB read (14,000/49,000 bytes); tests 350 ordered restart/overflow/re-save/preference/smaller-build/list/query and 40-vs-1 channel behaviour; Public recreated at boot; old apply-radio-after-begin recipe retired (single config application in begin before advert; welcome ordering only remaining difference). Review 14: M5 binding rows require SecureChatAppPlatform.apply_radio(config) applying five effective values once inside begin (no post-begin setters, no SECURE_CHAT_LORA_* fallback constants); fixed-loader wording retired. Malformed /contacts policy deviation: loader caps input at permanent capacity × 140 bytes and decodes that prefix, whereas upstream stops on allocator refusal; a transient record inside the prefix can therefore leave a permanent slot unfilled despite a following complete record. Normal upstream permanent-only images are unaffected. Review 15: malformed /contacts loader deviation documented (Blood caps prefix at permanent capacity × 140; upstream stops on allocator refusal; transient record inside prefix may leave permanent slot unfilled despite later complete record; normal permanent-only images unaffected).",
+      "notes": "Role logic of simple_secure_chat/main.cpp host-tested in secure_chat.blood (25 tests): ChatMeshApp, BaseChatMesh hooks with build-selected 100/350 contact capacity and 40/1 channels, SecureChatNode driver, commands, /contacts codec (capacity-sized heap loader: 14,000/49,000 bytes at 140-byte records), timeouts. Deferred: Arduino board/Serial/RTC/File bindings, watchdog (M5). Default-enabled ENABLE_ADVERT_ON_BOOT=1: SecureChatNode.begin schedules one 1200 ms flood advert (sendSelfAdvert = createSelfAdvert + sendFlood) after identity sync when advert_on_boot (default true); disabled/no-repeat/delay/routing tested. Remaining main.cpp hardware bring-up = M5/M6. SecureChatNode.app_step reproduces main.cpp:607-613: mesh step (incl. console), RTC tick, watchdog when has_external_watchdog; SecureChatAppPlatform seam. Review 7: show_welcome emits the public-key hex followed by exactly one newline (upstream printHex + println), asserted as exact host LF bytes; Arduino Serial.println CRLF normalization is a documented deviation. Review 9/13: SecureChatNode.begin applies the effective radio configuration once (build-selected BW/SF/CR + saved frequency/tx power) and then queues the 1,200 ms flood boot advert; show_welcome is still a caller/M5 call immediately after begin, so the only remaining upstream ordering difference is that upstream prints showWelcome before queuing the advert (main.cpp:596-603); M5 must NOT apply radio parameters again. Review 12: SecureChatRadioBuild + SecureChatMesh.new_with_radio + SecureChatAppPlatform.apply_radio; startup applies saved frequency/tx power with build-selected BW/SF/CR before the boot advert; tests fallback/PlatformIO/station_g2/heltec_v4/saved overrides/effective driver snapshot. Review 13: SecureChatRadioBuild.max_contacts (100/350) + max_group_channels (40/1) reach BaseChatMesh; heap contact buffers replace 16 KiB read (14,000/49,000 bytes); tests 350 ordered restart/overflow/re-save/preference/smaller-build/list/query and 40-vs-1 channel behaviour; Public recreated at boot; old apply-radio-after-begin recipe retired (single config application in begin before advert; welcome ordering only remaining difference). Review 14: M5 binding rows require SecureChatAppPlatform.apply_radio(config) applying five effective values once inside begin (no post-begin setters, no SECURE_CHAT_LORA_* fallback constants); fixed-loader wording retired. Malformed /contacts policy deviation: loader caps input at permanent capacity \u00d7 140 bytes and decodes that prefix, whereas upstream stops on allocator refusal; a transient record inside the prefix can therefore leave a permanent slot unfilled despite a following complete record. Normal upstream permanent-only images are unaffected. Review 15: malformed /contacts loader deviation documented (Blood caps prefix at permanent capacity \u00d7 140; upstream stops on allocator refusal; transient record inside prefix may leave permanent slot unfilled despite later complete record; normal permanent-only images unaffected).",
       "upstream_blob": "2e6ba7126d34d3366d0a33131b80971e1818260d"
     },
     {
@@ -11830,7 +12117,7 @@
       "lines": 1217,
       "status": "inventoried",
       "requirement": "Sensor role SensorMesh.cpp: telemetry and AVG_MIN_MAX, subscribe/unsubscribe, alerts, query handling, loop order, advert timers, GPS startup policy, console commands and build-selected radio/identity defaults (LORA_*, ADVERT_NAME/LAT/LON, ADMIN_PASSWORD).",
-      "behaviour": "Host-tested SensorMesh policy over mock seams: telemetry/subscription/alerts, peer/control/anon handlers, stats replies, loop order (subscriber pushes → onSensorDataRead → alert queue), GPS startup preference application at the end of begin (applyGpsPrefs, SensorMesh.cpp:965), build-selected radio/identity defaults; boot advert scheduling and app_step belong to main.cpp (ROLE-SENSOR-0005); physical sensors/GPS drivers remain M5.",
+      "behaviour": "Host-tested SensorMesh policy over mock seams: telemetry/subscription/alerts, peer/control/anon handlers, stats replies, loop order (subscriber pushes \u2192 onSensorDataRead \u2192 alert queue), GPS startup preference application at the end of begin (applyGpsPrefs, SensorMesh.cpp:965), build-selected radio/identity defaults; boot advert scheduling and app_step belong to main.cpp (ROLE-SENSOR-0005); physical sensors/GPS drivers remain M5.",
       "destination": "src/roles/sensor_mesh.blood",
       "symbols": [
         "meshblood.core.SensorMesh",
@@ -11899,7 +12186,7 @@
         "sensor: forwarding policy, peer search cap, path storage and delays",
         "sensor: login password mapping (read-only, guest, blank ACL member)",
         "sensor: loop pushes telemetry deltas to subscribers and strips GPS for shared logins",
-        "sensor: loop timers — advert, temp radio, lazy ACL save, poll interval",
+        "sensor: loop timers \u2014 advert, temp radio, lazy ACL save, poll interval",
         "sensor: peer REQ telemetry is served inline and records the reply send",
         "sensor: platform policy controls power persistence and bootloader queries",
         "sensor: prefs and identity persist across begin",
@@ -11979,7 +12266,7 @@
         "sensor: forwarding policy, peer search cap, path storage and delays",
         "sensor: login password mapping (read-only, guest, blank ACL member)",
         "sensor: loop pushes telemetry deltas to subscribers and strips GPS for shared logins",
-        "sensor: loop timers — advert, temp radio, lazy ACL save, poll interval",
+        "sensor: loop timers \u2014 advert, temp radio, lazy ACL save, poll interval",
         "sensor: peer REQ telemetry is served inline and records the reply send",
         "sensor: platform policy controls power persistence and bootloader queries",
         "sensor: prefs and identity persist across begin",
@@ -12005,7 +12292,7 @@
       "kind": "source",
       "lines": 45,
       "status": "host verified",
-      "requirement": "TimeSeriesData.cpp: time-series ring buffer operations — record samples and compute min/max/average over a window.",
+      "requirement": "TimeSeriesData.cpp: time-series ring buffer operations \u2014 record samples and compute min/max/average over a window.",
       "behaviour": "Host-tested TimeSeriesData and MinMaxAvg: record_data, calc_min_max_avg and window semantics used by SensorApp/SensorMesh telemetry; encoding for telemetry queries belongs to SensorMesh.cpp (ROLE-SENSOR-0001).",
       "destination": "src/roles/sensor_mesh.blood",
       "symbols": [
@@ -12053,7 +12340,7 @@
         "sensor: forwarding policy, peer search cap, path storage and delays",
         "sensor: login password mapping (read-only, guest, blank ACL member)",
         "sensor: loop pushes telemetry deltas to subscribers and strips GPS for shared logins",
-        "sensor: loop timers — advert, temp radio, lazy ACL save, poll interval",
+        "sensor: loop timers \u2014 advert, temp radio, lazy ACL save, poll interval",
         "sensor: peer REQ telemetry is served inline and records the reply send",
         "sensor: platform policy controls power persistence and bootloader queries",
         "sensor: prefs and identity persist across begin",
@@ -12125,7 +12412,7 @@
         "sensor: forwarding policy, peer search cap, path storage and delays",
         "sensor: login password mapping (read-only, guest, blank ACL member)",
         "sensor: loop pushes telemetry deltas to subscribers and strips GPS for shared logins",
-        "sensor: loop timers — advert, temp radio, lazy ACL save, poll interval",
+        "sensor: loop timers \u2014 advert, temp radio, lazy ACL save, poll interval",
         "sensor: peer REQ telemetry is served inline and records the reply send",
         "sensor: platform policy controls power persistence and bootloader queries",
         "sensor: prefs and identity persist across begin",
@@ -12152,7 +12439,7 @@
       "lines": 162,
       "status": "inventoried",
       "requirement": "Sensor main.cpp application policy: battery series and app commands, SensorConsole serial framing, SensorMesh.start startup advert, SensorMesh.app_step loop ordering. Caller-side first-boot identity load-or-create/retry before start.",
-      "behaviour": "Host-tested policy: SensorAppState 24h@5min battery series, 3.6 V low / 3.4 V critical triggers, magic command, querySeriesData; SensorConsole 160-byte framing; SensorMesh.start boot advert creation at startup; SensorMesh.app_step board → mesh → sensors → UI → RTC → watchdog; physical board bring-up M5/M6.",
+      "behaviour": "Host-tested policy: SensorAppState 24h@5min battery series, 3.6 V low / 3.4 V critical triggers, magic command, querySeriesData; SensorConsole 160-byte framing; SensorMesh.start boot advert creation at startup; SensorMesh.app_step board \u2192 mesh \u2192 sensors \u2192 UI \u2192 RTC \u2192 watchdog; physical board bring-up M5/M6.",
       "destination": "src/roles/sensor_app.blood (SensorAppState, SensorConsole declarations); src/roles/sensor_mesh.blood (SensorMesh.app_step application loop, SensorAppPlatform seams, SensorMesh.start immediate startup boot advert: create_self_advert + Mesh.send_zero_hop 16000 per main.cpp; SensorMesh.begin GPS preference application and CLI alias derivation belong to SensorMesh.cpp ROLE-SENSOR-0001)",
       "symbols": [
         "meshblood.core.SensorAppState",

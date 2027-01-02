@@ -127,6 +127,10 @@ pub const COMPANION_FIRMWARE_VERSION: str = "v1.19.0"
 pub const COMPANION_OFFLINE_QUEUE_LIMIT: u64 = 16u64
 pub const COMPANION_MAX_SIGN_BYTES: u64 = 8192u64
 pub const COMPANION_MAX_CONTACTS: u64 = 100u64
+pub const COMPANION_WIFI_RETRY_TIMEOUT_MS: u32 = 5000u32
+pub const COMPANION_WIFI_NO_EVENT: u8 = 0u8
+pub const COMPANION_WIFI_DISCONNECTED: u8 = 1u8
+pub const COMPANION_WIFI_GOT_IP: u8 = 2u8
 
 // M5 binding. Calls that affect the radio must also keep the role's airtime
 // estimator in sync. Hardware telemetry returns already encoded sensor LPP;
@@ -146,9 +150,18 @@ pub trait CompanionPlatform {
     fn adc_multiplier(mut p: Self, multiplier: f32) -> bool;
     // The effective board value (including its default), or 0 for unsupported.
     fn get_adc_multiplier(p: Self) -> f32;
+    fn display_ready(p: Self) -> bool; // result of display.begin(), not DISPLAY_CLASS
+    // Same millis source as the role clock, sampled again after a blocking join.
+    fn wifi_now_ms(p: Self) -> u32;
+    // ESP32: inhibit sleep, enable auto-reconnect and register events before begin.
     fn wifi_start(mut p: Self, ssid: str, pwd: str);
-    fn wifi_reconnect(mut p: Self, ssid: str, pwd: str);
-    fn wifi_connected(p: Self) -> bool;
+    fn wifi_next_event(mut p: Self) -> u8; // drain in order until COMPANION_WIFI_NO_EVENT
+    fn wifi_disconnect(mut p: Self);
+    fn wifi_reconnect(mut p: Self);
+    // RP2040: beginNoBlock skips DHCP wait, not association.
+    fn wifi_begin_no_block(mut p: Self, ssid: str, pwd: str);
+    fn wifi_set_timeout(mut p: Self, ms: u32);
+    fn wifi_connected(mut p: Self) -> bool;
     fn wifi_ip(p: Self) -> str;
     fn cli_variant(mut p: Self, command: str, sender_timestamp: u32, mut prefs: meshblood.core.NodePrefs) -> Option<str>;
     fn reboot_device(mut p: Self);
@@ -187,6 +200,7 @@ impl meshblood.core.RtcClock for CompanionEpoch {
 pub struct CompanionFeatures {
     pub pin_buzzer: bool,
     pub wifi_interface: bool,
+    pub wifi_rp2040: bool, // RP2040_PLATFORM; otherwise ESP32 events
     pub display_class: bool,
     // ENABLE_WIFI_INTERFACE && RP2040_PLATFORM && !ENABLE_USB_INTERFACE.
     pub rescue_dual_interface: bool,
@@ -254,14 +268,14 @@ pub struct CompanionMesh<F: meshblood.core.FileStore + CompanionFileOps + Discar
     pub build_date: str,
     pub build_time: str,
     pub mdns_tcp_port: u16, // TCP_PORT, shared by WiFi and mDNS
-    pub wifi_retry_interval_ms: u32,
+    pub wifi_retry_interval_ms: Option<u32>, // WIFI_RETRY_INTERVAL override, including zero
     pub wifi_needs_reconnect: bool,
     pub wifi_was_connected: bool,
     pub last_wifi_reconnect_attempt_ms: u32,
     pub wifi_last_link_event: str,
     // main.cpp keeps the boot credential pair for the whole session. Live CLI
     // preference changes affect readback but don't retarget the running link.
-    wifi_session: Option<CompanionWifiStartPlan>,
+    wifi_boot_plan: Option<CompanionWifiStartPlan>,
     pub offline_queue: Vec<Vec<u8>>,
     pub dirty_contacts_expiry: u32,
     pub send_scope: meshblood.core.TransportKey,
@@ -320,13 +334,13 @@ pub fn CompanionMesh.new<F: meshblood.core.FileStore + CompanionFileOps, Q: mesh
         store: store, fs: fs, serial: serial, listener: listener, listen: true, platform: platform,
         prefs: companion_default_prefs(),
         features: CompanionFeatures {
-            pin_buzzer: false, wifi_interface: false, display_class: false, rescue_dual_interface: false,
+            pin_buzzer: false, wifi_interface: false, wifi_rp2040: false, display_class: false, rescue_dual_interface: false,
             private_key_import: true, private_key_export: true, has_esp_mdns: false
         },
         build_wifi_ssid: "", build_wifi_pwd: "", ble_pin_defined: false, ble_pin_code: 123456u32,
         ble_name_prefix: "MeshCore-", build_firmware_version: COMPANION_FIRMWARE_VERSION,
         build_date: "", build_time: "", mdns_tcp_port: 5000u16,
-        wifi_session: Option.None, wifi_retry_interval_ms: 30000u32, wifi_needs_reconnect: false,
+        wifi_boot_plan: Option.None, wifi_retry_interval_ms: Option.None, wifi_needs_reconnect: false,
         wifi_was_connected: false, last_wifi_reconnect_attempt_ms: 0u32, wifi_last_link_event: "",
         default_flood_scope_name: "", repeat_ranges: [
             CompanionFrequencyRange { lo: 433000u32, hi: 433000u32 },
@@ -361,7 +375,7 @@ pub fn companion_ble_setup<F: meshblood.core.FileStore + CompanionFileOps, Q: me
     let saved_pin: u32 = a.prefs.companion.ble_pin
     let pin: u32 = if !a.ble_pin_defined { 0u32 }
     else if saved_pin != 0u32 { saved_pin }
-    else if a.features.display_class && a.ble_pin_code == 123456u32 {
+    else if a.features.display_class && a.platform.display_ready() && a.ble_pin_code == 123456u32 {
         // RNG::nextInt uses an exclusive upper bound, including at this call site.
         meshblood.core.rng_next_int(mut rng, 100000u32, 999999u32)
     } else { a.ble_pin_code }
@@ -378,7 +392,7 @@ priv fn companion_effective_wifi_ssid<F: meshblood.core.FileStore + CompanionFil
 }
 
 // main.cpp:223-265. Capture the pair at boot, even when the saved password is empty.
-pub fn companion_wifi_start_plan<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut a: CompanionMesh<F, Q, L, P>, now_ms: u32) -> CompanionWifiStartPlan {
+pub fn companion_wifi_start_plan<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut a: CompanionMesh<F, Q, L, P>) -> CompanionWifiStartPlan {
     let ssid: str = companion_effective_wifi_ssid(a)
     let pwd: str = if a.prefs.wifi.wifi_ssid[0u64] != 0u8 { companion_text(a.prefs.wifi.wifi_pwd) } else { a.build_wifi_pwd.clone() }
     let enabled: bool = a.prefs.wifi.wifi_enabled != 0u8
@@ -387,36 +401,62 @@ pub fn companion_wifi_start_plan<F: meshblood.core.FileStore + CompanionFileOps,
     a.wifi_needs_reconnect = false
     a.wifi_was_connected = false
     a.wifi_last_link_event = ""
-    a.wifi_session = Option.None
+    // The boot enable flag survives a blank SSID even though no interface started.
+    a.wifi_boot_plan = Option.Some(plan.clone())
     a.last_wifi_reconnect_attempt_ms = 0u32
     if started {
-        a.platform.wifi_start(plan.ssid, plan.pwd)
-        a.wifi_session = Option.Some(plan.clone())
-        // Give the initial association a full interval, as upstream does on RP2040.
-        a.last_wifi_reconnect_attempt_ms = now_ms
+        if a.features.wifi_rp2040 {
+            a.platform.wifi_begin_no_block(plan.ssid, plan.pwd)
+            a.last_wifi_reconnect_attempt_ms = a.platform.wifi_now_ms()
+        } else {
+            a.platform.wifi_start(plan.ssid, plan.pwd)
+        }
     }
     plan
 }
 
-// main.cpp:372-401. Polling abstracts the RP2040 link status and ESP32 event
-// source. Reconnect uses the boot credentials; platform-specific join stays M5.
-pub fn companion_wifi_loop<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut a: CompanionMesh<F, Q, L, P>, now_ms: u32) {
+// main.cpp:372-401. Use boot preferences for retries, not live CLI edits.
+pub fn companion_wifi_loop<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut a: CompanionMesh<F, Q, L, P>) {
     if !a.features.wifi_interface { return }
-    if a.wifi_session is .Some(session) {
-        let connected: bool = a.platform.wifi_connected()
-        a.wifi_needs_reconnect = !connected
-        if a.wifi_was_connected != connected {
-            a.wifi_was_connected = connected
-            if connected {
-                let ip: str = a.platform.wifi_ip()
-                a.wifi_last_link_event = "connected, listening on ${ip}:${a.mdns_tcp_port}"
-            } else {
-                a.wifi_last_link_event = "link lost"
+    if a.wifi_boot_plan is .Some(plan) {
+        if !plan.enabled { return }
+        if a.features.wifi_rp2040 {
+            a.wifi_needs_reconnect = !a.platform.wifi_connected()
+            if a.wifi_was_connected == a.wifi_needs_reconnect {
+                a.wifi_was_connected = !a.wifi_needs_reconnect
+                if a.wifi_was_connected {
+                    let ip: str = a.platform.wifi_ip()
+                    a.wifi_last_link_event = "connected, listening on ${ip}:${a.mdns_tcp_port}"
+                } else {
+                    a.wifi_last_link_event = "link lost"
+                }
+            }
+        } else {
+            if !plan.started { return } // no ESP32 event handler registered
+            let event: u8 = a.platform.wifi_next_event()
+            while event != COMPANION_WIFI_NO_EVENT {
+                if event == COMPANION_WIFI_DISCONNECTED {
+                    a.wifi_needs_reconnect = true
+                    a.wifi_last_link_event = "WiFi disconnected. Flagging for reconnect..."
+                } else if event == COMPANION_WIFI_GOT_IP {
+                    a.wifi_needs_reconnect = false
+                    a.wifi_last_link_event = "WiFi connected successfully!"
+                }
+                event = a.platform.wifi_next_event()
             }
         }
-        if a.wifi_needs_reconnect && now_ms.wrapping_sub(a.last_wifi_reconnect_attempt_ms) > a.wifi_retry_interval_ms {
-            a.platform.wifi_reconnect(session.ssid, session.pwd)
-            a.last_wifi_reconnect_attempt_ms = now_ms
+        if !a.wifi_needs_reconnect { return }
+        let interval: u32 = if a.features.wifi_rp2040 { 30000u32 } else { 10000u32 }
+        if a.wifi_retry_interval_ms is .Some(ms) { interval = ms }
+        if a.platform.wifi_now_ms().wrapping_sub(a.last_wifi_reconnect_attempt_ms) > interval {
+            if a.features.wifi_rp2040 {
+                a.platform.wifi_set_timeout(COMPANION_WIFI_RETRY_TIMEOUT_MS)
+                a.platform.wifi_begin_no_block(plan.ssid, plan.pwd)
+            } else {
+                a.platform.wifi_disconnect()
+                a.platform.wifi_reconnect()
+            }
+            a.last_wifi_reconnect_attempt_ms = a.platform.wifi_now_ms()
         }
     }
 }
@@ -1429,8 +1469,7 @@ pub fn CompanionNode.begin<G: meshblood.core.Rng, C: meshblood.core.MillisecondC
     let custom: str = companion_dynamic_prefs_text(n.host.role.chat.app.prefs)
     let _ = n.host.role.chat.app.platform.attach_dynamic_prefs(custom)
     let _ = companion_ble_setup(mut n.host.role.chat.app, mut n.host.role.chat.rng)
-    let now_ms: u32 = n.host.role.now_ms().to_u32()
-    let _ = companion_wifi_start_plan(mut n.host.role.chat.app, now_ms)
+    let _ = companion_wifi_start_plan(mut n.host.role.chat.app)
 }
 
 priv fn companion_sync<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) {
@@ -1462,8 +1501,7 @@ pub fn CompanionNode.r#loop<G: meshblood.core.Rng, C: meshblood.core.Millisecond
         let _ = n.host.role.save_contacts()
         n.host.role.chat.app.dirty_contacts_expiry = 0u32
     }
-    let now_ms: u32 = n.host.role.now_ms().to_u32()
-    companion_wifi_loop(mut n.host.role.chat.app, now_ms)
+    companion_wifi_loop(mut n.host.role.chat.app)
     rescue_poll
 }
 

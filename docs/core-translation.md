@@ -3335,7 +3335,7 @@ The controller must run the host tests before folding this contract into the mai
 - `CompanionDataStore.new(identity_dir: str, packed_blob_records: u64)` selects per-blob files (`0`) or a fixed ARM record count (`20` or `100`). `begin`, `load_main_identity`/`save_main_identity`, `get_blob_by_key`/`put_blob_by_key`/`delete_blob_by_key`, and `migrate_secondary` use explicit generic storage parameters. `load_contacts`/`save_contacts`, `load_channels`/`save_channels`, `load_prefs`/`save_prefs` reuse `FileStore`; `CompanionFileOps` adds removal, format, and used/total KiB. The four `DataStoreHost` methods load or emit one contact/channel. Standalone image codecs let an owning role read/write its own storage without passing that role beside a borrow of its `fs` field.
 - `CompanionMesh<F,Q,L,P>.new(store, fs, serial, listener, platform)` implements `ChatMeshApp`. `prefs` is the canonical companion `NodePrefs`; the CLI drives shared radio/GPS helpers directly against it, not a second `CliNodePrefs`. `handle_cli` handles correlation prefixes; `add_offline` and `queue_message` implement the serial mailbox. `listen` allows suppressing the listener without moving it out of the app.
 - `CompanionRole<G,C,M,A,F,Q,L,P>.new(id, rng, clock, mgr, airtime, app, channels)` owns `BaseChatMesh` and implements `MeshHooks`, `HostServices`, `DataStoreHost`. Hooks pass short-lived contact/channel context into `ChatMeshApp`, whose signatures only otherwise expose indexes or group keys. ACKs store the destination public key, not a pointer or a mutable roster index; role lookup remaps after contact removal. A direct ACK gets a multipart predecessor when `multi_acks != 0` because the base helper otherwise calls its own zero-count hook.
-- `CompanionHost<…,T>` owns `role` and `Mesh<T>`. Its `DispatcherHost` override supplies airtime budget, receive delay, interference threshold, CAD, AGC, and raw RX logging. `CompanionNode<…,T,R>.new(role,tables,radio)` owns this host, Dispatcher, and radio. `begin(fallback_name)`, `start_interface`, `r#loop`, `has_pending_work`, `handle_cmd_frame(frame)`, `advance_contacts`, `create_self_advert`, and `feed_rescue` form the driver API. Hooks queue base pending sends; the driver flushes after the Dispatcher pass. The underlying `MeshNode` can drive `CompanionRole`, but its fixed dispatcher defaults omit companion logging and timing.
+- `CompanionHost<…,T>` owns `role` and `Mesh<T>`. Its `DispatcherHost` override supplies airtime budget, receive delay, interference threshold, CAD, AGC, and raw RX logging. `CompanionNode<…,T,R>.new(role,tables,radio)` owns this host, Dispatcher, and radio. `begin(fallback_name)`, `start_interface`, `r#loop`, `has_pending_work`, `handle_cmd_frame(frame)`, `advance_contacts`, `create_self_advert`, and `poll_rescue` (originally `feed_rescue`; superseded — see the review 2 contract update) form the driver API. Hooks queue base pending sends; the driver flushes after the Dispatcher pass. The underlying `MeshNode` can drive `CompanionRole`, but its fixed dispatcher defaults omit companion logging and timing.
 - `CompanionPlatform` binds manufacturer, TX limit, time set/read, location update, radio settings, battery/MCU temperature, sensor LPP, ADC setting, board CLI, power actions, radio counters, and rescue output. It also implements `CliSensors` and the subset of `CommonCliCallbacks` called by common radio commands. `BaseSerialInterface` is already framed; USB/BLE/Wi-Fi codecs, connection state, and I/O are not emulated by the role. `MeshEventListener` keeps mutable event arguments where the core contract permits it. The `Radio` and `AirtimeEstimator` bindings must share configuration.
 
 ## Persistence and wire details
@@ -5361,3 +5361,73 @@ functions with mockable platform seams; only the physical peripheral calls remai
   `#if`/`#ifdef` tokens in each pinned upstream file (`["all"]` when a file is unconditional).
 - **N3**: the next evidence log preserves the raw output of the test, check, lint and ledger-check
   commands (not just summaries).
+## Controller contract update — M4 review 4 fixes (supersedes earlier statements where they conflict)
+
+Astra M4 review 4 (on `5c8a07d`) returned FAIL with two remaining B2 items and three non-blocking
+notes; B1 (identity export/import), B3 (KISS application loop) and N3 (raw evidence) were verified
+fixed. This section records the resulting contract.
+
+### companion_radio — separate ESP32 and RP2040 Wi-Fi retry policies (B2a)
+
+- `CompanionFeatures.wifi_rp2040: bool` (default false = ESP32) models `RP2040_PLATFORM`. Retry
+  interval defaults follow the upstream macro: 30000 ms for RP2040, 10000 ms otherwise;
+  `CompanionMesh.wifi_retry_interval_ms: Option<u32>` is the `WIFI_RETRY_INTERVAL` build override
+  (including an explicit zero). `COMPANION_WIFI_RETRY_TIMEOUT_MS = 5000` is the RP2040 join cap.
+  `wifi_boot_plan: Option<CompanionWifiStartPlan>` retains the effective boot credential pair and
+  enable flag so retries use boot preferences, not live CLI edits.
+- **Start plan** (`companion_wifi_start_plan`): computed as before (saved pair else build pair;
+  enabled = pref; started = feature && enabled && ssid non-empty). ESP32: calls
+  `platform.wifi_start(ssid, pwd)` and leaves `last_wifi_reconnect_attempt_ms = 0` (event-driven).
+  RP2040: calls `platform.wifi_begin_no_block(ssid, pwd)` (`WiFi.beginNoBlock`) and then samples
+  `platform.wifi_now_ms()` **after** the join into `last_wifi_reconnect_attempt_ms`. The boot plan
+  is stored in every case, even when not started (upstream keeps the enable flag with a blank
+  SSID).
+- **New `CompanionPlatform` seams** (all mockable; every impl updated): `display_ready()`,
+  `wifi_now_ms()`, `wifi_next_event()` (drains one ESP32 event: 0 none / 1 disconnected /
+  2 got_ip), `wifi_disconnect()`, `wifi_reconnect()`, `wifi_begin_no_block(ssid, pwd)`,
+  `wifi_set_timeout(ms)`; existing `wifi_start`, `wifi_connected`, `wifi_ip`, `wifi_reconnect`
+  names are adjusted as above.
+- **Loop** (`companion_wifi_loop`): returns unless `features.wifi_interface` and the boot plan is
+  enabled (upstream's `if (wifi_enabled)` guard on the prefs flag). ESP32: returns early unless the
+  plan started (no event handler registered), drains all pending events (disconnected sets
+  `wifi_needs_reconnect = true` and records `"WiFi disconnected. Flagging for reconnect..."`
+  — the upstream log includes the platform disconnect reason name, which is not modelled; got_ip
+  clears the flag and records `"WiFi connected successfully!"`), then retries when
+  `now - last_attempt > interval` (strict, wrapping): `wifi_disconnect()`, `wifi_reconnect()`,
+  timestamp sampled with `wifi_now_ms()` **after** the calls. RP2040: polls
+  `wifi_connected()`, sets `wifi_needs_reconnect = !connected`, replicates the upstream link-change
+  condition `if (wifi_was_connected == wifi_needs_reconnect)` with the
+  `"connected, listening on <ip>:<port>"` / `"link lost"` events, and retries after >30 s with
+  `wifi_set_timeout(5000)` + `wifi_begin_no_block(ssid, pwd)` and a post-call timestamp.
+- **Blank-SSID quirk accounted for**: with `wifi_enabled` set and a blank effective SSID,
+  nothing starts; ESP32 has no event source so it never reconnects, while RP2040 still runs its
+  poll and may retry with the empty boot credentials because upstream never clears `wifi_enabled`
+  in the `else` branch. Tested explicitly.
+- The earlier review-3 note that the retry interval is a single 30000 ms polling model is
+  superseded; tests now cover both variants, strict thresholds, rollover, post-call timestamps
+  (mock joins advance the clock), initial association, disconnect/recovery events and the
+  blank-SSID case.
+
+### companion_radio — BLE random PIN requires a ready display (B2b)
+
+- `companion_ble_setup` selects the random PIN only when `features.display_class &&
+  platform.display_ready() && ble_pin_code == 123456` (upstream: `disp != NULL && BLE_PIN_CODE ==
+  123456`, where `disp` is non-null only after a successful `display.begin()`). A failed display
+  initialisation falls back to the static `ble_pin_code` and consumes no RNG. Tests go through
+  `CompanionNode.begin`: ready display → random pin in [100000, 999999) with the mock RNG consumed;
+  failed display → static code with RNG untouched; `display_class` false → static; a saved
+  non-zero pin still wins in both.
+
+### Non-blocking items from review 4 (N1–N3)
+
+- **N1**: `docs/ASTRA-SIGNOFFS.md` now resolves review 3 to `5c8a07d` and records review 4;
+  `docs/core-translation.md:3338` lists `poll_rescue` as the driver API (noting `feed_rescue` is
+  superseded); the gate's main.cpp paragraph no longer implies a sensor status exception.
+- **N2**: `build_flags` for every `ROLE-*` entry and `HELP-0074` are extracted from **every
+  identifier in `#if`/`#ifdef`/`#ifndef`/`#elif` expressions** of the pinned upstream file
+  (`#elif` branches included; `["all"]` when unconditional). This adds operands that the earlier
+  first-identifier scan missed (e.g. companion main `ENABLE_ESP_MDNS`/`STM32_PLATFORM`, KISS main
+  `KISS_UART_TX`/`ARDUINO_USB_CDC_ON_BOOT`, companion `USE_SX1268`/`RP2040_PLATFORM`/
+  `ENABLE_USB_INTERFACE`, `HELP-0074` `ETHERNET_CLI_BANNER`/`ETHERNET_TCP_PORT`).
+- **N3**: the gate distinguishes the tested source/test tree commit from the final ledger revision
+  (the final commit differs only in `parity-manifest.json`, `docs/PARITY.md` and the evidence log).

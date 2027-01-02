@@ -2547,8 +2547,8 @@
       "kind": "source",
       "lines": 228,
       "status": "host verified",
-      "requirement": "Mesh.h: Mesh class interface \u2014 GroupChannel, virtual hooks, protected state (self_id, tables, rng, rtc), builders and senders.",
-      "behaviour": "Complete: class \u2192 generic struct Mesh<T> + MeshHooks trait; GroupChannel in mesh_hooks.blood; hooks and defaults as documented in the trait.",
+      "requirement": "Mesh.h: Mesh class interface — GroupChannel, virtual hooks, protected state (self_id, tables, rng, rtc), builders and senders.",
+      "behaviour": "Complete: class → generic struct Mesh<T> + MeshHooks trait; GroupChannel in mesh_hooks.blood; hooks and defaults as documented in the trait.",
       "destination": "src/core/mesh.blood; src/core/mesh_hooks.blood",
       "symbols": [
         "meshblood.core.Mesh",
@@ -3884,7 +3884,7 @@
       "lines": 1040,
       "status": "host verified",
       "requirement": null,
-      "behaviour": "Complete: CommonCLI.cpp \u2014 loadPrefs/loadPrefsInt legacy migration, savePrefs, handleCommand, handleSetCmd, handleGetCmd, handleRegionCmd, buildAdvertData over CliNodePrefs and the CommonCliCallbacks/CliBoard/CliSensors/CliClock seams.",
+      "behaviour": "Complete: CommonCLI.cpp — loadPrefs/loadPrefsInt legacy migration, savePrefs, handleCommand, handleSetCmd, handleGetCmd, handleRegionCmd, buildAdvertData over CliNodePrefs and the CommonCliCallbacks/CliBoard/CliSensors/CliClock seams.",
       "destination": "src/core/common_cli.blood",
       "symbols": [],
       "roles": [],
@@ -3919,7 +3919,7 @@
       "lines": 365,
       "status": "host verified",
       "requirement": null,
-      "behaviour": "Complete: CommonCLI.h \u2014 CliNodePrefs/BridgePrefs/GPSPrefs/PowerPrefs/RepeatPrefs/RoomPrefs structs (renamed with Cli prefix to avoid clashing with the companion NodePrefs of slice 14), CommonCliCallbacks trait, CommonCLI functions.",
+      "behaviour": "Complete: CommonCLI.h — CliNodePrefs/BridgePrefs/GPSPrefs/PowerPrefs/RepeatPrefs/RoomPrefs structs (renamed with Cli prefix to avoid clashing with the companion NodePrefs of slice 14), CommonCliCallbacks trait, CommonCLI functions.",
       "destination": "src/core/common_cli.blood",
       "symbols": [],
       "roles": [],
@@ -3954,7 +3954,7 @@
       "lines": 319,
       "status": "host verified",
       "requirement": null,
-      "behaviour": "Complete: CommonGpsPrefs.cpp \u2014 set_gps_enabled/set_gps_period/apply_guard_reference/on_clock_set_manually/apply/handle_command over the CliSensors seam.",
+      "behaviour": "Complete: CommonGpsPrefs.cpp — set_gps_enabled/set_gps_period/apply_guard_reference/on_clock_set_manually/apply/handle_command over the CliSensors seam.",
       "destination": "src/core/common_cli.blood",
       "symbols": [],
       "roles": [],
@@ -4029,7 +4029,7 @@
       "lines": 248,
       "status": "host verified",
       "requirement": null,
-      "behaviour": "Complete: CommonRadioPrefs.cpp \u2014 common_radio_get_by_key/set_by_key/handle_command.",
+      "behaviour": "Complete: CommonRadioPrefs.cpp — common_radio_get_by_key/set_by_key/handle_command.",
       "destination": "src/core/common_cli.blood",
       "symbols": [],
       "roles": [],
@@ -5319,7 +5319,7 @@
       "lines": 179,
       "status": "host verified",
       "requirement": null,
-      "behaviour": "Complete: TxtDataHelpers.cpp \u2014 strncpy/strzcpy/is_blank/from_hex (slice 12a) + _ftoa/ftoa/ftoa3 (slice 16), golden oracle vectors in tests/golden/txtdata_vectors.blood.",
+      "behaviour": "Complete: TxtDataHelpers.cpp — strncpy/strzcpy/is_blank/from_hex (slice 12a) + _ftoa/ftoa/ftoa3 (slice 16), golden oracle vectors in tests/golden/txtdata_vectors.blood.",
       "destination": "src/core/txt_data_helpers.blood",
       "symbols": [],
       "roles": [],
@@ -5354,7 +5354,7 @@
       "lines": 22,
       "status": "host verified",
       "requirement": null,
-      "behaviour": "Complete: TxtDataHelpers.h \u2014 TXT_TYPE_*/DATA_TYPE_* constants and StrHelper signatures.",
+      "behaviour": "Complete: TxtDataHelpers.h — TXT_TYPE_*/DATA_TYPE_* constants and StrHelper signatures.",
       "destination": "src/core/txt_data_helpers.blood",
       "symbols": [],
       "roles": [],
@@ -5883,7 +5883,9 @@
       "roles": [],
       "platforms": [],
       "build_flags": [
-        "ETHERNET_ENABLED"
+        "ETHERNET_CLI_BANNER",
+        "ETHERNET_ENABLED",
+        "ETHERNET_TCP_PORT"
       ],
       "tests": [
         "repeater console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
@@ -9660,7 +9662,8 @@
         "EXTRAFS",
         "NRF52_PLATFORM",
         "QSPIFLASH",
-        "RP2040_PLATFORM"
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM"
       ],
       "tests": [
         "companion: ADC CLI reports the effective board value and exact set replies",
@@ -9749,7 +9752,8 @@
       "roles": [],
       "platforms": [],
       "build_flags": [
-        "NRF52_PLATFORM"
+        "NRF52_PLATFORM",
+        "STM32_PLATFORM"
       ],
       "tests": [
         "companion: ADC CLI reports the effective board value and exact set replies",
@@ -9844,12 +9848,15 @@
         "DISPLAY_CLASS",
         "ENABLE_PRIVATE_KEY_EXPORT",
         "ENABLE_PRIVATE_KEY_IMPORT",
+        "ENABLE_USB_INTERFACE",
         "ENABLE_WIFI_INTERFACE",
         "ENV_INCLUDE_GPS",
         "PIN_BUZZER",
         "RADIO_FEM_TXGAIN",
+        "RP2040_PLATFORM",
         "SX126X_RX_BOOSTED_GAIN",
-        "USE_SX1262"
+        "USE_SX1262",
+        "USE_SX1268"
       ],
       "tests": [
         "companion: ADC CLI reports the effective board value and exact set replies",
@@ -9938,8 +9945,22 @@
       "roles": [],
       "platforms": [],
       "build_flags": [
+        "BLE_NAME_PREFIX",
         "ENV_INCLUDE_GPS",
-        "NRF52_PLATFORM"
+        "ESP32",
+        "FIRMWARE_BUILD_DATE",
+        "FIRMWARE_VERSION",
+        "LORA_BW",
+        "LORA_CR",
+        "LORA_FREQ",
+        "LORA_SF",
+        "LORA_TX_POWER",
+        "MAX_CONTACTS",
+        "MAX_LORA_TX_POWER",
+        "NRF52_PLATFORM",
+        "OFFLINE_QUEUE_SIZE",
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM"
       ],
       "tests": [
         "companion: ADC CLI reports the effective board value and exact set replies",
@@ -10031,6 +10052,7 @@
         "BLE_PIN_CODE",
         "DISPLAY_CLASS",
         "EINK_REFRESH_LOOP",
+        "ENABLE_ESP_MDNS",
         "ENABLE_USB_INTERFACE",
         "ENABLE_WIFI_INTERFACE",
         "ENV_INCLUDE_GPS",
@@ -10043,7 +10065,13 @@
         "QSPIFLASH",
         "RP2040_PLATFORM",
         "SERIAL_RX",
-        "ST7789"
+        "ST7789",
+        "STM32_PLATFORM",
+        "TCP_PORT",
+        "WIFI_PWD",
+        "WIFI_RETRY_INTERVAL",
+        "WIFI_RETRY_TIMEOUT",
+        "WIFI_SSID"
       ],
       "tests": [
         "companion: ADC CLI reports the effective board value and exact set replies",
@@ -10232,10 +10260,14 @@
       "roles": [],
       "platforms": [],
       "build_flags": [
+        "ARDUINO_USB_CDC_ON_BOOT",
         "ARDUINO_USB_MODE",
         "ESP32",
         "KISS_UART_RX",
-        "NRF52_PLATFORM"
+        "KISS_UART_TX",
+        "NRF52_PLATFORM",
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM"
       ],
       "tests": [
         "kiss_modem: AGC interval control and idle resets",
@@ -10285,16 +10317,32 @@
       "roles": [],
       "platforms": [],
       "build_flags": [
+        "ADMIN_PASSWORD",
+        "ADVERT_LAT",
+        "ADVERT_LON",
+        "ADVERT_NAME",
         "DEFAULT_FLOOD_SCOPE_NAME",
         "ENV_INCLUDE_GPS",
+        "ESP32",
+        "LORA_BW",
+        "LORA_CR",
+        "LORA_FREQ",
+        "LORA_SF",
+        "LORA_TX_POWER",
         "MAX_NEIGHBOURS",
         "MESH_DEBUG",
         "MESH_PACKET_LOGGING",
         "NRF52_PLATFORM",
         "RP2040_PLATFORM",
+        "SENSOR_READ_INTERVAL_SECS",
+        "SERVER_RESPONSE_DELAY",
+        "STM32_PLATFORM",
         "SX126X_RX_BOOSTED_GAIN",
+        "TELEM_SUBSCRIBE_MAX_SECS",
+        "TXT_ACK_DELAY",
         "USE_LR2021",
         "USE_SX1262",
+        "USE_SX1268",
         "WITH_BRIDGE",
         "WITH_ESPNOW_BRIDGE",
         "WITH_RS232_BRIDGE"
@@ -10366,8 +10414,13 @@
       "platforms": [],
       "build_flags": [
         "ENV_INCLUDE_GPS",
+        "ESP32",
+        "FIRMWARE_BUILD_DATE",
+        "FIRMWARE_VERSION",
         "MAX_NEIGHBOURS",
         "NRF52_PLATFORM",
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM",
         "USE_LR2021",
         "WITH_BRIDGE",
         "WITH_ESPNOW_BRIDGE",
@@ -10509,11 +10562,15 @@
       "build_flags": [
         "DISPLAY_CLASS",
         "ENABLE_ADVERT_ON_BOOT",
+        "ESP32",
         "ETHERNET_ENABLED",
         "HAS_EXTERNAL_WATCHDOG",
         "MESH_DEBUG",
         "NRF52_PLATFORM",
-        "PIN_USER_BTN"
+        "PIN_USER_BTN",
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM",
+        "_SEEED_SENSECAP_SOLAR_H_"
       ],
       "tests": [
         "repeater console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
@@ -10562,7 +10619,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": "be5e96b5792962f602a3edf01ed2c50d5ada5e9d",
-      "notes": "Host-testable application policy of examples/simple_repeater/main.cpp translated in repeater_mesh.blood: serial line assembly/echo/reply formatting (command[160], command[160] ethernet buffer, upstream CR/full-buffer rules) and Ethernet CLI routing (eth.status local precedence, mesh fallback at timestamp 0, banner/client replacement, read-line framing, reply routing, EthernetCLI.h host logic) \u2014 9 mock-transport console tests within the 40 repeater tests. Remaining main.cpp content is hardware bring-up (Serial.begin, radio_init, filesystem mount, display, watchdog, user-button power-off) = M5/M6.",
+      "notes": "Host-testable application policy of examples/simple_repeater/main.cpp translated in repeater_mesh.blood: serial line assembly/echo/reply formatting (command[160], command[160] ethernet buffer, upstream CR/full-buffer rules) and Ethernet CLI routing (eth.status local precedence, mesh fallback at timestamp 0, banner/client replacement, read-line framing, reply routing, EthernetCLI.h host logic) — 9 mock-transport console tests within the 40 repeater tests. Remaining main.cpp content is hardware bring-up (Serial.begin, radio_init, filesystem mount, display, watchdog, user-button power-off) = M5/M6.",
       "upstream_blob": "cb1a7d693d004e90d40a7e32ae1e2e511028f1ff"
     },
     {
@@ -10583,13 +10640,16 @@
       "build_flags": [
         "DEFAULT_FLOOD_SCOPE_NAME",
         "ENV_INCLUDE_GPS",
+        "ESP32",
         "MESH_DEBUG",
         "MESH_PACKET_LOGGING",
         "NRF52_PLATFORM",
         "ROOM_PASSWORD",
         "RP2040_PLATFORM",
+        "STM32_PLATFORM",
         "SX126X_RX_BOOSTED_GAIN",
-        "USE_SX1262"
+        "USE_SX1262",
+        "USE_SX1268"
       ],
       "tests": [
         "room console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
@@ -10642,8 +10702,25 @@
       "roles": [],
       "platforms": [],
       "build_flags": [
+        "ADMIN_PASSWORD",
+        "ADVERT_LAT",
+        "ADVERT_LON",
+        "ADVERT_NAME",
         "ENV_INCLUDE_GPS",
-        "NRF52_PLATFORM"
+        "ESP32",
+        "FIRMWARE_BUILD_DATE",
+        "FIRMWARE_VERSION",
+        "LORA_BW",
+        "LORA_CR",
+        "LORA_FREQ",
+        "LORA_SF",
+        "LORA_TX_POWER",
+        "MAX_UNSYNCED_POSTS",
+        "NRF52_PLATFORM",
+        "RP2040_PLATFORM",
+        "SERVER_RESPONSE_DELAY",
+        "STM32_PLATFORM",
+        "TXT_ACK_DELAY"
       ],
       "tests": [
         "room console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
@@ -10698,9 +10775,12 @@
       "build_flags": [
         "DISPLAY_CLASS",
         "ENABLE_ADVERT_ON_BOOT",
+        "ESP32",
         "ETHERNET_ENABLED",
         "HAS_EXTERNAL_WATCHDOG",
-        "NRF52_PLATFORM"
+        "NRF52_PLATFORM",
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM"
       ],
       "tests": [
         "room console: Ethernet CR and LF delimit lines and only Ethernet gets replies",
@@ -10734,7 +10814,7 @@
       ],
       "reviewer": null,
       "last_verified_commit": "be5e96b5792962f602a3edf01ed2c50d5ada5e9d",
-      "notes": "Host-testable application policy of examples/simple_room_server/main.cpp translated in room_mesh.blood: serial line assembly/echo/reply formatting (command[152] = MAX_POST_TEXT_LEN+1, ethernet_command[152], upstream echo/CR/full-buffer rules) and Ethernet CLI routing (eth.status local precedence, mesh fallback at timestamp 0, banner/client replacement, read-line framing, reply routing, EthernetCLI.h host logic) \u2014 8 mock-transport console tests within the 25 room tests. Remaining main.cpp content is hardware bring-up (Serial.begin, radio_init, filesystem mount, display, watchdog) = M5/M6.",
+      "notes": "Host-testable application policy of examples/simple_room_server/main.cpp translated in room_mesh.blood: serial line assembly/echo/reply formatting (command[152] = MAX_POST_TEXT_LEN+1, ethernet_command[152], upstream echo/CR/full-buffer rules) and Ethernet CLI routing (eth.status local precedence, mesh fallback at timestamp 0, banner/client replacement, read-line framing, reply routing, EthernetCLI.h host logic) — 8 mock-transport console tests within the 25 room tests. Remaining main.cpp content is hardware bring-up (Serial.begin, radio_init, filesystem mount, display, watchdog) = M5/M6.",
       "upstream_blob": "dad05bba2c60bd62d75357362cf417aad33316a7"
     },
     {
@@ -10754,7 +10834,14 @@
       "platforms": [],
       "build_flags": [
         "ENABLE_ADVERT_ON_BOOT",
+        "ESP32",
         "HAS_EXTERNAL_WATCHDOG",
+        "LORA_BW",
+        "LORA_CR",
+        "LORA_FREQ",
+        "LORA_SF",
+        "LORA_TX_POWER",
+        "MAX_CONTACTS",
         "NRF52_PLATFORM",
         "RP2040_PLATFORM"
       ],
@@ -10800,10 +10887,25 @@
       "roles": [],
       "platforms": [],
       "build_flags": [
+        "ADMIN_PASSWORD",
+        "ADVERT_LAT",
+        "ADVERT_LON",
+        "ADVERT_NAME",
         "DEFAULT_FLOOD_SCOPE_NAME",
         "ENV_INCLUDE_GPS",
+        "ESP32",
+        "LORA_BW",
+        "LORA_CR",
+        "LORA_FREQ",
+        "LORA_SF",
+        "LORA_TX_POWER",
         "MESH_DEBUG",
-        "NRF52_PLATFORM"
+        "NRF52_PLATFORM",
+        "RP2040_PLATFORM",
+        "SENSOR_READ_INTERVAL_SECS",
+        "SERVER_RESPONSE_DELAY",
+        "STM32_PLATFORM",
+        "TXT_ACK_DELAY"
       ],
       "tests": [
         "sensor: REQ GET_ACCESS_LIST returns admin-only 6-byte prefixes",
@@ -10819,7 +10921,7 @@
         "sensor: forwarding policy, peer search cap, path storage and delays",
         "sensor: login password mapping (read-only, guest, blank ACL member)",
         "sensor: loop pushes telemetry deltas to subscribers and strips GPS for shared logins",
-        "sensor: loop timers \u2014 advert, temp radio, lazy ACL save, poll interval",
+        "sensor: loop timers — advert, temp radio, lazy ACL save, poll interval",
         "sensor: peer REQ telemetry is served inline and records the reply send",
         "sensor: prefs and identity persist across begin",
         "sensor: self advert carries the sensor type, name and prefs coordinates",
@@ -10855,7 +10957,12 @@
       "platforms": [],
       "build_flags": [
         "ENV_INCLUDE_GPS",
-        "NRF52_PLATFORM"
+        "ESP32",
+        "FIRMWARE_BUILD_DATE",
+        "FIRMWARE_VERSION",
+        "NRF52_PLATFORM",
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM"
       ],
       "tests": [
         "sensor: REQ GET_ACCESS_LIST returns admin-only 6-byte prefixes",
@@ -10871,7 +10978,7 @@
         "sensor: forwarding policy, peer search cap, path storage and delays",
         "sensor: login password mapping (read-only, guest, blank ACL member)",
         "sensor: loop pushes telemetry deltas to subscribers and strips GPS for shared logins",
-        "sensor: loop timers \u2014 advert, temp radio, lazy ACL save, poll interval",
+        "sensor: loop timers — advert, temp radio, lazy ACL save, poll interval",
         "sensor: peer REQ telemetry is served inline and records the reply send",
         "sensor: prefs and identity persist across begin",
         "sensor: self advert carries the sensor type, name and prefs coordinates",
@@ -10922,7 +11029,7 @@
         "sensor: forwarding policy, peer search cap, path storage and delays",
         "sensor: login password mapping (read-only, guest, blank ACL member)",
         "sensor: loop pushes telemetry deltas to subscribers and strips GPS for shared logins",
-        "sensor: loop timers \u2014 advert, temp radio, lazy ACL save, poll interval",
+        "sensor: loop timers — advert, temp radio, lazy ACL save, poll interval",
         "sensor: peer REQ telemetry is served inline and records the reply send",
         "sensor: prefs and identity persist across begin",
         "sensor: self advert carries the sensor type, name and prefs coordinates",
@@ -10973,7 +11080,7 @@
         "sensor: forwarding policy, peer search cap, path storage and delays",
         "sensor: login password mapping (read-only, guest, blank ACL member)",
         "sensor: loop pushes telemetry deltas to subscribers and strips GPS for shared logins",
-        "sensor: loop timers \u2014 advert, temp radio, lazy ACL save, poll interval",
+        "sensor: loop timers — advert, temp radio, lazy ACL save, poll interval",
         "sensor: peer REQ telemetry is served inline and records the reply send",
         "sensor: prefs and identity persist across begin",
         "sensor: self advert carries the sensor type, name and prefs coordinates",
@@ -11010,8 +11117,11 @@
       "build_flags": [
         "DISPLAY_CLASS",
         "ENABLE_ADVERT_ON_BOOT",
+        "ESP32",
         "HAS_EXTERNAL_WATCHDOG",
-        "NRF52_PLATFORM"
+        "NRF52_PLATFORM",
+        "RP2040_PLATFORM",
+        "STM32_PLATFORM"
       ],
       "tests": [
         "sensor app: a critical poll arms both; recovery cancels before an expired retry",

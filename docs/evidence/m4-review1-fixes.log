@@ -1,0 +1,13 @@
+# M4 review 1 fixes — full host suite, uncached (BLOOD_NO_VERDICT_CACHE=1)
+# date: 2027-01-02T00:25:15Z
+# tested tree commit: 1fe3dda71f8dee3f5d60e0516b461796961948ec
+# tested tree object: dd9f6709722794325881134c6812534f296e1f41
+# clean worktree at run: yes
+# compiler: blood 0.0.29 (store vintage #2fd8df65)  binary sha256 7a49cc47c4b08f3a7a0d497f702d7f3536d64f4c045f3f2abab7417ad911a6a4
+# upstream MeshCore pin: 0ec908371c9e3e6c9244edff323990cfcf794a88
+# command: cd /home/ben/projects/MeshBlood && BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb test tests/unit/ tests/golden/
+ok listed=0 picked=478 executed=478 passed=478 failed=0 skipped=0 refused=0
+# check (blood-cb check src/core/*.blood src/routing/*.blood src/roles/*.blood): ok: check
+# lint (base_chat_mesh, roles, changed test files): ok: 0 lint findings
+# M4 review 1 findings addressed: B1 contact capacity 100 (BaseChatMesh max_contacts/set_capacity; companion device query 50; secure_chat 16384-byte loader; >32 and 100-contact tests); B2 SensorApp trait + sensor_app.blood SensorAppState/SensorConsole + loop order; B3 companion rescue CLI (80-byte buffer, echo, handled precedence, rebuild/erase/ls/cat/rm both volumes), attachDynamicPrefs seams, repeater RepeaterBridge seam + side detectors + feature bits + CLI bridge intents; B4 effective ADC readback + tz formatting; N1 gate wording; N2 historical-draft banners + controller contract update; N3 DataStore secondary-FS migration/pre-existing destination/packed-blob tests; N4 this log
+# controller integration notes: rescue made upstream-faithful after worker draft (80-byte cli_command, unqualified ls/rm paths, memcmp prefixes); tests updated accordingly

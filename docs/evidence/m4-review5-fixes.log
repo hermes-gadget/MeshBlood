@@ -1,0 +1,28 @@
+# M4 review 5 fixes — full host validation, uncached (BLOOD_NO_VERDICT_CACHE=1)
+# date: 2027-01-02T01:38:01Z
+# tested tree commit: 41198b7040dd47c81ea8c392d42a0417e2d20bf4
+# tested tree object: 63226c45db445252594ccbc73629e05aabfb84ef
+# worktree clean at run: yes
+# compiler: blood 0.0.29 (store vintage #2fd8df65)  binary sha256 7a49cc47c4b08f3a7a0d497f702d7f3536d64f4c045f3f2abab7417ad911a6a4
+# compiler source (Blood-ESP32): a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b
+# upstream MeshCore pin: 0ec908371c9e3e6c9244edff323990cfcf794a88
+# provenance note: this tested source/test tree commit precedes the PR's final ledger commit, which changes only parity-manifest.json, docs/PARITY.md and this log.
+# M4 review 5 findings addressed: B1 MultiSerialInterface production multiplexer (src/core/multi_serial_interface.blood) + companion interface registration policy (CompanionSerialEndpoint::begin, CompanionLinkEndpoints, companion_begin_multi) with driver-level mock endpoints; B2 CompanionNode.core_step/app_step/refresh_step(/refresh_step_with) preserving upstream loopCore order (mesh incl. serial/rescue receive -> interface manager loop -> sensors loop), outer step (UI/clock anchors/board/watchdog/sleep/Wi-Fi retry last), guarded e-ink refresh (hook gated on display_class && display_ready() && eink_refresh_loop, reentrancy guard, refresh-only core); N1 wifi_retry_timeout_ms override; N2 gate wording corrected; blood-lint.json affine entries for two move-only generic endpoint structs
+
+## TEST
+$ cd /home/ben/projects/MeshBlood && BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb test tests/unit/ tests/golden/
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+ok listed=0 picked=549 executed=549 passed=549 failed=0 skipped=0 refused=0
+
+## CHECK
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb check src/core/*.blood src/routing/*.blood src/roles/*.blood
+ok: check
+
+## LINT
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb lint src/core/multi_serial_interface.blood src/roles/companion_mesh.blood tests/unit/multi_serial_interface_tests.blood tests/unit/companion_mesh_tests.blood
+ok: 0 lint findings
+
+## LEDGER
+$ cd /home/ben/projects/MeshBlood && python3 tools/check_ledger.py --tree-root /home/ben/meshblood-work/meshcore-upstream
+ledger check ok: 988 entries, 128411 lines, statuses {'inventoried': 935, 'host verified': 53}

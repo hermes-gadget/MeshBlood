@@ -958,18 +958,10 @@ pub fn SensorMesh.begin<F: meshblood.core.FileStore + SensorFileOps, B: SensorBo
     let _ = r.board.set_adc_multiplier(adc)
 
     if r.env_include_gps {
-        // applyGpsPrefs writes even a zero interval, before checking GPS availability.
-        let count: i32 = r.sensors.get_num_settings()
-        let idx: i32 = 0i32
-        while idx < count {
-            if r.sensors.get_setting_name(idx) is .Some(name) {
-                if name == "gps_interval" {
-                    let interval: u32 = r.prefs.gps.values.gps_interval
-                    let _ = r.sensors.set_setting_value("gps_interval", "$interval")
-                    break
-                }
-            }
-            idx += 1i32
+        // A non-null legacy value permits a write even for zero, before GPS detection.
+        if meshblood.core.common_setting_present(r.sensors, "gps_interval") {
+            let interval: u32 = r.prefs.gps.values.gps_interval
+            let _ = r.sensors.set_setting_value("gps_interval", "$interval")
         }
         let guard: bool = r.prefs.gps.guard_configured
         let _ = meshblood.core.common_gps_apply(r.prefs.gps, mut r.sensors, guard)
@@ -2817,6 +2809,7 @@ pub fn SensorMesh.handle_command_core<F: meshblood.core.FileStore + SensorFileOp
     }
 
     let cli = r.cli
+    cli.gps_aliases = r.env_include_gps
     let flags: SensorCliFlags = SensorCliFlags { regions_save_ok: regions_save_ok }
     let cb: SensorCli = sensor_make_cli(mut r, stats, flags)
     let reply: str = meshblood.core.CommonCli.handle_command(cli, mut cb, mut r.prefs, mut r.board,

@@ -402,6 +402,29 @@ priv fn companion_text(bytes: [u8]) -> str {
     std.text.from_utf8_slice(bytes[0u64..companion_zlen(bytes)]) ?? ""
 }
 
+// MyMesh.cpp: atoi followed by conversion to uint32_t and constrain. Saturate
+// out-of-range decimal prefixes at signed 32-bit limits before conversion.
+priv fn companion_interval_seconds(value: str) -> u32 {
+    let i: u64 = 0u64
+    while i < value.len() {
+        let ch: u8 = value.byte(i)
+        if ch != 32u8 && (ch < 9u8 || ch > 13u8) { break }
+        i += 1u64
+    }
+    let negative: bool = i < value.len() && value.byte(i) == 45u8
+    if negative || (i < value.len() && value.byte(i) == 43u8) { i += 1u64 }
+    let limit: u64 = if negative { 2147483648u64 } else { 2147483647u64 }
+    let magnitude: u64 = 0u64
+    while i < value.len() {
+        let digit: u8 = value.byte(i)
+        if digit < 48u8 || digit > 57u8 { break }
+        magnitude = std.num.min(limit, magnitude * 10u64 + (digit - 48u8).to_u64())
+        i += 1u64
+    }
+    let seconds: u32 = if negative { 0u32.wrapping_sub(magnitude.to_u32()) } else { magnitude.to_u32() }
+    std.num.min(seconds, 86400u32)
+}
+
 // main.cpp:192-220. A zero saved PIN asks for the build policy, not PIN zero.
 pub fn companion_ble_setup<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, G: meshblood.core.Rng>(mut a: CompanionMesh<F, Q, L, P>, mut rng: G) -> CompanionBleSetup {
     let saved_pin: u32 = a.prefs.companion.ble_pin
@@ -1431,18 +1454,8 @@ priv fn companion_apply_gps_prefs<F: meshblood.core.FileStore + CompanionFileOps
     if !a.features.env_include_gps || a.gps_startup_applied { return }
     a.gps_startup_applied = true
     let interval: u32 = a.prefs.gps.gps_interval
-    if interval > 0u32 {
-        let count: i32 = a.platform.get_num_settings()
-        let i: i32 = 0i32
-        while i < count {
-            if a.platform.get_setting_name(i) is .Some(name) {
-                if name == "gps_interval" {
-                    let _ = a.platform.set_setting_value("gps_interval", "$interval")
-                    break
-                }
-            }
-            i += 1i32
-        }
+    if interval > 0u32 && meshblood.core.common_setting_present(a.platform, "gps_interval") {
+        let _ = a.platform.set_setting_value("gps_interval", "$interval")
     }
     let guarded: bool = a.platform.has_guard()
     let _ = meshblood.core.common_gps_apply(a.prefs.gps, mut a.platform, guarded)
@@ -2499,21 +2512,26 @@ pub fn CompanionNode.handle_misc_cmd<G: meshblood.core.Rng, C: meshblood.core.Mi
     if cmd == CMD_SET_CUSTOM_VAR && len >= 4u64 {
         let text: str = companion_text(f[1u64..len])
         let sep: u64 = text.find(":") ?? text.len()
-        if sep == text.len() || !n.host.role.chat.app.platform.set_setting_value(text[0u64..sep].clone(), text[sep + 1u64..text.len()].clone()) {
+        if sep == text.len() {
             companion_err(mut n.host.role.chat.app.serial, ERR_CODE_ILLEGAL_ARG)
-        } else {
-            let name: str = text[0u64..sep].clone()
-            let value: str = text[sep + 1u64..text.len()].clone()
+            return true
+        }
+        let name: str = text[0u64..sep].clone()
+        let value: str = text[sep + 1u64..text.len()].clone()
+        if !n.host.role.chat.app.platform.set_setting_value(name, value) {
+            companion_err(mut n.host.role.chat.app.serial, ERR_CODE_ILLEGAL_ARG)
+            return true
+        }
+        if n.host.role.chat.app.features.env_include_gps {
             if name == "gps" {
                 n.host.role.chat.app.prefs.gps.gps_enabled = if value.starts_with("1") { 1u8 } else { 0u8 }
                 n.host.role.chat.app.save_prefs()
             } else if name == "gps_interval" {
-                let secs: u64 = std.num.parse_u64(value) ?? 0u64
-                n.host.role.chat.app.prefs.gps.gps_interval = std.num.min(secs, 86400u64).to_u32()
+                n.host.role.chat.app.prefs.gps.gps_interval = companion_interval_seconds(value)
                 n.host.role.chat.app.save_prefs()
             }
-            companion_write(mut n.host.role.chat.app.serial, [RESP_CODE_OK])
         }
+        companion_write(mut n.host.role.chat.app.serial, [RESP_CODE_OK])
         return true
     }
     if cmd == CMD_REBOOT && len >= 7u64 && companion_prefix_equal(f[1u64..len], std.bytes.of_str("reboot"), 6u64) {

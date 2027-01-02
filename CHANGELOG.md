@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.0.49 — 2027-01-02 (M4 review 9 fixes: value-aware setting presence, ENV_INCLUDE_GPS command/CLI consistency, ledger/contract cleanup)
+
+- **Setting presence**: new shared `common_setting_present(sensors, key)` — true only when the
+  first matching name has a `Some` value (`Some("")` present; absent value = missing key; later
+  duplicates ignored). Companion `companion_apply_gps_prefs` and repeater/room/sensor `begin`
+  GPS blocks write legacy `gps_interval` only when it returns true; GPS apply still runs when
+  skipped. Mocks expose genuine values; absent/empty/missing/duplicate/positive/zero tests.
+- **Companion `CMD_SET_CUSTOM_VAR`**: setter always called and OK/ERR reply preserved; GPS pref
+  update+save gated behind `env_include_gps`; `gps_interval` parsed with C-`atoi`-compatible
+  helper (whitespace, sign, trailing garbage, saturating 32-bit, two's-complement cast, clamp
+  0..86400) — `"-5"`→86400, `"86401"`→86400, `" 42xyz"`→42, `"abc"`→0; command-path tests with
+  `/prefs.json` persistence.
+- **Role CLI aliases**: repeater/room/sensor set `cli.gps_aliases = role.env_include_gps` on
+  every `CommonCli.handle_command`; enabled/disabled `gps setloc` and `gps advert` role-path
+  tests with a conflicting stored option.
+- **Ledger/contract**: six MyMesh/SensorMesh entries and three contract passages no longer
+  defer `ENV_INCLUDE_GPS` apply; physical sensor/GPS driver calls remain M5; secure-chat
+  startup ordering deviation + guard/display M5 adapter obligations + board-variant note added;
+  welcome/`has_esp_mdns`/provenance residue corrected.
+- Tests: 618/618 (269 role + 5 helper); check ok; lint 0.
+
 ## 0.0.48 — 2027-01-02 (M4 review 8 fixes: GPS startup preference application in all four roles, derived companion mDNS eligibility, production-pool wrap test, docs residue)
 
 - **GPS startup policy** (`env_include_gps`, default off; `ENV_INCLUDE_GPS == 1` only in

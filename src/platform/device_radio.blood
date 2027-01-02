@@ -190,6 +190,17 @@ pub fn device_radio_apply(mut hw: Sx1262, prefs: meshblood.core.RadioPrefs) -> b
     sx1262_start_receive(mut hw)
 }
 
+/// setParams(freq, bw, sf, cr) for the simple_secure_chat role
+/// (SecureChatAppPlatform.apply_radio supplies the effective build+pref
+/// values). RF transmit stays refused; the chip returns to continuous
+/// receive. Shell-only.
+pub fn device_radio_apply_build(mut hw: Sx1262, freq_mhz: f32, bw_khz: f32, sf: u8, cr: u8) -> bool needs { DeviceAbi } {
+    if !hw.ok { return false }
+    if !sx1262_set_frequency(mut hw, radio_freq_hz(freq_mhz)) { return false }
+    if !sx1262_set_modulation(mut hw, sf, radio_bw_hz(bw_khz), cr) { return false }
+    sx1262_start_receive(mut hw)
+}
+
 /// Poll the chip's IRQ status and move received packets and radio state into
 /// the DeviceRadio the role sees. Shell-only; called once per firmware loop.
 pub fn device_radio_pump(mut hw: Sx1262, mut r: DeviceRadio) needs { DeviceAbi } {

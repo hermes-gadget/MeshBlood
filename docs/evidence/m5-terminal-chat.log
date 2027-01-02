@@ -1,0 +1,61 @@
+M5 Heltec V4 terminal chat firmware shell (examples/simple_secure_chat, heltec_v4_terminal_chat env)
+Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (V4.3 OLED, KCT8103L FEM), /dev/ttyACM0 on
+hermes-portable. RF transmit refused (DeviceRadio.start_send_raw returns false; allowlist empty).
+
+Provenance:
+  MeshBlood: branch m5-heltec-companion-wip at 1ade7ab + terminal chat slice working tree
+  compiler/std store: /tmp/blood-m5h2, /tmp/stdstore-m5h2 (Blood-ESP32 main 1c8f0842b)
+  staticlib: BLOOD_STD_STORE=/tmp/stdstore-m5h2 \
+    BLOOD_CC=/home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/clang \
+    /tmp/blood-m5h2 build --target esp32s3 --opt s --emit staticlib \
+      -o firmware/heltec_v4_terminal_chat/main/libmeshblood.a
+  IDF: ESP-IDF v6.1.1, IDF_TOOLCHAIN=clang, idf.py build (firmware/heltec_v4_terminal_chat)
+  app: meshblood_terminal_chat.bin 1,852,464 bytes, MD5 a983ebb3d67744d5a208265803a751a2
+  entry: Blood @export("meshblood_chat_firmware_run") in src/platform/chat_firmware.blood
+  flash: hermes-portable esptool --no-stub write_flash 0x10000 meshblood_terminal_chat.bin
+
+What this adds (Blood, namespace meshblood.platform):
+  - ChatUsbConsole: SecureChatConsole byte stream over USB Serial/JTAG (rx pos, tx).
+  - HeltecV4ChatPlatform: SecureChatClock + SecureChatAppPlatform (RTC epoch cache, `time <epoch>`
+    request, rtc_tick request, apply_radio request carrying the 5 effective values, watchdog no-op
+    because HAS_EXTERNAL_WATCHDOG is undefined for heltec_v4).
+  - DeviceAbi rtc_begin/rtc_get/rtc_set/rtc_tick + shim ESP32RTCClock equivalent (RTC NOINIT
+    backup time/magic 0xAA55CC33, seed 1772323200 = 1 Mar 2026, deep-sleep keeps system time).
+  - device_radio_apply_build(hw, freq, bw, sf, cr); shell applies begin's radio config, syncs the
+    real-modem airtime estimator (DeviceModemAir) and prints MB:CHAT markers.
+  - SecureChatNode begin -> show_welcome -> console pump; loop = clock/RTC requests, radio
+    request, console pump in, device_radio_pump, SecureChatNode.app_step, console pump out, fs
+    flush, 1 Hz battery sample, MB:CHAT RX-READY.
+  - DeviceModemAir (device_services.blood): real sx1262_airtime_ms estimator mirroring the applied
+    modem; used by the chat role and now also by the companion shell (replacing DeviceAir 8 ms/B).
+
+Boot capture after DTR/RTS reset:
+MeshBlood Heltec V4 terminal chat boot (RX on, TX off)
+===== MeshCore Chat Terminal =====
+WELCOME  NONAME
+   (enter 'help' for basic commands)
+MB:CHAT OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 rtc=1772323209 idp=189
+MB:BATT raw=244 mv=4261
+MB:CHAT RX-READY in_rx=1 noise=-94 mcu_c10=249
+
+Console probe (chat_probe.py, lines terminated with CR; echo comes from the role):
+  help  -> Commands: set {name|lat|lon|freq|tx|af} {value} / card / import {biz card} / clock /
+           time <epoch-seconds> / list {n} / to <recipient name or prefix> / to / send <text> /
+           advert / reset path / public <text>
+  ver   -> v2 (build: 4 Feb 2025)
+  time 1800000000 -> "(OK - clock set!)"
+  (DTR/RTS reset) -> MB:CHAT OK ... rtc=1800000006 idp=189   (RTC survived the reset via the RTC
+                    NOINIT backup; 6 s uptime after the set)
+  clock -> "08:00 - 15/1/2027 UTC"   (1800000000 = 2027-01-15 08:00:00 UTC)
+  card  -> "Hello NONAME" / "Your MeshCore biz card:" / meshcore://1000... (advert packet with the
+           NONAME node name; first byte 0x10, name at the tail)
+
+Host tests: tests/unit 763/763 (759 + 4 new tests/unit/chat_platform_tests.blood: console byte
+stream, RTC request flags, apply_radio capture, DeviceModemAir estimates incl. SF8/62.5/preamble
+32 = 713 ms and LDRO 1445 ms). The companion shell now uses DeviceModemAir too; its firmware was
+rebuilt and re-flashed (see docs/evidence/m5-radio-apply.log recheck section).
+
+Not covered: RF reception or sending on air (transmit refused; bench profile has no peers), I2C
+external RTC probe (AutoDiscoverRTCClock probes DS3231/RV3028/PCF8563/RX8130CE; none fitted on
+this board - the ESP32RTCClock fallback is the effective clock), display UI, GPS, Wi-Fi/BLE,
+repeater/room/sensor shells.

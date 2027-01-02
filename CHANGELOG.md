@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.0.71 — 2027-01-02 (M5 slice 6: Heltec V4 terminal chat shell, RTC, real-modem airtime)
+
+- **New firmware shell** `src/platform/chat_firmware.blood` (`meshblood_chat_firmware_run`) for
+  the `heltec_v4_terminal_chat` env: `ChatUsbConsole` (SecureChatConsole over USB Serial/JTAG),
+  `HeltecV4ChatPlatform` (SecureChatClock + SecureChatAppPlatform: epoch cache, `time <epoch>`
+  write request, `rtc_tick` request, `apply_radio` capture, watchdog no-op
+  (HAS_EXTERNAL_WATCHDOG undefined)), `SecureChatNode` begin -> show_welcome -> console pump,
+  loop with `MB:CHAT` markers, 1 Hz battery sample, 350 contacts / 1 channel / tx 10 build.
+- **RTC**: `DeviceAbi.rtc_begin/rtc_get/rtc_set/rtc_tick`; the terminal-chat shim implements the
+  ESP32RTCClock equivalent (RTC_NOINIT backup time/magic 0xAA55CC33, seed 1772323200 = 1 Mar 2026,
+  deep-sleep keeps system time). `AutoDiscoverRTCClock` I2C probe is not bound (no RTC chip on
+  this board).
+- **DeviceModemAir** (`device_services.blood`): real `sx1262_airtime_ms` estimator mirroring the
+  applied SX1262 modulation; synced after every bring-up/retune in the companion shell (replaces
+  the fixed 8 ms/byte `DeviceAir`) and used by the chat role. `device_radio_apply_build` added
+  for the chat role's `apply_radio`.
+- **New IDF project** `firmware/heltec_v4_terminal_chat` (app `meshblood_terminal_chat.bin`,
+  1,852,464 bytes, MD5 `a983ebb3d67744d5a208265803a751a2`); companion rebuilt/re-flashed with the
+  airtime change (2,131,680 bytes, MD5 `3cf139a1a21723773ba9474f4662f500`).
+- **Tests**: `tests/unit/chat_platform_tests.blood` +4; unit suite **763/763**.
+- **Board evidence** `docs/evidence/m5-terminal-chat.log`: welcome text, `MB:CHAT OK … rtc=… idp=189`,
+  `help`/`ver`/`time 1800000000` (`OK - clock set!`) replies, RTC survived a DTR/RTS reset
+  (`rtc=1800000006`), `clock` readout, `card` biz-card hex; recheck in `m5-radio-apply.log`.
+
 ## 0.0.70 — 2027-01-02 (M5 slice 5: Heltec V4 KISS modem firmware shell)
 
 - **New firmware shell** `src/platform/kiss_firmware.blood`: `meshblood_kiss_firmware_run`

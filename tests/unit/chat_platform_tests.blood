@@ -1,0 +1,92 @@
+// Host tests for the Heltec V4 terminal chat (simple_secure_chat) platform
+// pieces: USB console stream, RTC/app platform requests and the real-modem
+// airtime estimator.
+namespace meshblood.tests;
+
+test "chat platform: usb console is a raw byte stream" {
+    let c: meshblood.platform.ChatUsbConsole = meshblood.platform.ChatUsbConsole.new()
+    assert meshblood.core.SecureChatConsole.available(c) == 0u64
+    c.rx.push(0x68u8)  // h
+    c.rx.push(0x65u8)  // e
+    c.rx.push(0x6Cu8)  // l
+    c.rx.push(0x70u8)  // p
+    assert meshblood.core.SecureChatConsole.available(c) == 4u64
+    assert meshblood.core.SecureChatConsole.read(mut c) == 0x68u8
+    assert meshblood.core.SecureChatConsole.read(mut c) == 0x65u8
+    assert meshblood.core.SecureChatConsole.available(c) == 2u64
+    assert meshblood.core.SecureChatConsole.read(mut c) == 0x6Cu8
+    assert meshblood.core.SecureChatConsole.read(mut c) == 0x70u8
+    assert meshblood.core.SecureChatConsole.available(c) == 0u64
+    // empty read returns 0 without moving the position
+    assert meshblood.core.SecureChatConsole.read(mut c) == 0u8
+    let _ = meshblood.core.SecureChatConsole.write_byte(mut c, 0x0Au8)
+    let _ = meshblood.core.SecureChatConsole.write_byte(mut c, 0x0Du8)
+    assert c.tx.len() == 2u64
+    assert c.tx[0u64] == 0x0Au8 && c.tx[1u64] == 0x0Du8
+}
+
+test "chat platform: RTC clock requests follow set_current_time and rtc_tick" {
+    let p: meshblood.platform.HeltecV4ChatPlatform = meshblood.platform.HeltecV4ChatPlatform.new()
+    assert meshblood.core.SecureChatClock.get_current_time(p) == 0u32
+    assert !p.time_set_requested
+    meshblood.core.SecureChatClock.set_current_time(mut p, 1800000000u32)
+    assert meshblood.core.SecureChatClock.get_current_time(p) == 1800000000u32
+    assert p.time_set_requested
+    p.time_set_requested = false
+    assert !p.rtc_tick_requested
+    meshblood.core.SecureChatAppPlatform.rtc_tick(mut p)
+    assert p.rtc_tick_requested
+    // HAS_EXTERNAL_WATCHDOG is undefined for heltec_v4: the loop call is a no-op.
+    meshblood.core.SecureChatAppPlatform.watchdog_loop(mut p)
+    assert p.rtc_tick_requested
+}
+
+test "chat platform: apply_radio records the five effective values" {
+    let p: meshblood.platform.HeltecV4ChatPlatform = meshblood.platform.HeltecV4ChatPlatform.new()
+    let b: meshblood.core.SecureChatRadioBuild = meshblood.core.SecureChatRadioBuild.new()
+    b.freq_mhz = 915.0f32
+    b.bw_khz = 250.0f32
+    b.sf = 10u8
+    b.cr = 5u8
+    b.tx_power_dbm = 10i8
+    assert !p.radio_request
+    meshblood.core.SecureChatAppPlatform.apply_radio(mut p, b)
+    assert p.radio_request
+    assert p.req_freq == 915.0f32 && p.req_bw == 250.0f32 && p.req_sf == 10u8 && p.req_cr == 5u8
+    assert p.req_tx == 10i8
+    // A second call overwrites (only begin applies; no second application upstream).
+    b.freq_mhz = 869.525f32
+    b.sf = 8u8
+    meshblood.core.SecureChatAppPlatform.apply_radio(mut p, b)
+    assert p.req_freq == 869.525f32 && p.req_sf == 8u8
+}
+
+test "chat platform: DeviceModemAir mirrors the applied SX1262 modulation" {
+    let a: meshblood.platform.DeviceModemAir = meshblood.platform.DeviceModemAir.new()
+    // default bench modem SF10 / 250 kHz / CR5 / preamble 16: 44 B = 300 ms, 255 B = 1180 ms
+    assert meshblood.core.AirtimeEstimator.get_est_airtime_for(a, 44i64) == 300u32
+    assert meshblood.core.AirtimeEstimator.get_est_airtime_for(a, 255i64) == 1180u32
+    assert meshblood.core.AirtimeEstimator.get_est_airtime_for(a, 0i64) == 0u32
+    assert meshblood.core.AirtimeEstimator.get_est_airtime_for(a, -5i64) == 0u32
+
+    let hw: meshblood.platform.Sx1262 = meshblood.platform.Sx1262.new()
+    let from_default: meshblood.platform.DeviceModemAir = meshblood.platform.device_modem_air_from(hw)
+    assert meshblood.core.AirtimeEstimator.get_est_airtime_for(from_default, 44i64) == 300u32
+
+    // A different applied modem changes the estimate (SF8 / 62.5 kHz / preamble 32: 100 B = 713 ms).
+    hw.sf = 8u8
+    hw.bw_hz = 62500u32
+    hw.preamble = 32u16
+    let from_sf8: meshblood.platform.DeviceModemAir = meshblood.platform.device_modem_air_from(hw)
+    assert meshblood.core.AirtimeEstimator.get_est_airtime_for(from_sf8, 100i64) == 713u32
+    // LDRO flag mirrors hw.ldro (1 -> ldro true): SF11 / 125 kHz / 50 B = 1445 ms.
+    hw.sf = 11u8
+    hw.bw_hz = 125000u32
+    hw.preamble = 16u16
+    hw.ldro = 0u8
+    let no_ldro: meshblood.platform.DeviceModemAir = meshblood.platform.device_modem_air_from(hw)
+    hw.ldro = 1u8
+    let with_ldro: meshblood.platform.DeviceModemAir = meshblood.platform.device_modem_air_from(hw)
+    assert meshblood.core.AirtimeEstimator.get_est_airtime_for(with_ldro, 50i64) == 1445u32
+    assert meshblood.core.AirtimeEstimator.get_est_airtime_for(no_ldro, 50i64) < 1445u32
+}

@@ -55,3 +55,21 @@ capacities, set_rx_boosted_gain request). Lint: see below.
 
 Not covered: transmit (refused), TX power register programming (no TX), side detectors / CAD
 params, display, GPS, Wi-Fi, BLE, other role shells.
+
+Recheck (M5 slice 6 — DeviceModemAir real-modem airtime estimator in the companion shell):
+  MeshBlood: branch m5-heltec-companion-wip at 1ade7ab + terminal-chat/airtime slice working
+  tree (DeviceModemAir sync after every apply; no other radio behaviour change).
+  app: meshblood_companion.bin 2,131,680 bytes, MD5 3cf139a1a21723773ba9474f4662f500
+  boot after DTR/RTS reset on the board:
+    MeshBlood Heltec V4 companion boot (RX on, TX off)
+    MB:RADIO OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 errs=0 ptype=1 ver=SX1261 V
+    MB:RADIO CFG sf=10 bw=250000 cr=5 freq=915000000 rxgain=1
+    MB:BATT raw=244 mv=4261
+    MB:RX-READY in_rx=1 noise=-73 raw=148
+  CMD_SET_RADIO_PARAMS 0b 9c f6 0d 00 48 e8 01 00 09 05 00 (915100 kHz / 125000 Hz / SF9 / CR5):
+    got 3e 01 00 00 (RESP_CODE_OK) + "MB:RADIO CFG sf=9 bw=125000 cr=5 freq=915099976 rxgain=1"
+  CMD_SET_RADIO_PARAMS restore (915000 / 250000 / SF10 / CR5):
+    got OK + "MB:RADIO CFG sf=10 bw=250000 cr=5 freq=915000000 rxgain=1"
+  Unit suite 763/763 with the new chat_platform_tests (DeviceModemAir estimates checked against
+  the sx1262 golden airtime values: 44 B SF10/250k = 300 ms, 255 B = 1180 ms, SF8/62.5k/32 = 713
+  ms, LDRO SF11/125k/50 B = 1445 ms).

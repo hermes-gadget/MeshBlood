@@ -1,6 +1,9 @@
 {
   "affine": [
     "meshblood.core.CompanionLinkEndpoints",
-    "meshblood.core.RegisteredInterface"
+    "meshblood.core.RegisteredInterface",
+    "meshblood.platform.DeviceRng",
+    "meshblood.platform.DeviceClock",
+    "meshblood.platform.DeviceListener"
   ]
 }

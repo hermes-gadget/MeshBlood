@@ -30,7 +30,7 @@ pub fn firmware_run() -> u8 needs { meshblood.platform.DeviceAbi } {
     let id = meshblood.core.LocalIdentity.new()
     let seed_n: u64 = meshblood.platform.DeviceAbi.millis().to_u64() ^ 0x9E3779B9u64
     let role = meshblood.core.CompanionRole.new(move id, meshblood.platform.DeviceRng.new(seed_n), meshblood.platform.DeviceClock.new(),
-        meshblood.core.StaticPoolPacketManager.new(16u64), meshblood.platform.DeviceAir.new(), move app, 40u64)
+        meshblood.core.StaticPoolPacketManager.new(16u64), meshblood.platform.DeviceModemAir.new(), move app, 40u64)
     let node = meshblood.core.CompanionNode.new(move role, meshblood.routing.SimpleMeshTables.new(), meshblood.platform.DeviceRadio.new())
     // Radio bring-up: SX1262 init + continuous receive (RF transmit refused).
     let hw = meshblood.platform.Sx1262.new()
@@ -81,6 +81,7 @@ pub fn firmware_run() -> u8 needs { meshblood.platform.DeviceAbi } {
     // MyMesh.cpp:994-996: the role's loaded prefs drive the SX1262 modem.
     if radio_ok {
         let _ = meshblood.platform.device_radio_apply(mut hw, node.host.role.chat.app.platform.applied)
+        node.host.role.chat.airtime = meshblood.platform.device_modem_air_from(hw)
         shell_radio_cfg_line(mut hw)
     }
     let applied_last: meshblood.core.RadioPrefs = node.host.role.chat.app.platform.applied
@@ -95,6 +96,7 @@ pub fn firmware_run() -> u8 needs { meshblood.platform.DeviceAbi } {
         if applied_now.freq != applied_last.freq || applied_now.bw != applied_last.bw || applied_now.sf != applied_last.sf || applied_now.cr != applied_last.cr || applied_now.rx_boosted_gain != applied_last.rx_boosted_gain {
             applied_last = applied_now
             if meshblood.platform.device_radio_apply(mut hw, applied_now) {
+                node.host.role.chat.airtime = meshblood.platform.device_modem_air_from(hw)
                 shell_radio_cfg_line(mut hw)
             }
         }

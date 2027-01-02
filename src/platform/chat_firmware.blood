@@ -1,0 +1,297 @@
+namespace meshblood.platform;
+
+// M5 Heltec V4 terminal chat firmware shell (upstream examples/simple_secure_chat).
+// The role, BaseChatMesh, Mesh/Dispatcher routing, terminal command handling and
+// identity/prefs/contact persistence are Blood (meshblood.core.SecureChat*).
+// Trait methods are pure, so this shell holds DeviceAbi and pumps the USB
+// console, the RTC and the SX1262 around each SecureChatNode.app_step.
+// RF transmit is refused in DeviceRadio.
+
+// ── Console (SecureChatConsole over USB Serial/JTAG) ─────────────────────────
+
+pub struct ChatUsbConsole {
+    pub rx: Vec<u8>,
+    pub rx_pos: u64,
+    pub tx: Vec<u8>
+}
+
+pub fn ChatUsbConsole.new() -> ChatUsbConsole {
+    ChatUsbConsole { rx: [], rx_pos: 0u64, tx: [] }
+}
+
+impl meshblood.core.SecureChatConsole for ChatUsbConsole {
+    fn available(c: Self) -> u64 {
+        if c.rx_pos >= c.rx.len() { 0u64 } else { c.rx.len() - c.rx_pos }
+    }
+
+    fn read(mut c: Self) -> u8 {
+        if c.rx_pos >= c.rx.len() { return 0u8 }
+        let b: u8 = c.rx[c.rx_pos]
+        c.rx_pos += 1u64
+        b
+    }
+
+    fn write_byte(mut c: Self, b: u8) { c.tx.push(b) }
+}
+
+pub fn chat_console_pump_in(mut c: ChatUsbConsole) needs { DeviceAbi } {
+    if c.rx_pos >= c.rx.len() {
+        c.rx = []
+        c.rx_pos = 0u64
+    }
+    let buf: [u8; 128] = [0u8; 128]
+    let n: i32 = DeviceAbi.serial_read(buf, 128u32)
+    if n > 0i32 {
+        let k: u32 = 0u32
+        while k < n.to_u32() {
+            c.rx.push(buf[k.to_u64()])
+            k += 1u32
+        }
+    }
+}
+
+pub fn chat_console_pump_out(mut c: ChatUsbConsole) needs { DeviceAbi } {
+    while c.tx.len() > 0u64 {
+        let n: i32 = DeviceAbi.serial_write(c.tx.view_of(), c.tx.len().to_u32())
+        if n <= 0i32 { return }
+        let take: u64 = n.to_u64()
+        if take >= c.tx.len() {
+            c.tx = []
+        } else {
+            let rest: Vec<u8> = []
+            let i: u64 = take
+            while i < c.tx.len() {
+                rest.push(c.tx[i])
+                i += 1u64
+            }
+            c.tx = rest
+        }
+    }
+}
+
+// ── RTC + application platform (upstream rtc_clock + board calls) ────────────
+
+@derive(Copy)
+pub struct HeltecV4ChatPlatform {
+    /// SecureChatClock current epoch (cached from DeviceAbi.rtc_get each pass).
+    pub now_epoch: u32,
+    /// `time <epoch>` -> shell writes DeviceAbi.rtc_set(now_epoch).
+    pub time_set_requested: bool,
+    /// ESP32RTCClock::tick() -> shell writes DeviceAbi.rtc_tick().
+    pub rtc_tick_requested: bool,
+    pub radio_request: bool,
+    pub req_freq: f32,
+    pub req_bw: f32,
+    pub req_sf: u8,
+    pub req_cr: u8,
+    pub req_tx: i8
+}
+
+pub fn HeltecV4ChatPlatform.new() -> HeltecV4ChatPlatform {
+    HeltecV4ChatPlatform {
+        now_epoch: 0u32, time_set_requested: false, rtc_tick_requested: false,
+        radio_request: false, req_freq: 0.0f32, req_bw: 0.0f32, req_sf: 0u8, req_cr: 0u8,
+        req_tx: 0i8
+    }
+}
+
+impl meshblood.core.SecureChatClock for HeltecV4ChatPlatform {
+    fn get_current_time(c: Self) -> u32 { c.now_epoch }
+    fn set_current_time(mut c: Self, time: u32) {
+        c.now_epoch = time
+        c.time_set_requested = true
+    }
+}
+
+impl meshblood.core.SecureChatAppPlatform for HeltecV4ChatPlatform {
+    // MyMesh::begin radio_driver.setParams(freq, bw, sf, cr) + setTxPower(tx):
+    // recorded for the shell, which applies the modem on the SX1262. TX power
+    // is stored only (RF transmit refused).
+    fn apply_radio(mut p: Self, config: meshblood.core.SecureChatRadioBuild) {
+        p.req_freq = config.freq_mhz
+        p.req_bw = config.bw_khz
+        p.req_sf = config.sf
+        p.req_cr = config.cr
+        p.req_tx = config.tx_power_dbm
+        p.radio_request = true
+    }
+
+    fn rtc_tick(mut p: Self) { p.rtc_tick_requested = true }
+
+    // HAS_EXTERNAL_WATCHDOG is not defined for heltec_v4.
+    fn watchdog_loop(mut p: Self) { let _ = p }
+}
+
+// ── Firmware shell ───────────────────────────────────────────────────────────
+
+priv fn chat_push_str(mut v: Vec<u8>, s: str) {
+    let i: u64 = 0u64
+    while i < s.len() {
+        v.push(s.byte(i))
+        i += 1u64
+    }
+}
+
+priv fn chat_push_u32(mut v: Vec<u8>, x: u32) {
+    let t: str = ""
+    std.text.push_u64(mut t, x.to_u64())
+    chat_push_str(mut v, t)
+}
+
+priv fn chat_line(text: str) needs { DeviceAbi } {
+    let v: Vec<u8> = []
+    chat_push_str(mut v, text)
+    chat_push_str(mut v, "\n")
+    let _ = DeviceAbi.serial_write(v.view_of(), v.len().to_u32())
+}
+
+@export("meshblood_chat_firmware_run")
+pub fn chat_firmware_run() -> u8 needs { DeviceAbi } {
+    let _ = DeviceAbi.board_init()
+    DeviceAbi.rtc_begin()
+    chat_line("MeshBlood Heltec V4 terminal chat boot (RX on, TX off)")
+
+    let fs = DeviceFileStore.new()
+    device_fs_preload(mut fs)
+    let console: ChatUsbConsole = ChatUsbConsole.new()
+    let platform: HeltecV4ChatPlatform = HeltecV4ChatPlatform.new()
+    // heltec_v4_terminal_chat env: MAX_CONTACTS=350, MAX_GROUP_CHANNELS=1,
+    // LORA_TX_POWER=10; §9.2 lab test configuration bench profile.
+    let build: meshblood.core.SecureChatRadioBuild = meshblood.core.SecureChatRadioBuild.new()
+    build.freq_mhz = 915.0f32
+    build.bw_khz = 250.0f32
+    build.sf = 10u8
+    build.cr = 5u8
+    build.tx_power_dbm = 10i8
+    build.max_contacts = 350u64
+    build.max_group_channels = 1u64
+    // ESP32RTCClock::begin ran above; seed the cached clock before the role
+    // builds its boot advert timestamp.
+    platform.now_epoch = DeviceAbi.rtc_get()
+
+    let id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+    let seed_n: u64 = DeviceAbi.millis().to_u64() ^ 0x0C4A7C0DEu64
+    let app = meshblood.core.SecureChatMesh.new_with_radio(move fs, move platform, move console, build)
+    let role = meshblood.core.SecureChatRole.new(move id, meshblood.platform.DeviceRng.new(seed_n),
+        meshblood.platform.DeviceClock.new(), meshblood.core.StaticPoolPacketManager.new(16u64),
+        meshblood.platform.DeviceModemAir.new(), move app)
+    let node = meshblood.core.SecureChatNode.new(move role, meshblood.routing.SimpleMeshTables.new(), meshblood.platform.DeviceRadio.new())
+
+    // Radio bring-up: SX1262 init + continuous receive (RF transmit refused).
+    let hw = Sx1262.new()
+    let radio_ok: bool = device_radio_begin(mut hw)
+
+    meshblood.core.SecureChatNode.begin(mut node)
+    // MyMesh::begin applied the effective build+pref radio config through
+    // apply_radio; push it to the chip now (upstream setParams/setTxPower).
+    node.host.role.chat.app.rtc.radio_request = false
+    let cfg_ok: bool = device_radio_apply_build(mut hw, node.host.role.chat.app.rtc.req_freq,
+        node.host.role.chat.app.rtc.req_bw, node.host.role.chat.app.rtc.req_sf, node.host.role.chat.app.rtc.req_cr)
+    node.host.role.chat.airtime = meshblood.platform.device_modem_air_from(hw)
+    meshblood.core.SecureChatRole.show_welcome(mut node.host.role)
+    chat_console_pump_out(mut node.host.role.chat.app.console)
+
+    let diag: Vec<u8> = []
+    chat_push_str(mut diag, "MB:CHAT ")
+    if radio_ok && cfg_ok {
+        chat_push_str(mut diag, "OK")
+    } else {
+        chat_push_str(mut diag, "FAIL stage=")
+        chat_push_u32(mut diag, hw.stage.to_u32())
+    }
+    chat_push_str(mut diag, " fem=")
+    chat_push_str(mut diag, if hw.fem_kct { "kct8103l" } else { "gc1109" })
+    chat_push_str(mut diag, " sf=")
+    chat_push_u32(mut diag, hw.sf.to_u32())
+    chat_push_str(mut diag, " bw=")
+    chat_push_u32(mut diag, hw.bw_hz)
+    chat_push_str(mut diag, " cr=")
+    chat_push_u32(mut diag, hw.cr.to_u32())
+    chat_push_str(mut diag, " freq=")
+    chat_push_u32(mut diag, hw.freq_hz)
+    chat_push_str(mut diag, " rtc=")
+    chat_push_u32(mut diag, node.host.role.chat.app.rtc.now_epoch)
+    chat_push_str(mut diag, " idp=")
+    chat_push_u32(mut diag, node.host.role.chat.self_id.pub_key[0u64].to_u32())
+    chat_push_str(mut diag, "\n")
+    let _ = DeviceAbi.serial_write(diag.view_of(), diag.len().to_u32())
+
+    let batt_marked: bool = false
+    let next_batt_ms: u32 = 0u32
+    let next_rx_ms: u32 = 1500u32
+    let rx_marked: bool = false
+    while true {
+        let now: u32 = DeviceAbi.millis()
+        node.host.role.chat.clock.now_ms = now.to_u64()
+        // RTC requests from the role (`time <epoch>`, rtc_tick).
+        if node.host.role.chat.app.rtc.time_set_requested {
+            node.host.role.chat.app.rtc.time_set_requested = false
+            DeviceAbi.rtc_set(node.host.role.chat.app.rtc.now_epoch)
+        }
+        if node.host.role.chat.app.rtc.rtc_tick_requested {
+            node.host.role.chat.app.rtc.rtc_tick_requested = false
+            DeviceAbi.rtc_tick()
+        }
+        node.host.role.chat.app.rtc.now_epoch = DeviceAbi.rtc_get()
+        // Radio parameter changes applied by the role (apply_radio).
+        if node.host.role.chat.app.rtc.radio_request {
+            node.host.role.chat.app.rtc.radio_request = false
+            let ok: bool = device_radio_apply_build(mut hw, node.host.role.chat.app.rtc.req_freq,
+                node.host.role.chat.app.rtc.req_bw, node.host.role.chat.app.rtc.req_sf, node.host.role.chat.app.rtc.req_cr)
+            node.host.role.chat.airtime = meshblood.platform.device_modem_air_from(hw)
+            if ok {
+                let cd: Vec<u8> = []
+                chat_push_str(mut cd, "MB:CHAT CFG sf=")
+                chat_push_u32(mut cd, hw.sf.to_u32())
+                chat_push_str(mut cd, " bw=")
+                chat_push_u32(mut cd, hw.bw_hz)
+                chat_push_str(mut cd, " cr=")
+                chat_push_u32(mut cd, hw.cr.to_u32())
+                chat_push_str(mut cd, " freq=")
+                chat_push_u32(mut cd, hw.freq_hz)
+                chat_push_str(mut cd, "\n")
+                let _ = DeviceAbi.serial_write(cd.view_of(), cd.len().to_u32())
+            }
+        }
+        chat_console_pump_in(mut node.host.role.chat.app.console)
+        device_radio_pump(mut hw, mut node.radio)
+        meshblood.core.SecureChatNode.app_step(mut node)
+        chat_console_pump_out(mut node.host.role.chat.app.console)
+        device_fs_flush(mut node.host.role.chat.app.fs)
+
+        // Battery ADC once a second (HeltecV4Board::getBattMilliVolts).
+        if now >= next_batt_ms {
+            next_batt_ms = now + 1000u32
+            DeviceAbi.gpio_write(SX1262_PIN_ADC_CTRL, 1u32)
+            DeviceAbi.delay_ms(10u32)
+            let rawb: u32 = DeviceAbi.adc_battery_raw()
+            DeviceAbi.gpio_write(SX1262_PIN_ADC_CTRL, 0u32)
+            if !batt_marked {
+                batt_marked = true
+                let bd: Vec<u8> = []
+                chat_push_str(mut bd, "MB:BATT raw=")
+                chat_push_u32(mut bd, rawb)
+                chat_push_str(mut bd, " mv=")
+                chat_push_u32(mut bd, heltec_v4_batt_mv(5.42f32, rawb).to_u32())
+                chat_push_str(mut bd, "\n")
+                let _ = DeviceAbi.serial_write(bd.view_of(), bd.len().to_u32())
+            }
+        }
+        if !rx_marked && now >= next_rx_ms {
+            rx_marked = true
+            let rd: Vec<u8> = []
+            chat_push_str(mut rd, "MB:CHAT RX-READY in_rx=")
+            chat_push_str(mut rd, if hw.in_rx { "1" } else { "0" })
+            chat_push_str(mut rd, " noise=")
+            let nf: str = ""
+            std.text.push_i64(mut nf, node.radio.noise_floor)
+            chat_push_str(mut rd, nf)
+            chat_push_str(mut rd, " mcu_c10=")
+            chat_push_u32(mut rd, DeviceAbi.mcu_temp_c10().to_u32())
+            chat_push_str(mut rd, "\n")
+            let _ = DeviceAbi.serial_write(rd.view_of(), rd.len().to_u32())
+        }
+        DeviceAbi.delay_ms(5u32)
+    }
+    0u8
+}

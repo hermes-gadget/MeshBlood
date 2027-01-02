@@ -21,6 +21,10 @@ extern service DeviceAbi {
     fn battery_mv() -> u32 = "mb_battery_mv";
     fn adc_battery_raw() -> u32 = "mb_adc_battery_raw";
     fn mcu_temp_c10() -> i32 = "mb_mcu_temp_c10";
+    fn rtc_begin() = "mb_rtc_begin";
+    fn rtc_get() -> u32 = "mb_rtc_get";
+    fn rtc_set(epoch: u32) = "mb_rtc_set";
+    fn rtc_tick() = "mb_rtc_tick";
     fn gpio_mode(pin: u32, mode: u32) -> i32 = "mb_gpio_mode";
     fn gpio_write(pin: u32, level: u32) = "mb_gpio_write";
     fn gpio_read(pin: u32) -> i32 = "mb_gpio_read";

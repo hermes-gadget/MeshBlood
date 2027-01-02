@@ -32,6 +32,37 @@ impl meshblood.core.AirtimeEstimator for DeviceAir {
     }
 }
 
+// Real modem airtime for role timing hooks (RadioLibWrapper::getEstAirtimeFor ->
+// radio.getTimeOnAir): mirrors the SX1262 modulation the shell applied. The
+// shell refreshes it with device_modem_air_from(hw) after every bring-up or
+// retune, exactly where the radio wrapper changes its modem parameters.
+@derive(Copy)
+pub struct DeviceModemAir {
+    pub sf: u8,
+    pub bw_hz: u32,
+    pub cr: u8,
+    pub preamble: u16,
+    pub crc_on: bool,
+    pub ldro: bool
+}
+
+pub fn DeviceModemAir.new() -> DeviceModemAir {
+    DeviceModemAir { sf: 10u8, bw_hz: 250000u32, cr: 5u8, preamble: 16u16, crc_on: true, ldro: false }
+}
+
+pub fn device_modem_air_from(hw: Sx1262) -> DeviceModemAir {
+    DeviceModemAir {
+        sf: hw.sf, bw_hz: hw.bw_hz, cr: hw.cr, preamble: hw.preamble,
+        crc_on: hw.crc_on, ldro: hw.ldro != 0u8
+    }
+}
+
+impl meshblood.core.AirtimeEstimator for DeviceModemAir {
+    fn get_est_airtime_for(a: Self, len: i64) -> u32 {
+        if len <= 0i64 { 0u32 } else { sx1262_airtime_ms(a.sf, a.bw_hz, a.cr, a.preamble, a.crc_on, if a.ldro { 1u8 } else { 0u8 }, len.to_u32()) }
+    }
+}
+
 pub struct DeviceListener {}
 pub fn DeviceListener.new() -> DeviceListener { DeviceListener {} }
 impl meshblood.core.MeshEventListener for DeviceListener {

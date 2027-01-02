@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.63 — 2027-01-02 (M4 review 23 fixes: bootstrap after direct load, eviction filesystem routing, staged protection)
+
+- **Bootstrap**: composed begin sets Public obligation even after direct failed load,
+  preserving staged channels; direct failure→begin→empty/missing destination variants.
+- **Eviction effects**: blob deletion routed through authoritative restore fs, serial on
+  host, duplicate/surviving keys suppressed; distinct stores, failed publication/retry/
+  success, duplicate/reintroduced/packed tests.
+- **Staged protection**: merged edits protected under capacity pressure, unsatisfiable merge
+  rejected atomically retaining barrier/RAM/bytes; tests multiple additions/changed+addition.
+- **Docs/API**: DataStoreHost fourteen methods; deletion-boundary citation fixed; historical
+  method counts qualified; ledger provenance; KISS identity persistence attribution.
+  713/713 (364 role + 5 helper; companion 161, repeater 68, room 45, KISS 24, sensor 36,
+  sensor app 5, secure chat 25).
+
 ## 0.0.62 — 2027-01-02 (M4 review 22 fixes: Public bootstrap across handoffs, public commit-before-release, deferred overwrite effects)
 
 - **Bootstrap**: Public boot-default obligation carried through intermediate restores incl

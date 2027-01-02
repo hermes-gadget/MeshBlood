@@ -720,13 +720,10 @@ pub fn CompanionMesh.queue_message<F: meshblood.core.FileStore + CompanionFileOp
     }
 }
 
-priv fn CompanionMesh.finish_overwrites<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut a: CompanionMesh<F, Q, L, P>, accepted: bool) {
+priv fn CompanionMesh.take_overwrites<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut a: CompanionMesh<F, Q, L, P>) -> Vec<[u8; 32]> {
     a.defer_overwrites = false
     let empty: Vec<[u8; 32]> = []
-    let keys = std.mem.replace(mut a.overwrite_keys, move empty)
-    if accepted {
-        for i in 0u64..keys.len() { a.on_contact_overwrite(keys[i]) }
-    }
+    std.mem.replace(mut a.overwrite_keys, move empty)
 }
 
 pub fn CompanionMesh.clear_pending_requests<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut a: CompanionMesh<F, Q, L, P>) {
@@ -1352,6 +1349,7 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
         let advancing: bool = !h.contact_waiting.is_empty() || !companion_same_source(origin, destination)
         let recovering: bool = h.contacts_recovery_pending && !advancing
         let before: Vec<u8> = if recovering { companion_contacts_image(h, companion_keep_contact) } else { [] }
+        let edits: Vec<u64> = []
         // Only surviving permanent additions/changes are staged. Direct
         // BaseChatMesh.remove_contact has no tombstone here; the command
         // path resolves recovery before allowing deletion.
@@ -1364,17 +1362,27 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
             if advancing {
                 h.chat.contacts = staged
                 h.chat.num_contacts = count
-                h.chat.app.finish_overwrites(false)
+                let _ = h.chat.app.take_overwrites()
                 h.contact_origin = companion_next_source(mut h.contact_waiting, destination)
                 return Option.Some(accepted)
             }
+            // Pin existing edits before any addition can evict them. The
+            // allocator skips favourites; these flags are speculative only.
+            edits.push(i)
             let idx: i64 = h.chat.lookup_contact_by_pub_key(c.id.pub_key, 32i64)
             if idx >= 0i64 {
                 c.shared_secret_valid = false
+                c.flags = c.flags | 1u8
                 h.chat.contacts[idx.to_u64()] = c
-            } else if !h.chat.add_contact(c) {
+            }
+        }
+        for j in 0u64..edits.len() {
+            let c = staged[edits[j]]
+            if h.chat.lookup_contact_by_pub_key(c.id.pub_key, 32i64) >= 0i64 { continue }
+            c.flags = c.flags | 1u8
+            if !h.chat.add_contact(c) {
                 // Do not commit a partial merge if the restored roster is full.
-                h.chat.app.finish_overwrites(false)
+                let _ = h.chat.app.take_overwrites()
                 h.chat.contacts = staged
                 h.chat.num_contacts = count
                 return Option.None
@@ -1382,14 +1390,29 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
         }
         if advancing {
             // No delta: the decoded image can become the next clean baseline.
-            h.chat.app.finish_overwrites(false)
+            let _ = h.chat.app.take_overwrites()
             h.contact_origin = companion_next_source(mut h.contact_waiting, destination)
             let baseline = companion_contacts_image(h, companion_keep_contact)
             h.contact_baseline = baseline
             return Option.Some(accepted)
         }
         if recovering {
+            for j in 0u64..edits.len() {
+                let c = staged[edits[j]]
+                let idx: i64 = h.chat.lookup_contact_by_pub_key(c.id.pub_key, 32i64)
+                if idx >= 0i64 { h.chat.contacts[idx.to_u64()].flags = c.flags }
+            }
             let merged = companion_contacts_image(h, companion_keep_contact)
+            // Verify persisted fields too: a successful slot allocation alone
+            // cannot establish that the full delta survived the overlay.
+            for j in 0u64..edits.len() {
+                if !companion_contact_unchanged(merged.view_of(), staged[edits[j]]) {
+                    let _ = h.chat.app.take_overwrites()
+                    h.chat.contacts = staged
+                    h.chat.num_contacts = count
+                    return Option.None
+                }
+            }
             if merged.len() != before.len() || !companion_prefix_equal(merged.view_of(), before.view_of(), before.len()) {
                 commit = Option.Some(CompanionTableCommit { bytes: merged, prior_count: count,
                     contacts: staged, channels: [] })
@@ -1398,7 +1421,6 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
         }
         h.contact_baseline = []
         h.contacts_recovery_pending = false
-        h.chat.app.finish_overwrites(true)
         Option.Some(accepted)
     }
 
@@ -1406,12 +1428,31 @@ impl<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.cor
         if !published {
             h.chat.contacts = commit.contacts
             h.chat.num_contacts = commit.prior_count
-            h.chat.app.finish_overwrites(false)
+            let _ = h.chat.app.take_overwrites()
             return
         }
         h.contact_baseline = []
         h.contacts_recovery_pending = false
-        h.chat.app.finish_overwrites(true)
+    }
+
+    fn finish_contact_overwrites(mut h: Self) -> Vec<[u8; 32]> {
+        let keys = h.chat.app.take_overwrites()
+        let removals: Vec<[u8; 32]> = []
+        // One notification per absent full key, in first-eviction order.
+        // Decoding and the overlay can both reintroduce an evicted contact.
+        for i in 0u64..keys.len() {
+            let key = keys[i]
+            if h.chat.lookup_contact_by_pub_key(key, 32i64) >= 0i64 { continue }
+            let repeated: bool = for j in 0u64..i {
+                if companion_prefix_equal(keys[j], key, 32u64) { break true }
+            } else { false }
+            if repeated { continue }
+            if h.chat.app.store.packed_blob_records == 0u64 { removals.push(key) }
+            if h.chat.app.serial.is_connected() {
+                companion_key_push(mut h.chat.app.serial, PUSH_CODE_CONTACT_DELETED, key)
+            }
+        }
+        removals
     }
 
     fn channels_pending(h: Self) -> bool { h.channels_recovery_pending }
@@ -1585,6 +1626,10 @@ priv fn CompanionRole.apply_contact_read<G: meshblood.core.Rng, C: meshblood.cor
         h.finish_contact_commit(move plan, ok)
         if !ok { return Option.None }
     }
+    if result.is_some() && !h.contacts_recovery_pending {
+        let removals = h.finish_contact_overwrites()
+        for key in removals { companion_remove_blob_file(mut h.chat.app.fs, key) }
+    }
     result
 }
 
@@ -1625,8 +1670,10 @@ pub fn CompanionRole.restore_tables<G: meshblood.core.Rng, C: meshblood.core.Mil
     if !h.channels_recovery_pending {
         for i in 0u64..h.chat.channels.len() { h.chat.channels[i] = meshblood.core.ChannelDetails.new() }
         h.chat.num_channels = 0i64
-        h.bootstrap_public = true
     }
+    // A direct load can establish the barrier before the first composed boot.
+    // Keep its staged RAM, but still seed Public on the final restore.
+    h.bootstrap_public = true
     h.read_channel_table()
 }
 

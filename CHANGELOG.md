@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.54 — 2027-01-02 (M4 review 14 fixes: cross-build contact loading, full-image migration, secure-chat binding contract)
+
+- **Companion loading**: complete `/contacts3` image streamed through production allocator
+  (file size + probe byte, 128 KiB ceiling); 350→100 overwrite retains newest 100, disabled
+  keeps prefix, favourites preserved, all-favourite refusal, partial records ignored, identity
+  reload same path.
+- **Migration**: full contacts/channels images copied independent of roster capacity with
+  no-clobber and source-intact rules; 350→100 byte-identical test.
+- **Secure-chat binding**: `SecureChatAppPlatform.apply_radio(config)` once inside `begin`
+  replaces fallback-constant setter rows.
+- **Docs/tests**: MAX_NEIGHBOURS build-selectable; capacity/loader prose and ledger
+  attribution cleaned; 40/8 channel profile tests; Heltec RX independent assertion; empty
+  build name/password constructor tests. 664/664 (315 role + 5 helper; companion 112,
+  repeater 68, room 45, KISS 24, sensor 36, sensor app 5, secure chat 25).
+
 ## 0.0.53 — 2027-01-02 (M4 review 13 fixes: companion queue/contact capacity, secure-chat capacities, startup recipe retirement)
 
 - **Companion queue**: `CompanionRadioBuild.offline_queue_size` (16 default; 256 in

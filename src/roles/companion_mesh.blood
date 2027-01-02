@@ -1300,8 +1300,7 @@ pub fn CompanionRole.save_channels<G: meshblood.core.Rng, C: meshblood.core.Mill
 
 priv fn CompanionRole.reload_contacts<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) {
     h.chat.reset_contacts()
-    let capacity: u64 = COMPANION_CONTACT_BYTES * h.chat.max_contacts
-    let contacts = companion_read_image(mut h.chat.app.fs, COMPANION_CONTACT_FILE, capacity)
+    let contacts = companion_contact_image_from_file(mut h.chat.app.fs)
     let _ = companion_read_contacts(mut h, contacts.view_of())
 }
 

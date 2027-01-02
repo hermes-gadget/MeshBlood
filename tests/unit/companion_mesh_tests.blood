@@ -7,11 +7,14 @@ priv struct CompanionTestFs {
     extra: Vec<CompanionTestFile>,
     format_ok: bool,
     identity_writes: u64,
-    fail_identity_write: bool
+    fail_identity_write: bool,
+    fail_contact_write: bool,
+    contact_read_size: u64
 }
 
 priv fn CompanionTestFs.new() -> CompanionTestFs {
-    CompanionTestFs { files: [], extra: [], format_ok: true, identity_writes: 0u64, fail_identity_write: false }
+    CompanionTestFs { files: [], extra: [], format_ok: true, identity_writes: 0u64, fail_identity_write: false,
+        fail_contact_write: false, contact_read_size: 0u64 }
 }
 
 priv fn comp_fs_put(mut files: Vec<CompanionTestFile>, path: str, data: [u8]) {
@@ -71,6 +74,7 @@ impl meshblood.core.FileStore for CompanionTestFs {
         false
     }
     fn read_file(mut s: Self, path: str, mut dest: [u8]) -> u64 {
+        if path == "/contacts3" { s.contact_read_size = dest.len() }
         for i in 0u64..s.files.len() {
             if s.files[i].path != path { continue }
             let n: u64 = std.num.min(dest.len(), s.files[i].data.len())
@@ -80,6 +84,7 @@ impl meshblood.core.FileStore for CompanionTestFs {
         0u64
     }
     fn write_file(mut s: Self, path: str, data: [u8]) -> bool {
+        if path == "/contacts3" && s.fail_contact_write { return false }
         if path == "/identity/_main.id" {
             s.identity_writes += 1u64
             if s.fail_identity_write { return false }
@@ -406,6 +411,10 @@ priv fn comp_multi_fixture() -> meshblood.core.CompanionNode<MockRng, MockClock,
 }
 
 priv fn comp_with_serial<Q: meshblood.core.BaseSerialInterface>(move serial: Q, build: meshblood.core.CompanionRadioBuild) -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, Q, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
+    comp_with_channels(move serial, build, 4u64)
+}
+
+priv fn comp_with_channels<Q: meshblood.core.BaseSerialInterface>(move serial: Q, build: meshblood.core.CompanionRadioBuild, channels: u64) -> meshblood.core.CompanionNode<MockRng, MockClock, meshblood.core.StaticPoolPacketManager, CompanionTestAir, CompanionTestFs, Q, CompanionTestListener, CompanionTestPlatform, meshblood.routing.SimpleMeshTables, MockRadio> {
     let fs = CompanionTestFs.new()
     let listener = CompanionTestListener { messages: 0u64, queue_size: 0i64, controls: 0u64, confirms: 0u64 }
     let platform = CompanionTestPlatform {
@@ -425,7 +434,7 @@ priv fn comp_with_serial<Q: meshblood.core.BaseSerialInterface>(move serial: Q, 
     let pool = meshblood.core.StaticPoolPacketManager.new(16u64)
     let id = meshblood.core.LocalIdentity.new()
     id.pub_key[0u64] = 66u8
-    let role = meshblood.core.CompanionRole.new(move id, move rng, move clock, move pool, move air, move app, 4u64)
+    let role = meshblood.core.CompanionRole.new(move id, move rng, move clock, move pool, move air, move app, channels)
     let tables = meshblood.routing.SimpleMeshTables.new()
     let radio = MockRadio.new()
     meshblood.core.CompanionNode.new(move role, move tables, move radio)
@@ -474,6 +483,56 @@ test "companion: contacts3 uses exact offsets and skips transient entries" {
     assert n.host.role.chat.get_num_contacts() == 1i64
     assert n.host.role.chat.contacts[8u64].gps_lat == -1234i32
     assert n.host.role.chat.app.platform.now == 56u32
+}
+
+priv fn comp_channel_profile(limit: u64) {
+    let build = meshblood.core.CompanionRadioBuild.new()
+    let serial = comp_serial()
+    let n = comp_with_channels(move serial, build, limit)
+    n.begin("Source")
+    assert(n.host.role.chat.channels.len() == limit)
+    n.handle_cmd_frame([meshblood.core.CMD_DEVICE_QUERY, 14u8])
+    assert(comp_eq(n.host.role.chat.app.serial.tx[0u64].view_of()[0u64..4u64], [13u8, 14u8, 50u8, limit.to_u8()]))
+    // Startup already added Public at zero.
+    assert(n.host.role.chat.num_channels == 1i64)
+    for i in 1u64..limit {
+        assert(n.host.role.chat.add_channel("Group $i", "izOH6cXN6mrJ5e26oRXNcg==") == i.to_i64())
+    }
+    assert(n.host.role.chat.add_channel("Overflow", "izOH6cXN6mrJ5e26oRXNcg==") == -1i64)
+    assert(n.host.role.chat.num_channels == limit.to_i64())
+    let cmd: [u8; 50] = [0u8; 50]
+    cmd[0u64] = meshblood.core.CMD_SET_CHANNEL
+    cmd[1u64] = (limit - 1u64).to_u8()
+    cmd[2u64] = 90u8
+    cmd[34u64] = 17u8
+    n.handle_cmd_frame(cmd)
+    assert(comp_eq(n.host.role.chat.app.serial.tx[1u64].view_of(), [meshblood.core.RESP_CODE_OK]))
+    cmd[1u64] = limit.to_u8()
+    n.handle_cmd_frame(cmd)
+    assert(comp_eq(n.host.role.chat.app.serial.tx[2u64].view_of(), [meshblood.core.RESP_CODE_ERR, meshblood.core.ERR_CODE_NOT_FOUND]))
+    let image = n.host.role.chat.app.fs.read_whole_file("/channels2", false) ?? []
+    assert(image.len() == limit * 68u64)
+    let next_serial = comp_serial()
+    let restarted = comp_with_channels(move next_serial, build, limit)
+    assert(restarted.host.role.chat.app.fs.write_file("/channels2", image.view_of()))
+    restarted.begin("Destination")
+    for i in 0u64..limit {
+        let ch = meshblood.core.ChannelDetails.new()
+        assert(restarted.host.role.chat.get_channel(i.to_i64(), mut ch))
+        assert(comp_eq(ch.name, n.host.role.chat.channels[i].name))
+        assert(comp_eq(ch.channel.secret, n.host.role.chat.channels[i].channel.secret))
+        assert(comp_eq(ch.channel.hash, n.host.role.chat.channels[i].channel.hash))
+    }
+    let beyond = meshblood.core.ChannelDetails.new()
+    assert(!restarted.host.role.chat.get_channel(limit.to_i64(), mut beyond))
+}
+
+test "companion: Heltec V4 reports and persists forty channel slots" {
+    comp_channel_profile(40u64)
+}
+
+test "companion: Heltec V2 reports and persists eight channel slots" {
+    comp_channel_profile(8u64)
 }
 
 test "companion: channels2 restores a 16-byte PSK and recomputes its hash" {
@@ -882,7 +941,7 @@ priv fn comp_roster_boundary(build: meshblood.core.CompanionRadioBuild, limit: u
     let image = n.host.role.chat.app.fs.read_whole_file("/contacts3", false) ?? []
     assert(image.len() == size)
 
-    // Pre-mesh migration also needs the selected limit, without a role attached.
+    // Pre-mesh migration works without a role attached.
     let standalone = meshblood.core.CompanionDataStore.new_with_build("", 0u64, build)
     let source = CompanionTestFs.new()
     let target = CompanionTestFs.new()
@@ -929,6 +988,162 @@ priv fn comp_roster_boundary(build: meshblood.core.CompanionRadioBuild, limit: u
     assert(restarted.host.role.save_contacts())
     let saved = restarted.host.role.chat.app.fs.read_whole_file("/contacts3", false) ?? []
     assert(comp_eq(saved.view_of(), image.view_of()))
+}
+
+priv fn comp_saved_roster(count: u64, favourites: u64) -> Vec<u8> {
+    let build = meshblood.core.CompanionRadioBuild.new()
+    build.max_contacts = count
+    let serial = comp_serial()
+    let n = comp_with_serial(move serial, build)
+    n.begin("Source")
+    for i in 0u64..count {
+        let c = comp_roster_entry(i)
+        if i < favourites { c.flags = 1u8 }
+        assert(n.host.role.chat.add_contact(c))
+    }
+    let transient = comp_roster_entry(count)
+    transient.typ = meshblood.core.ADV_TYPE_NONE
+    assert(n.host.role.chat.add_contact(transient))
+    assert(n.host.role.save_contacts())
+    let image = n.host.role.chat.app.fs.read_whole_file("/contacts3", false) ?? []
+    assert(image.len() == count * meshblood.core.COMPANION_CONTACT_BYTES)
+    image
+}
+
+// Increasing timestamps make the oldest eligible slot cycle in place. Check
+// every physical slot, not just membership or the newest timestamp.
+priv fn comp_check_roster(slots: [meshblood.core.ContactInfo], count: u64, accepted: u64, favourites: u64) {
+    let base: u64 = meshblood.core.MAX_ANON_CONTACTS
+    for i in 0u64..favourites {
+        let c = slots[base + i]
+        let expected = comp_roster_entry(i)
+        assert(c.flags == 1u8 && c.lastmod == expected.lastmod)
+        assert(comp_eq(c.id.pub_key, expected.id.pub_key))
+    }
+    let eligible: u64 = count - favourites
+    if eligible == 0u64 { return }
+    let first: u64 = accepted - eligible
+    for i in first..accepted {
+        let idx: u64 = base + favourites + (i - favourites) % eligible
+        let c = slots[idx]
+        let expected = comp_roster_entry(i)
+        assert(c.flags == 0u8 && c.lastmod == expected.lastmod)
+        assert(comp_eq(c.id.pub_key, expected.id.pub_key))
+        assert(c.typ == expected.typ && c.gps_lat == expected.gps_lat && c.sync_since == expected.sync_since)
+    }
+}
+
+priv fn comp_boot_small(image: [u8], config: u8, accepted: u64, favourites: u64) {
+    let n = comp_fixture()
+    let prefs = meshblood.core.companion_default_prefs()
+    prefs.companion.autoadd_config = config
+    assert(meshblood.core.CompanionDataStore.save_prefs(mut n.host.role.chat.app.fs, mut prefs))
+    assert(n.host.role.chat.app.fs.write_file("/contacts3", image))
+    n.begin("Destination")
+    assert(n.host.role.chat.app.fs.contact_read_size == image.len() + 1u64)
+    assert(n.host.role.chat.get_num_contacts() == 100i64)
+    comp_check_roster(n.host.role.chat.contacts.view_of(), 100u64, accepted, favourites)
+}
+
+test "companion: small build migrates full large roster and channels before applying overwrite policy" {
+    let image = comp_saved_roster(350u64, 0u64)
+    assert(image.len() == 53200u64)
+    let primary = CompanionTestFs.new()
+    let secondary = CompanionTestFs.new()
+    let store = meshblood.core.CompanionDataStore.new("", 0u64)
+    assert(store.contact_limit == 100u64)
+    assert(primary.write_file("/contacts3", image.view_of()))
+    // Copy opaque bytes even past the final supported channel record.
+    let channels: Vec<u8> = Vec.filled(40u64 * 68u64, 7u8)
+    channels.push(91u8)
+    assert(primary.write_file("/channels2", channels.view_of()))
+    assert(store.migrate_secondary(mut primary, mut secondary))
+    assert(!primary.exists("/contacts3") && !primary.exists("/channels2"))
+    let moved = secondary.read_whole_file("/contacts3", false) ?? []
+    let groups = secondary.read_whole_file("/channels2", false) ?? []
+    assert(comp_eq(moved.view_of(), image.view_of()))
+    assert(comp_eq(groups.view_of(), channels.view_of()))
+    comp_boot_small(moved.view_of(), 1u8, 350u64, 0u64)
+    comp_boot_small(moved.view_of(), 0u8, 100u64, 0u64)
+}
+
+test "companion: failed secondary write retains complete primary roster for retry" {
+    let image = comp_saved_roster(350u64, 0u64)
+    let primary = CompanionTestFs.new()
+    let secondary = CompanionTestFs.new()
+    let store = meshblood.core.CompanionDataStore.new("", 0u64)
+    assert(primary.write_file("/contacts3", image.view_of()))
+    secondary.fail_contact_write = true
+    assert(!store.migrate_secondary(mut primary, mut secondary))
+    let retained = primary.read_whole_file("/contacts3", false) ?? []
+    assert(comp_eq(retained.view_of(), image.view_of()))
+    assert(!secondary.exists("/contacts3"))
+    secondary.fail_contact_write = false
+    assert(store.migrate_secondary(mut primary, mut secondary))
+    let copied = secondary.read_whole_file("/contacts3", false) ?? []
+    assert(comp_eq(copied.view_of(), image.view_of()) && !primary.exists("/contacts3"))
+}
+
+test "companion: cross-build reload protects favourites and stops at first refusal" {
+    let mixed = comp_saved_roster(350u64, 2u64)
+    comp_boot_small(mixed.view_of(), 1u8, 350u64, 2u64)
+    let protected_image = comp_saved_roster(350u64, 100u64)
+    comp_boot_small(protected_image.view_of(), 1u8, 100u64, 100u64)
+    // A transient would still fit after refusal, but must never be offered.
+    let transient = comp_contact()
+    transient.typ = meshblood.core.ADV_TYPE_NONE
+    let tail = meshblood.core.companion_contact_record(transient)
+    for byte in tail.view_of() { protected_image.push(byte) }
+    let fs = CompanionTestFs.new()
+    assert(fs.write_file("/contacts3", protected_image.view_of()))
+    let n = comp_fixture()
+    n.host.role.chat.app.prefs.companion.autoadd_config = 1u8
+    assert(meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role) == 100u64)
+    assert(n.host.role.chat.contacts[0u64].lastmod == 0u32)
+}
+
+test "companion: identity import replays all complete records through the small roster allocator" {
+    let image = comp_saved_roster(350u64, 0u64)
+    let partial = meshblood.core.companion_contact_record(comp_roster_entry(350u64))
+    for i in 0u64..151u64 { image.push(partial[i]) }
+    let n = comp_fixture()
+    n.begin("Destination")
+    n.host.role.chat.app.prefs.companion.autoadd_config = 1u8
+    assert(n.host.role.chat.app.fs.write_file("/contacts3", image.view_of()))
+    let imported = comp_import_identity()
+    n.handle_cmd_frame(comp_import_frame(imported))
+    assert(comp_identity_eq(n.host.role.chat.self_id, imported))
+    assert(n.host.role.chat.get_num_contacts() == 100i64)
+    comp_check_roster(n.host.role.chat.contacts.view_of(), 100u64, 350u64, 0u64)
+    let fs = CompanionTestFs.new()
+    assert(fs.write_file("/contacts3", image.view_of()))
+    n.host.role.chat.reset_contacts()
+    assert(meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role) == 350u64)
+    comp_check_roster(n.host.role.chat.contacts.view_of(), 100u64, 350u64, 0u64)
+}
+
+test "companion: larger build restores a small roster and leaves room to append" {
+    let image = comp_saved_roster(100u64, 0u64)
+    let build = meshblood.core.CompanionRadioBuild.new()
+    build.max_contacts = 350u64
+    let serial = comp_serial()
+    let n = comp_with_serial(move serial, build)
+    assert(n.host.role.chat.app.fs.write_file("/contacts3", image.view_of()))
+    n.begin("Destination")
+    assert(n.host.role.chat.get_num_contacts() == 100i64)
+    comp_check_roster(n.host.role.chat.contacts.view_of(), 100u64, 100u64, 0u64)
+    assert(n.host.role.chat.add_contact(comp_roster_entry(100u64)))
+}
+
+test "companion: oversized source is neither read into memory nor migrated as a prefix" {
+    let fs = CompanionTestFs.new()
+    let target = CompanionTestFs.new()
+    let image: Vec<u8> = Vec.filled(meshblood.core.COMPANION_TABLE_IMAGE_MAX + 1u64, 1u8)
+    assert(fs.write_file("/contacts3", image.view_of()))
+    let n = comp_fixture()
+    assert(meshblood.core.CompanionDataStore.load_contacts(mut fs, mut n.host.role) == 0u64)
+    assert(!n.host.role.chat.app.store.migrate_secondary(mut fs, mut target))
+    assert(fs.contact_read_size == 0u64 && fs.exists("/contacts3") && !target.exists("/contacts3"))
 }
 
 test "companion: default and selected full rosters survive migration and restart with legacy prefs" {

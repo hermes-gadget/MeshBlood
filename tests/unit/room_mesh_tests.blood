@@ -12,6 +12,8 @@ namespace meshblood.tests;
 // ── test doubles ─────────────────────────────────────────────────────────────
 
 priv struct RmTestBoard {
+    pub boot_calls: u32,
+    pub boot_known: bool,
     pub attached_prefs: Option<str>,
     pub console_command: str,
     pub console_timestamp: u32,
@@ -24,7 +26,7 @@ priv struct RmTestBoard {
 pub fn RmTestBoard.new() -> RmTestBoard {
     RmTestBoard {
         attached_prefs: Option.None, console_command: "", console_timestamp: 0u32, console_calls: 0u32,
-        adc: 0.0f32, batt_mv: 4200u16, temp: 25.0f32,
+        boot_calls: 0u32, boot_known: false, adc: 0.0f32, batt_mv: 4200u16, temp: 25.0f32,
     }
 }
 
@@ -77,7 +79,8 @@ impl meshblood.core.CliBoard for RmTestBoard {
         false
     }
     fn get_bootloader_version(mut b: Self) -> Option<str> {
-        let _ = b
+        b.boot_calls += 1u32
+        if b.boot_known { return Option.Some("1.2.3") }
         Option.None
     }
     fn set_adc_multiplier(mut b: Self, multiplier: f32) -> bool {
@@ -227,6 +230,8 @@ impl meshblood.core.CliSensors for RmTestSensors {
 
 @derive(Copy)
 priv struct RmTestRadio {
+    pub gain_calls: u32,
+    pub accept_gain: bool,
     pub rssi: f32,
     pub snr: f32,
     pub recv: u32,
@@ -241,7 +246,8 @@ priv struct RmTestRadio {
 
 pub fn RmTestRadio.new() -> RmTestRadio {
     RmTestRadio {
-        rssi: -80.0f32, snr: 6.0f32, recv: 0u32, sent: 0u32, errors: 0u32, rx_gain: false,
+        gain_calls: 0u32, accept_gain: true, rx_gain: false,
+        rssi: -80.0f32, snr: 6.0f32, recv: 0u32, sent: 0u32, errors: 0u32,
         resets: 0u32, params_calls: 0u32, tx_power: 20i8, last_freq: 0.0f32,
     }
 }
@@ -256,8 +262,9 @@ impl meshblood.core.RoomRadioDriver for RmTestRadio {
     }
     fn set_tx_power(mut d: Self, dbm: i8) { d.tx_power = dbm }
     fn set_rx_boosted_gain_mode(mut d: Self, enable: bool) -> bool {
+        d.gain_calls += 1u32
         d.rx_gain = enable
-        true
+        d.accept_gain
     }
     fn get_rx_boosted_gain_mode(d: Self) -> bool { d.rx_gain }
     fn reset_stats(mut d: Self) { d.resets += 1u32 }
@@ -1050,6 +1057,67 @@ priv fn rm_gps_rig(interval: u32, guard: bool) -> RmRig {
     rig.role.prefs.gps.values.gps_period = 1u32
     rig.role.prefs.gps.values.gps_enabled = 0u8
     rig
+}
+
+test "room: RX gain uses the two-byte prefix and persists even on driver rejection" {
+    let rig = rm_rig()
+    let suffixes: [str; 6] = ["on", "off", "only", "o", "", "garbage"]
+    let enabled: [bool; 6] = [true, false, true, false, false, false]
+    for pass_index in 0u64..2u64 {
+        let accept: bool = pass_index == 0u64
+        rig.role.radio_driver.accept_gain = accept
+        let expected: str = if accept { "OK" } else { "Error: unsupported" }
+        for i in 0u64..6u64 {
+            let command: str = "set radio.rxgain ${suffixes[i]}"
+            let calls = rig.role.radio_driver.gain_calls
+            let gain: u8 = if enabled[i] { 1u8 } else { 0u8 }
+            let readback: str = if enabled[i] { "> on" } else { "> off" }
+            rig.role.fs.has_json = false
+            assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, command) == expected)
+            assert(rig.role.radio_driver.gain_calls == calls + 1u32)
+            assert(rig.role.radio_driver.rx_gain == enabled[i])
+            assert(rig.role.prefs.custom.fallback.values.rx_boosted_gain == gain)
+            assert(rig.role.fs.has_json)
+            let saved = meshblood.core.CliNodePrefs.new()
+            saved.custom.fallback.values.rx_boosted_gain = 1u8 - gain
+            meshblood.core.CommonCli.load_prefs(rig.role.cli, mut saved, mut rig.role.fs)
+            assert(saved.custom.fallback.values.rx_boosted_gain == gain)
+            assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "get radio.rxgain") == readback)
+            assert(rig.role.radio_driver.gain_calls == calls + 1u32)
+        }
+    }
+}
+
+test "room: platform policy controls power persistence and bootloader queries" {
+    let rig = rm_rig()
+    rig.role.cli.nrf52 = true
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "powersaving on") == "on - Immediate effect")
+    assert(rig.role.prefs.power.powersaving_enabled == 1u8 && rig.role.fs.has_json)
+    let saved = meshblood.core.CliNodePrefs.new()
+    meshblood.core.CommonCli.load_prefs(rig.role.cli, mut saved, mut rig.role.fs)
+    assert(saved.power.powersaving_enabled == 1u8)
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "get bootloader.ver") == "> unknown")
+    rig.role.board.boot_known = true
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "get bootloader.ver") == "> 1.2.3")
+    assert(rig.role.board.boot_calls == 2u32)
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "powersaving off") == "off")
+    assert(rig.role.prefs.power.powersaving_enabled == 0u8)
+    meshblood.core.CommonCli.load_prefs(rig.role.cli, mut saved, mut rig.role.fs)
+    assert(saved.power.powersaving_enabled == 0u8)
+
+    rig.role.cli.nrf52 = false
+    rig.role.fs.has_json = false
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "powersaving on") == "Board not supported")
+    assert(!rig.role.fs.has_json && rig.role.prefs.power.powersaving_enabled == 0u8)
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "get bootloader.ver") == "Error: unsupported")
+    assert(rig.role.board.boot_calls == 2u32)
+    rig.role.cli.esp32 = true
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "powersaving on") == "on - After 2 minutes")
+    assert(rig.role.fs.has_json && rig.role.prefs.power.powersaving_enabled == 1u8)
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "get bootloader.ver") == "Error: unsupported")
+    assert(rig.role.board.boot_calls == 2u32)
+    assert(meshblood.core.RoomMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "powersaving off") == "off")
+    assert(rig.role.prefs.power.powersaving_enabled == 0u8)
 }
 
 test "room: GPS feature enables setloc and advert despite disabled CLI options" {

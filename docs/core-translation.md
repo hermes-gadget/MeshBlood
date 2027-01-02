@@ -3350,7 +3350,7 @@ The controller must run the host tests before folding this contract into the mai
 
 - ~~The existing BaseChatMesh allocator and advertised capacity are fixed to 32 permanent contacts (eight transient), not the upstream companion's default 100 or a board override.~~ **Superseded by the M4 review 1 contract update:** the capacity is runtime (`max_contacts`, default header `MAX_CONTACTS` 32); companion and secure chat call `BaseChatMesh.set_capacity(…, 100)` before loading, giving the upstream examples' 100 permanent + 8 anonymous slots, and the companion device query advertises 50.
 - Upstream companion uses `ContactInfo.flags` for remote CLI/telemetry, not `ClientACL`. It uses a send override and default scope tuple, not a `RegionMap`. No unpinned `ClientACL`/`RegionMap` management CLI was invented. Tests cover the actual contact permission and the regional scope frames.
-- Key export/import select the upstream disabled branch; no opt-in enabled branch was translated. Startup takes a caller-provided fallback identity rather than implementing board RNG/identity retries. No device key or production ID appears in the tests. `Public`'s pinned, published interoperability PSK is not a private credential.
+- Key export/import are translated for both default-enabled and selectable-disabled build configurations (review 1). Startup selects the first-boot identity through a mockable identity source with the upstream reserved-prefix retry policy (review 10). No device key or production ID appears in the tests. `Public`'s pinned, published interoperability PSK is not a private credential.
 - ~~Optional Wi-Fi/display/buzzer commands, filesystem rescue `ls`/`cat`/`rm`, raw console echo, post-reset delay, boot-built default scope and board-specific radio/GPS startup defaults are either to be supplied by the M5 binding or not implemented. Shared radio/GPS helper behavior and own CLI command formatting need differential review, including TZ/ADC formatting.~~ **Superseded by the M4 review 1 and review 2 contract updates:** buzzer, Wi-Fi and UI preference commands, the full rescue CLI (echo, 80-byte polling buffer, `ls`/`cat`/`rm`/`rebuild`/`erase`), the boot-built default flood scope startup policy, ADC/TZ formatting and `attachDynamicPrefs` are implemented as host-testable role behaviour (see the sections at the end of this document). Physical Wi-Fi/display/buzzer peripheral operations, UART binding and Arduino integration remain M5 platform bindings.
 - Node uses one logical filesystem; physical multi-volume routing, mount and locking order, and LittleFS traversal/stat reporting are M5. Call `migrate_secondary` before initializing an empty secondary `/adv_blobs` if the old blob records need copying.
 - Inherited core constraints still apply (known delivery/buffer behavior, pending replies flushed after Dispatcher, base imported-advert behavior). Contact-share command checks the blob and packet allocation before replying; the reply still does not attest RF transmission. Legacy priority/connection behavior and trace-path limits need controller differential checks.
@@ -3959,7 +3959,8 @@ Identity: role-owned `self_id: LocalIdentity` and `identity_dir: str` default `"
 `load_identity`/`save_identity`/`new_identity`/`load_or_create_identity` reproduce main.cpp's
 `IdentityStore` block: file `"${identity_dir}/_main.id"`, 96 bytes in the Stream order
 (pub 32 then expanded prv 64), generated from `Rng` seeds, retry while the public key starts
-0x00/0xFF (bounded to 10 draws; upstream loops unboundedly).
+0x00/0xFF (initial draw plus at most 10 retries = 11 candidates total; if all are reserved the
+11th is saved; upstream loops unboundedly).
 
 ## Public API (meshblood.core)
 
@@ -4082,7 +4083,8 @@ manager and sends raw radio frames).
    callback, so the RX-boosted-gain drain path uses the role's own radio trait.
 3. **Identity persistence.** `main.cpp`/`IdentityStore` is folded into role helpers with a
    `FileStore` parameter. File name, 96-byte layout and reserved-prefix retry match; the retry is
-   bounded to 10 attempts (upstream's `while` is unbounded), and `load_or_create_identity` returns
+   bounded to the initial draw plus at most 10 retries (11 candidates total; the 11th reserved
+   candidate is saved if all are reserved; upstream's `while` is unbounded), and `load_or_create_identity` returns
    whether the save succeeded (upstream main is `void`). `identity_dir` is a runtime field
    (`"/identity"` default; nRF52/STM32 builds upstream use `""`).
 4. **No CONFIG/NAME/PUSH_CODE layer.** At this pin the firmware has none: standard KISS commands
@@ -4378,8 +4380,10 @@ dispatcher stats (stats-* commands are serial-only upstream).
    role, because the callback bodies need the role's state and cannot be reached from a
    `c: Self` callback signature. Every upstream callback is present; `set_logging_on`,
    `erase_log_file`, `dump_log_file` and `clear_stats` are no-ops exactly as
-   `SensorMesh`'s empty bodies; `set_rx_boosted_gain` returns false (SensorMesh does not
-   override `setRxBoostedGain`); `remove_neighbor` is a no-op.
+   `SensorMesh`'s empty bodies; `set_rx_boosted_gain` records the request and returns false so
+   `CommonCli` leaves its default unsupported reply, then `SensorMesh.handle_command` calls the
+   radio driver's `set_rx_boosted_gain_mode(enabled)` seam and replies `OK` only if the driver
+   accepts (review 10); `remove_neighbor` is a no-op.
 2. **Deferred send/ops intents.** Hooks cannot reach `Mesh<T>`/`Dispatcher`. Adverts,
    PATH returns, datagrams, ACKs, control responses, alert datagrams and telemetry
    pushes are recorded in `pending_sends`; a late `region save` in `pending_ops`. `flush`
@@ -5774,3 +5778,55 @@ role loops are now production host-tested code:
 - **Documentation residue**: `features.has_esp_mdns` live-field wording, the old welcome blank-line
   table row, the unqualified welcome byte-parity note and the review-8 provenance overstatement are
   rewritten in place.
+## Controller contract update — M4 review 10 fixes (supersedes earlier statements where they conflict)
+
+- **NRF52 platform selector**: upstream `NRF52_PLATFORM` is one compile condition for the
+  repeater sleep branch, `powersaving on` and `get bootloader.ver`. Repeater command dispatch
+  now derives `cli.nrf52 = role.nrf52_platform` (the same canonical selector used by
+  `RepeaterHost.app_step` sleep); the stored CLI boolean never overrides it. Bridge kind still
+  derives from the role bridge mode, and ESP32/bridge combinations follow upstream (`Bridge not
+  supported` / `Board not supported`). Room and sensor define no separate `nrf52_platform`, so
+  their CLI flags remain canonical. Tests drive `powersaving on/off` and `get bootloader.ver`
+  through `RepeaterMesh.handle_command` with conflicting stored CLI flags, both selector states,
+  ESP32 non-bridge and bridge cases and bootloader callback outcomes.
+- **RX boosted gain (`set radio.rxgain`)**: upstream `CommonRadioPrefs.cpp:142-150` accepts any
+  command starting `set radio.rxgain `, sets `enabled` on the exact two-byte comparison with
+  `"on"` (`"only"` → true; `"off"`, `"o"`, short/empty suffix → false, treated safely),
+  stores the preference always, calls the radio driver always, and replies `OK` or
+  `Error: unsupported` from the driver's synchronous bool. `CommonCli` computes the enabled
+  value; all three roles record that parsed value, call `set_rx_boosted_gain_mode(enabled)`
+  synchronously (including false/short suffix), save the preference regardless of driver
+  result, and replace the reply with `OK` only when the driver accepts. `SensorRadioDriver`
+  now has `set_rx_boosted_gain_mode`; the sensor `SensorCli.set_rx_boosted_gain` records the
+  request and returns false so `CommonCli` leaves its default reply until the role calls the
+  driver. Tests cover on/off/only/o/empty/garbage, driver accept/reject, call counts, persisted
+  preference and readback through each role's dispatch.
+- **Companion first-boot identity** (`MyMesh.cpp:935-943`): new `CompanionPlatform.radio_new_identity()`
+  seam and `companion_select_identity()` helper. On load failure, draw an initial candidate then
+  retry while the first public-key byte is `0x00`/`0xFF` up to 10 retries (max 11 candidates);
+  the 11th reserved candidate is saved if all are reserved; save exactly once; set both role and
+  mesh `self_id`. A stored identity is reused with no generation or save. Physical RNG binding
+  stays M5. Tests cover existing reuse, first-valid, reserved→valid, 10-retry exhaustion
+  (11 draws, saved 11th), both reserved prefixes, persistence and identity copies.
+- **Companion build-selected radio defaults** (`MyMesh.cpp:900-935`):
+  `CompanionPlatform.radio_build() -> CompanionRadioBuild` (use_sx1262, use_sx1268, optional
+  `sx126x_rx_boosted_gain`, optional `radio_fem_txgain`) and `companion_build_prefs()` apply the
+  constructor defaults before persisted preferences load: `radio_fem_rxgain = 1`,
+  `radio_fem_txgain = RADIO_FEM_TXGAIN` when defined else 0, and `rx_boosted_gain =
+  SX126X_RX_BOOSTED_GAIN` when defined else 1 for `USE_SX1262`/`USE_SX1268` builds (neither
+  radio type leaves the existing default). `load_prefs` then overrides with saved values and the
+  existing sanitisation/snapshot runs. Tests cover SX1262/SX1268 default 1, explicit override 0,
+  no-radio-type default, txgain default/override, fem_rxgain 1, saved-preference precedence and
+  legacy pref byte 92. Physical radio setup stays M5.
+- **Ledger metadata**: all 21 `ROLE-*` entries now carry requirement, behaviour, Blood symbols,
+  role and platform scope (`all`, with per-file `build_flags` retained), without changing any
+  status or promoting deferred files. GPS startup notes are removed from unrelated RateLimiter
+  and TimeSeriesData entries; the secure-chat entry no longer carries companion guard/display
+  obligations.
+- **KISS identity retry deviation** (`examples/kiss_modem/main.cpp:49-54`): documented precisely
+  as the initial draw plus at most 10 retries (11 candidates; the 11th reserved candidate is
+  saved if exhausted) versus upstream's unbounded loop. Two tests cover reserved→valid stop and
+  all-reserved exhaustion (11 draws, saved reserved candidate) with a sequence RNG.
+- **Residue**: role `env_include_gps` comments now say `ENV_INCLUDE_GPS=1` comes from root
+  `platformio.ini [sensor_base]` and board variants may also define it; the superseded companion
+  open-item sentence about disabled-only key import/export and fallback identity is rewritten.

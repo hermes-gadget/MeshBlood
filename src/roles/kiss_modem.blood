@@ -396,7 +396,9 @@ pub fn KissModem.new_identity<S: KissSerial, B: KissBoard, E: KissSensors, R: Ki
 }
 
 // main.cpp: IdentityStore::load("_main") else generate, retry while the public key starts
-// with a reserved 0x00/0xFF byte (bounded to 10 draws here), and save the new key.
+// with a reserved 0x00/0xFF byte. Deliberate deviation: bounded to the initial draw plus at
+// most 10 retries (11 candidates total; the 11th reserved candidate is saved if exhausted);
+// upstream loops unboundedly. Save the selected key once.
 pub fn KissModem.load_or_create_identity<S: KissSerial, B: KissBoard, E: KissSensors, R: KissRadio, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, F: meshblood.core.FileStore>(
     mut k: KissModem<S, B, E, R, G, C, F>) -> bool {
     if KissModem.load_identity(mut k) {

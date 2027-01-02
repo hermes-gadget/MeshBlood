@@ -656,7 +656,7 @@ pub fn RoomMesh.new_with_options<F: meshblood.core.FileStore + RoomFileOps, B: R
         identity_dir: identity_dir.clone(),
         default_flood_scope_name: default_flood_scope_name.clone(),
         advert_on_boot: true,   // platformio.ini: ENABLE_ADVERT_ON_BOOT=1
-        env_include_gps: false,  // ENV_INCLUDE_GPS=1 only in sensor_base
+        env_include_gps: false,  // ENV_INCLUDE_GPS=1 in root platformio.ini [sensor_base]; board variants may also define it
         ethernet_interface: false,
         display_class: false,
         has_external_watchdog: false,
@@ -1910,7 +1910,7 @@ pub struct RoomCli {
     pub start_regions_load: bool,
     pub save_regions: bool,
     pub save_regions_ok: bool,
-    pub rx_gain_ok: bool,
+    pub rx_gain_request: Option<bool>,
     pub default_changed: bool,
     pub default_region: Option<meshblood.core.RegionEntry>,
 }
@@ -1937,7 +1937,7 @@ pub fn RoomCli.new() -> RoomCli {
         start_regions_load: false,
         save_regions: false,
         save_regions_ok: false,
-        rx_gain_ok: false,
+        rx_gain_request: Option.None,
         default_changed: false,
         default_region: Option.None,
     }
@@ -2046,8 +2046,9 @@ impl meshblood.core.CommonCliCallbacks for RoomCli {
         let _ = bridge
     }
     fn set_rx_boosted_gain(mut c: Self, enable: bool) -> bool {
-        let _ = enable
-        c.rx_gain_ok
+        // Keep CommonCli's unsupported reply unless the driver accepts the request.
+        c.rx_gain_request = Option.Some(enable)
+        false
     }
     fn config_side_detectors(mut c: Self, side_det_sfs: [u8], num: u8, bw: f32) -> bool {
         let _ = c
@@ -2078,11 +2079,10 @@ pub fn RoomMesh.format_packet_stats_reply<F: meshblood.core.FileStore + RoomFile
         stats.n_sent_direct, stats.n_recv_flood, stats.n_recv_direct)
 }
 
-// Results of the hardware/storage calls the role performs before CommonCli runs.
+// Result of the storage call the role performs before CommonCli runs.
 @derive(Copy)
 pub struct RoomCliFlags {
     pub regions_save_ok: bool,
-    pub rx_gain_ok: bool,
 }
 
 // Build the per-invocation callbacks snapshot.
@@ -2095,7 +2095,6 @@ pub fn room_make_cli<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + m
     cli.stats_radio = RoomMesh.format_radio_stats_reply(r, stats)
     cli.stats_packets = RoomMesh.format_packet_stats_reply(r, stats)
     cli.save_regions_ok = flags.regions_save_ok
-    cli.rx_gain_ok = flags.rx_gain_ok
     cli
 }
 
@@ -2354,12 +2353,6 @@ pub fn RoomMesh.handle_command_core<F: meshblood.core.FileStore + RoomFileOps, B
         return "${reply_prefix}File system erase: Err"
     }
 
-    // set radio.rxgain returns the driver's result synchronously: enabled is memcmp("on",2).
-    let rx_gain_ok: bool = true
-    if rest.starts_with("set radio.rxgain ") && rest.len() > 18u64 {
-        let on: bool = rest.byte(17u64) == 111u8 && rest.byte(18u64) == 110u8
-        rx_gain_ok = r.radio_driver.set_rx_boosted_gain_mode(on)
-    }
     // `region save` results feed the reply text; save first and echo the result.
     let regions_save_ok: bool = true
     if rest.starts_with("region save") {
@@ -2368,10 +2361,15 @@ pub fn RoomMesh.handle_command_core<F: meshblood.core.FileStore + RoomFileOps, B
 
     let cli = r.cli
     cli.gps_aliases = r.env_include_gps
-    let flags: RoomCliFlags = RoomCliFlags { regions_save_ok: regions_save_ok, rx_gain_ok: rx_gain_ok }
+    let flags: RoomCliFlags = RoomCliFlags { regions_save_ok: regions_save_ok }
     let cb: RoomCli = room_make_cli(mut r, stats, flags)
     let reply: str = meshblood.core.CommonCli.handle_command(cli, mut cb, mut r.prefs, mut r.board,
         mut r.sensors, mut r.region_map, mut r.rtc, sender_timestamp, rest)
+    // CommonCli has stored the parsed gain. Run the driver before apply_cli saves
+    // the preference, including when the driver rejects the change.
+    if cb.rx_gain_request is .Some(enable) {
+        if r.radio_driver.set_rx_boosted_gain_mode(enable) { reply = "OK" }
+    }
     RoomMesh.apply_cli(mut r, cb)
     "${reply_prefix}$reply"
 }

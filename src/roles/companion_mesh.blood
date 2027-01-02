@@ -138,6 +138,10 @@ pub const COMPANION_WIFI_GOT_IP: u8 = 2u8
 // estimator in sync. Hardware telemetry returns already encoded sensor LPP;
 // the role adds the two board readings and applies contact permissions.
 pub trait CompanionPlatform {
+    // Compile-time radio flags are sampled once, before the platform is moved.
+    fn radio_build(p: Self) -> CompanionRadioBuild;
+    // A fresh radio_new_identity() per call, independent of the chat/BLE RNG.
+    fn radio_new_identity(mut p: Self) -> meshblood.core.LocalIdentity;
     fn manufacturer(p: Self) -> str;
     fn max_tx_power(p: Self) -> i8;
     fn get_epoch(mut p: Self) -> u32;
@@ -339,7 +343,27 @@ pub struct CompanionMesh<F: meshblood.core.FileStore + CompanionFileOps + Discar
     pub noise_floor: i16
 }
 
+// MyMesh.cpp constructor inputs. None means the macro is undefined, not zero.
+@derive(Copy)
+pub struct CompanionRadioBuild {
+    pub use_sx1262: bool,
+    pub use_sx1268: bool,
+    pub sx126x_rx_boosted_gain: Option<u8>,
+    pub radio_fem_txgain: Option<u8>
+}
+
+pub fn CompanionRadioBuild.new() -> CompanionRadioBuild {
+    CompanionRadioBuild {
+        use_sx1262: false, use_sx1268: false,
+        sx126x_rx_boosted_gain: Option.None, radio_fem_txgain: Option.None
+    }
+}
+
 pub fn companion_default_prefs() -> meshblood.core.NodePrefs {
+    companion_build_prefs(CompanionRadioBuild.new())
+}
+
+priv fn companion_build_prefs(build: CompanionRadioBuild) -> meshblood.core.NodePrefs {
     let p = meshblood.core.NodePrefs.new()
     let r = p.get_radio()
     r.freq = 915.0f32
@@ -351,6 +375,10 @@ pub fn companion_default_prefs() -> meshblood.core.NodePrefs {
     r.tx_delay_factor = 0.5f32
     r.direct_tx_delay_factor = 0.2f32
     r.radio_fem_rxgain = 1u8
+    r.radio_fem_txgain = build.radio_fem_txgain ?? 0u8
+    if build.use_sx1262 || build.use_sx1268 {
+        r.rx_boosted_gain = build.sx126x_rx_boosted_gain ?? 1u8
+    }
     p.set_radio(r)
     p.set_repeat_en(false)
     companion_copy(mut p.node_name, std.bytes.of_str("NONAME"))
@@ -358,9 +386,10 @@ pub fn companion_default_prefs() -> meshblood.core.NodePrefs {
 }
 
 pub fn CompanionMesh.new<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(move store: CompanionDataStore, move fs: F, move serial: Q, move listener: L, move platform: P) -> CompanionMesh<F, Q, L, P> {
+    let prefs = companion_build_prefs(platform.radio_build())
     CompanionMesh {
         store: store, fs: fs, serial: serial, listener: listener, listen: true, platform: platform,
-        prefs: companion_default_prefs(),
+        prefs: prefs,
         features: CompanionFeatures {
             pin_buzzer: false, wifi_interface: false, wifi_rp2040: false, display_class: false,
             usb_interface: false, ethernet_interface: false, hardware_serial: false,
@@ -1499,14 +1528,25 @@ priv fn companion_dynamic_prefs_text(p: meshblood.core.NodePrefs) -> str {
     std.text.from_utf8_slice(stream.output.view_of()) ?? "{}"
 }
 
+// MyMesh.cpp:935-943. The initial draw does not consume a retry. Keep the
+// last candidate even if its prefix is still reserved after ten retries.
+priv fn companion_select_identity<P: CompanionPlatform>(mut platform: P) -> meshblood.core.LocalIdentity {
+    let id = platform.radio_new_identity()
+    let retries: u8 = 0u8
+    while retries < 10u8 && (id.pub_key[0u64] == 0u8 || id.pub_key[0u64] == 0xFFu8) {
+        id = platform.radio_new_identity()
+        retries += 1u8
+    }
+    id
+}
+
 priv fn companion_begin_mesh<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, fallback_name: str) {
     meshblood.core.Dispatcher.begin(mut n.d, mut n.host, mut n.radio)
     n.host.role.chat.app.store.begin(mut n.host.role.chat.app.fs)
     let id = meshblood.core.LocalIdentity.new()
     let loaded: bool = n.host.role.chat.app.store.load_main_identity(mut n.host.role.chat.app.fs, mut id)
     if !loaded {
-        // The constructor receives the platform-generated fallback identity.
-        id = n.host.mesh.self_id.clone()
+        id = companion_select_identity(mut n.host.role.chat.app.platform)
         let _ = n.host.role.chat.app.store.save_main_identity(mut n.host.role.chat.app.fs, id.clone())
     }
     n.host.role.chat.self_id = id.clone()

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.0.40 — 2027-01-02 (M4 review 1 fixes: contact capacity 100, sensor app policy, rescue CLI, bridge/side-detector/dynamic-prefs seams, ADC/TZ CLI)
+
+- **Contact capacity**: `BaseChatMesh.max_contacts` (default header `MAX_CONTACTS` = 32) and
+  `BaseChatMesh.set_capacity()`; companion and secure chat now use the examples' 100 permanent
+  contacts (+8 anon). Companion device query advertises `max_contacts / 2` = 50; secure chat's
+  `/contacts` loader reads 16,384 bytes and round-trips 100 records (14,000 bytes).
+- **simple_sensor application**: `SensorApp` trait + `NoSensorApp` + `SensorAlerts`; new
+  `src/roles/sensor_app.blood` with `SensorAppState` (24 h @ 5 min battery series, 3.6 V low /
+  3.4 V critical trigger policy, `querySeriesData`, `magic`) and `SensorConsole` (160-byte serial
+  framing). Loop order fixed to upstream: subscriber pushes → `onSensorDataRead` → alert queue.
+- **companion**: `get adc.multiplier` reads the effective board value
+  (`CompanionPlatform.get_adc_multiplier`), exact `%.3f` / `%.1f` / `%.2f` replies; full rescue CLI
+  (`checkCLIRescueCmd`: 80-byte line buffer, echo, handled-command precedence, `rebuild`/`erase`/
+  `ls`/`cat`/`rm` on primary + secondary volumes, unknown); `attach_dynamic_prefs` seam; DataStore
+  tests for secondary-volume migration, pre-existing destination and packed `/adv_blobs`.
+- **repeater/room**: `RepeaterBridge` seam (begin/end/send_packet by `bridge_pkt_src`/loop/
+  is_running), anon clock bridge feature bits, CLI bridge state/restart intents, side-detector
+  config through the radio seam; `attach_dynamic_prefs` seam calls.
+- Tests: 478/478 (134 role tests: companion 31, repeater 31, room 17, kiss 16, sensor 18 + sensor
+  app 5, secure chat 16); lint 0. Docs: `docs/gates/M4.md` rewritten with review 1 fixes;
+  `docs/core-translation.md` gains the authoritative "M4 review 1 fixes" contract update and marks
+  folded worker drafts as historical.
+
 ## 0.0.39 — 2027-01-01 (M4 slices 22+23: simple_sensor and simple_secure_chat roles — M4 role modules complete)
 
 - `src/roles/sensor_mesh.blood`: `SensorMesh` (MeshHooks + HostServices + `SensorCli` CommonCliCallbacks

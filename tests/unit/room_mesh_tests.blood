@@ -11,15 +11,15 @@ namespace meshblood.tests;
 
 // ── test doubles ─────────────────────────────────────────────────────────────
 
-@derive(Copy)
 priv struct RmTestBoard {
+    pub attached_prefs: Option<str>,
     pub adc: f32,
     pub batt_mv: u16,
     pub temp: f32,
 }
 
 pub fn RmTestBoard.new() -> RmTestBoard {
-    RmTestBoard { adc: 0.0f32, batt_mv: 4200u16, temp: 25.0f32 }
+    RmTestBoard { attached_prefs: Option.None, adc: 0.0f32, batt_mv: 4200u16, temp: 25.0f32 }
 }
 
 impl meshblood.core.StatsBoard for RmTestBoard {
@@ -28,6 +28,10 @@ impl meshblood.core.StatsBoard for RmTestBoard {
 
 impl meshblood.core.RoomBoard for RmTestBoard {
     fn get_mcu_temperature(b: Self) -> f32 { b.temp }
+    fn attach_dynamic_prefs(mut b: Self, prefs: str) -> bool {
+        b.attached_prefs = Option.Some(prefs.clone())
+        true
+    }
 }
 
 impl meshblood.core.CliBoard for RmTestBoard {
@@ -1037,6 +1041,16 @@ test "room: prefs and identity persist across begin" {
     rig.role.self_id = rm_self_id()
     assert(meshblood.core.RoomMesh.load_identity(mut rig.role))
     assert(rig.role.self_id.pub_key[0u64] == 0x77u8)
+}
+
+test "room: begin attaches the reloaded custom prefs to the board" {
+    let rig = rm_rig()
+    assert(rig.role.prefs.custom.set_by_key("sample", "7"))
+    assert(meshblood.core.CommonCli.save_prefs(mut rig.role.prefs, mut rig.role.fs))
+    rig.role.prefs.custom.config = ""
+    meshblood.core.RoomMesh.begin(mut rig.role)
+    let attached: str = rig.role.board.attached_prefs ?? ""
+    assert(attached == "{sample:\"7\"}")
 }
 
 test "room: forwarding policy, peer path storage and encoded ACK processing" {

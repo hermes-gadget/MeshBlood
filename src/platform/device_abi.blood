@@ -31,5 +31,8 @@ extern service DeviceAbi {
     fn delay_us(us: u32) = "mb_delay_us";
     fn spi_init(sclk: u32, mosi: u32, miso: u32, cs: u32, hz: u32) -> i32 = "mb_spi_init";
     fn spi_xfer(@ptr tx: [u8], @ptr rx: [u8], len: u32) -> i32 = "mb_spi_xfer";
+    fn i2c_init(sda: u32, scl: u32, hz: u32, addr: u32) -> i32 = "mb_i2c_init";
+    fn i2c_probe() -> i32 = "mb_i2c_probe";
+    fn i2c_write(@ptr data: [u8], len: u32) -> i32 = "mb_i2c_write";
     fn reboot() = "mb_reboot"
 }

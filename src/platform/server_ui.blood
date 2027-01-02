@@ -1,0 +1,173 @@
+namespace meshblood.platform;
+
+// Heltec V4 server UI task: upstream src/helpers/ui/server/UITask.{h,cpp} over
+// BaseUITask.{h,cpp}. Shared by the repeater, room server and sensor shells
+// (main.cpp constructs one UITask with the role label and calls begin() then
+// loop() every pass). The task state is host-testable; the shell supplies the
+// display driver, the node prefs and the clock, reads the user button through
+// MomentaryButton, and acts on the returned power-off decision.
+
+pub const SERVER_UI_AUTO_OFF_MILLIS: u32 = 20000u32
+pub const SERVER_UI_BOOT_SCREEN_MILLIS: u32 = 4000u32
+pub const SERVER_UI_POWEROFF_DELAY: u32 = 3000u32
+
+// 'meshcore', 128x13px boot logo from upstream server/UITask.cpp.
+priv const MESHCORE_LOGO: [u8; 208] = [
+    0x3cu8, 0x01u8, 0xe3u8, 0xffu8, 0xc7u8, 0xffu8, 0x8fu8, 0x03u8, 0x87u8, 0xfeu8, 0x1fu8, 0xfeu8, 0x1fu8, 0xfeu8, 0x1fu8, 0xfeu8,
+    0x3cu8, 0x03u8, 0xe3u8, 0xffu8, 0xc7u8, 0xffu8, 0x8eu8, 0x03u8, 0x8fu8, 0xfeu8, 0x3fu8, 0xfeu8, 0x1fu8, 0xffu8, 0x1fu8, 0xfeu8,
+    0x3eu8, 0x03u8, 0xc3u8, 0xffu8, 0x8fu8, 0xffu8, 0x0eu8, 0x07u8, 0x8fu8, 0xfeu8, 0x7fu8, 0xfeu8, 0x1fu8, 0xffu8, 0x1fu8, 0xfcu8,
+    0x3eu8, 0x07u8, 0xc7u8, 0x80u8, 0x0eu8, 0x00u8, 0x0eu8, 0x07u8, 0x9eu8, 0x00u8, 0x78u8, 0x0eu8, 0x3cu8, 0x0fu8, 0x1cu8, 0x00u8,
+    0x3eu8, 0x0fu8, 0xc7u8, 0x80u8, 0x1eu8, 0x00u8, 0x0eu8, 0x07u8, 0x1eu8, 0x00u8, 0x70u8, 0x0eu8, 0x38u8, 0x0fu8, 0x3cu8, 0x00u8,
+    0x7fu8, 0x0fu8, 0xc7u8, 0xfeu8, 0x1fu8, 0xfcu8, 0x1fu8, 0xffu8, 0x1cu8, 0x00u8, 0x70u8, 0x0eu8, 0x38u8, 0x0eu8, 0x3fu8, 0xf8u8,
+    0x7fu8, 0x1fu8, 0xc7u8, 0xfeu8, 0x0fu8, 0xffu8, 0x1fu8, 0xffu8, 0x1cu8, 0x00u8, 0xf0u8, 0x0eu8, 0x38u8, 0x0eu8, 0x3fu8, 0xf8u8,
+    0x7fu8, 0x3fu8, 0xc7u8, 0xfeu8, 0x0fu8, 0xffu8, 0x1fu8, 0xffu8, 0x1cu8, 0x00u8, 0xf0u8, 0x1eu8, 0x3fu8, 0xfeu8, 0x3fu8, 0xf0u8,
+    0x77u8, 0x3bu8, 0x87u8, 0x00u8, 0x00u8, 0x07u8, 0x1cu8, 0x0fu8, 0x3cu8, 0x00u8, 0xe0u8, 0x1cu8, 0x7fu8, 0xfcu8, 0x38u8, 0x00u8,
+    0x77u8, 0xfbu8, 0x8fu8, 0x00u8, 0x00u8, 0x07u8, 0x1cu8, 0x0fu8, 0x3cu8, 0x00u8, 0xe0u8, 0x1cu8, 0x7fu8, 0xf8u8, 0x38u8, 0x00u8,
+    0x73u8, 0xf3u8, 0x8fu8, 0xffu8, 0x0fu8, 0xffu8, 0x1cu8, 0x0eu8, 0x3fu8, 0xf8u8, 0xffu8, 0xfcu8, 0x70u8, 0x78u8, 0x7fu8, 0xf8u8,
+    0xe3u8, 0xe3u8, 0x8fu8, 0xffu8, 0x1fu8, 0xfeu8, 0x3cu8, 0x0eu8, 0x3fu8, 0xf8u8, 0xffu8, 0xfcu8, 0x70u8, 0x3cu8, 0x7fu8, 0xf8u8,
+    0xe3u8, 0xe3u8, 0x8fu8, 0xffu8, 0x1fu8, 0xfcu8, 0x3cu8, 0x0eu8, 0x1fu8, 0xf8u8, 0xffu8, 0xf8u8, 0x70u8, 0x3cu8, 0x7fu8, 0xf8u8
+]
+
+// UITask members plus BaseUITask's _next_refresh / _auto_off.
+pub struct ServerUi {
+    pub next_refresh: u32,
+    pub auto_off: u32,
+    pub started_at: u32,
+    pub powering_off_at: u32,
+    pub prev_btn_state: i32,
+    pub version_info: str,
+    pub role_label: str
+}
+
+pub fn ServerUi.new() -> ServerUi {
+    ServerUi {
+        next_refresh: 0u32, auto_off: 0u32, started_at: 0u32, powering_off_at: 0u32,
+        prev_btn_state: 1i32, version_info: "", role_label: ""
+    }
+}
+
+priv fn server_ui_cstr(buf: [u8]) -> str {
+    let n: u64 = 0u64
+    while n < buf.len() && buf[n] != 0u8 {
+        n += 1u64
+    }
+    std.text.from_utf8_slice(buf[0u64..n]) ?? ""
+}
+
+// C printf "%0<width>.<decimals>f" for the positive radio values the UI prints.
+// std.text.push_f32_ties_even gives the digits; zero padding is added in front.
+pub fn server_ui_fmt_f32(v: f32, decimals: u8, width: u32) -> str {
+    let t: str = ""
+    std.text.push_f32_ties_even(mut t, v, decimals)
+    let out: str = t
+    while out.len() < width.to_u64() {
+        out = "0$out"
+    }
+    out
+}
+
+// UITask::begin: version_info strips a dash suffix from the firmware version
+// ("v1.2.3-abcdef" -> "v1.2.3 (date)"), arms the 20 s auto-off and turns the
+// display on. The caller runs user_btn.begin() (MomentaryButton.begin).
+pub fn server_ui_begin<D: meshblood.core.DisplayDriver>(mut ui: ServerUi, mut d: D, build_date: str, firmware_version: str, role_label: str, now: u32) {
+    ui.prev_btn_state = 1i32
+    ui.auto_off = now.wrapping_add(SERVER_UI_AUTO_OFF_MILLIS)
+    ui.started_at = now
+    d.turn_on()
+    let version: str = firmware_version.clone()
+    let di: u64 = 0u64
+    let dash: i64 = 0i64 - 1i64
+    while di < version.len() {
+        if dash < 0i64 && version.byte(di) == 45u8 {
+            dash = di.to_i64()
+        }
+        di += 1u64
+    }
+    if dash >= 0i64 {
+        version = firmware_version[0u64..dash.to_u64()].clone()
+    }
+    ui.version_info = "$version ($build_date)"
+    ui.role_label = role_label.clone()
+}
+
+// UITask::renderCurrScreen: boot screen for the first 4 s, the "Turning OFF"
+// screen while a power-off is armed, otherwise node name / freq / sf / bw / cr.
+// Returns the refresh interval (1000 ms).
+pub fn server_ui_render<D: meshblood.core.DisplayDriver>(ui: ServerUi, mut d: D, prefs: meshblood.core.CliNodePrefs, now: u32) -> i64 {
+    if now < ui.started_at.wrapping_add(SERVER_UI_BOOT_SCREEN_MILLIS) {
+        let w: i32 = d.width()
+        d.set_color(meshblood.core.UI_CORP_BLUE)
+        let lx: i32 = (w - 128i32) / 2i32
+        d.draw_xbm(lx, 3i32, MESHCORE_LOGO, 128i32, 13i32)
+        d.set_color(meshblood.core.UI_PRIMARY_TXT)
+        d.set_text_size(1i32)
+        meshblood.core.draw_text_centered(mut d, w / 2i32, 22i32, "https://meshcore.io")
+        d.set_text_size(1i32)
+        meshblood.core.draw_text_centered(mut d, w / 2i32, 35i32, ui.version_info)
+        meshblood.core.draw_text_centered(mut d, w / 2i32, 48i32, ui.role_label)
+        return 1000i64
+    }
+    if ui.powering_off_at > 0u32 {
+        let w: i32 = d.width()
+        d.set_color(meshblood.core.UI_CORP_BLUE)
+        let lx: i32 = (w - 128i32) / 2i32
+        d.draw_xbm(lx, 3i32, MESHCORE_LOGO, 128i32, 13i32)
+        d.set_color(meshblood.core.UI_PRIMARY_TXT)
+        d.set_text_size(1i32)
+        meshblood.core.draw_text_centered(mut d, w / 2i32, 22i32, "https://meshcore.io")
+        let poff: str = "Turning OFF"
+        let poff_w: i32 = d.get_text_width(poff).to_i32()
+        d.set_cursor((w - poff_w) / 2i32, 48i32)
+        meshblood.core.draw_text_centered(mut d, w / 2i32, 48i32, poff)
+        return 1000i64
+    }
+    let radio: meshblood.core.RadioPrefs = prefs.custom.fallback.values
+    d.set_cursor(0i32, 0i32)
+    d.set_text_size(1i32)
+    d.set_color(meshblood.core.UI_PRIMARY_TXT)
+    d.print(server_ui_cstr(prefs.node_name))
+    d.set_cursor(0i32, 20i32)
+    let freq_s: str = server_ui_fmt_f32(radio.freq, 3u8, 6u32)
+    d.print("FREQ: $freq_s SF${radio.sf.to_u32()}")
+    d.set_cursor(0i32, 30i32)
+    let bw_s: str = server_ui_fmt_f32(radio.bw, 2u8, 3u32)
+    d.print("BW: $bw_s CR: ${radio.cr.to_u32()}")
+    1000i64
+}
+
+// BaseUITask::loop: when the display is on, redraw at the current interval and
+// turn the panel off once the auto-off time passes (strict >).
+pub fn server_ui_base_loop<D: meshblood.core.DisplayDriver>(mut ui: ServerUi, mut d: D, prefs: meshblood.core.CliNodePrefs, now: u32) {
+    if d.is_on() {
+        if now >= ui.next_refresh {
+            d.start_frame(meshblood.core.UI_WINDOW_BKG)
+            let interval: i64 = server_ui_render(ui, mut d, prefs, now)
+            d.end_frame()
+            ui.next_refresh = now.wrapping_add(interval.to_u32())
+        }
+        if now > ui.auto_off {
+            d.turn_off()
+        }
+    }
+}
+
+// UITask::loop. button_event is the MomentaryButton.check() result for this
+// pass (0 when no pin is bound). A click wakes the panel and extends auto-off;
+// a long press arms the 3 s power-off screen. Returns true when the power-off
+// timer expires (the caller calls the board power-off then, as upstream does).
+pub fn server_ui_loop<D: meshblood.core.DisplayDriver>(mut ui: ServerUi, mut d: D, prefs: meshblood.core.CliNodePrefs, button_event: i32, now: u32) -> bool {
+    if button_event == meshblood.core.BUTTON_EVENT_CLICK {
+        if !d.is_on() {
+            d.turn_on()
+        }
+        ui.auto_off = now.wrapping_add(SERVER_UI_AUTO_OFF_MILLIS)
+    } else if button_event == meshblood.core.BUTTON_EVENT_LONG_PRESS {
+        d.turn_on()
+        ui.powering_off_at = now.wrapping_add(SERVER_UI_POWEROFF_DELAY)
+    }
+    server_ui_base_loop(mut ui, mut d, prefs, now)
+    if ui.powering_off_at > 0u32 && now > ui.powering_off_at {
+        return true
+    }
+    false
+}

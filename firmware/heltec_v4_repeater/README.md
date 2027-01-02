@@ -12,8 +12,11 @@ equivalent RTC, ESP32 reset-reason strings). Preferences (`/prefs.json`),
 identity (`/identity/_main.id`) and the other role files persist in NVS.
 
 **RF transmit stays refused** — `DeviceRadio.start_send_raw` returns false, so
-`advert` and any forwarding never reach the air. No Ethernet, GPS, Wi-Fi, BLE,
-display, sensor drivers or bridge is bound; power saving's deep sleep is a
+`advert` and any forwarding never reach the air. The SSD1306 OLED (I2C 17/18, reset 21,
+address 0x3C) is bound with the server UI task (boot screen, node name/FREQ/SF/BW/CR
+screen, 20 s auto-off, GPIO0 user button click wake / 1000 ms long-press screen
+hand-off; the button actions are host-tested but were not physically pressed). No
+Ethernet, GPS, Wi-Fi, BLE, sensor drivers or bridge is bound; power saving's deep sleep is a
 blocking wait in this build (the receiver keeps listening); `power off` records
 the request and parks the shell (no battery-latched cutoff is wired).
 

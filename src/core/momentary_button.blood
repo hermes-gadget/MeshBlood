@@ -1,0 +1,163 @@
+// MeshBlood translation of upstream MeshCore src/helpers/ui/MomentaryButton.h/.cpp.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+//
+// Pure state machine: the caller supplies the raw digital level (`digitalRead`)
+// and the millisecond clock, so the click/long-press/multi-click logic is
+// host-testable. `begin` programs the pin mode through DeviceAbi (the one
+// hardware call). The 3-argument analog-threshold constructor and its
+// `analogRead(pin) < threshold` branch are deferred: no board in the pinned
+// Heltec V4 envs uses it (the only Heltec V4 construction is
+// `MomentaryButton(PIN_USER_BTN, 1000, true)`).
+namespace meshblood.core;
+
+pub const BUTTON_EVENT_NONE: i32 = 0i32
+pub const BUTTON_EVENT_CLICK: i32 = 1i32
+pub const BUTTON_EVENT_LONG_PRESS: i32 = 2i32
+pub const BUTTON_EVENT_DOUBLE_CLICK: i32 = 3i32
+pub const BUTTON_EVENT_TRIPLE_CLICK: i32 = 4i32
+
+pub const MOMENTARY_MULTI_CLICK_WINDOW_MS: u32 = 280u32
+
+// Constructor flags (reverse = active-low; pull = internal pull-up when reverse;
+// multiclick = 280 ms multi-click window). A struct keeps call sites readable.
+@derive(Copy)
+pub struct MomentaryButtonFlags {
+    pub reverse: bool,
+    pub pull: bool,
+    pub multiclick: bool
+}
+
+@derive(Copy)
+pub struct MomentaryButton {
+    pub pin: i32,
+    pub prev: i32,               // HIGH (1) when _reverse, else LOW (0)
+    pub cancel: i32,
+    pub reverse: bool,
+    pub pull: bool,
+    pub long_millis: i32,
+    pub threshold: i32,          // analog mode; 0 = digital
+    pub down_at: u32,
+    pub click_count: u8,
+    pub last_click_time: u32,
+    pub multi_click_window: u32,
+    pub pending_click: bool
+}
+
+// Upstream 5-argument constructor (pin, long_press_millis, reverse, pulldownup, multiclick).
+pub fn MomentaryButton.new(pin: i32, long_press_millis: i32, flags: MomentaryButtonFlags) -> MomentaryButton {
+    MomentaryButton {
+        pin: pin,
+        prev: if flags.reverse { 1i32 } else { 0i32 },
+        cancel: 0i32,
+        reverse: flags.reverse,
+        pull: flags.pull,
+        long_millis: long_press_millis,
+        threshold: 0i32,
+        down_at: 0u32,
+        click_count: 0u8,
+        last_click_time: 0u32,
+        multi_click_window: if flags.multiclick { MOMENTARY_MULTI_CLICK_WINDOW_MS } else { 0u32 },
+        pending_click: false
+    }
+}
+
+// Upstream `MomentaryButton::begin()`: pinMode(pin, pull ? (reverse ? INPUT_PULLUP : INPUT_PULLDOWN)
+// : INPUT). DeviceAbi.gpio_mode: 0 = input, 2 = input with pull-up; a requested pull-down
+// is not representable in the shim's mode set and stays a plain input (documented limit).
+pub fn MomentaryButton.begin(mut b: MomentaryButton) needs { meshblood.platform.DeviceAbi } {
+    if b.pin >= 0i32 && b.threshold == 0i32 {
+        let mode: u32 = if b.pull && b.reverse { 2u32 } else { 0u32 }
+        let _ = meshblood.platform.DeviceAbi.gpio_mode(b.pin.to_u32(), mode)
+    }
+}
+
+// Upstream `MomentaryButton::isPressed(int level) const` (digital path).
+pub fn MomentaryButton.is_pressed_level(b: MomentaryButton, level: i32) -> bool {
+    if b.threshold > 0i32 { return level != 0i32 }
+    if b.reverse { level == 0i32 } else { level != 0i32 }
+}
+
+// Upstream `MomentaryButton::isPressed() const` for the digital path.
+pub fn MomentaryButton.is_pressed(b: MomentaryButton, raw_level: i32) -> bool {
+    MomentaryButton.is_pressed_level(b, raw_level)
+}
+
+// Upstream `MomentaryButton::cancelClick()`.
+pub fn MomentaryButton.cancel_click(mut b: MomentaryButton) {
+    b.cancel = 1i32
+    b.down_at = 0u32
+    b.click_count = 0u8
+    b.last_click_time = 0u32
+    b.pending_click = false
+}
+
+// Upstream `MomentaryButton::check(bool repeat_click)`: one call per pass with the
+// current raw digital level and the 32-bit millisecond clock.
+pub fn MomentaryButton.check(mut b: MomentaryButton, raw_level: i32, now: u32, repeat_click: bool) -> i32 {
+    if b.pin < 0i32 { return BUTTON_EVENT_NONE }
+    let event: i32 = BUTTON_EVENT_NONE
+    let btn: i32 = raw_level
+    if btn != b.prev {
+        if MomentaryButton.is_pressed_level(b, btn) {
+            b.down_at = now
+        } else {
+            // button UP
+            if b.long_millis > 0i32 {
+                if b.down_at > 0u32 && now.wrapping_sub(b.down_at) < b.long_millis.to_u32() {
+                    b.click_count += 1u8
+                    b.last_click_time = now
+                    b.pending_click = true
+                }
+            } else {
+                b.click_count += 1u8
+                b.last_click_time = now
+                b.pending_click = true
+            }
+            if event == BUTTON_EVENT_CLICK && b.cancel != 0i32 {
+                event = BUTTON_EVENT_NONE
+                b.click_count = 0u8
+                b.last_click_time = 0u32
+                b.pending_click = false
+            }
+            b.down_at = 0u32
+        }
+        b.prev = btn
+    }
+    if !MomentaryButton.is_pressed_level(b, btn) && b.cancel != 0i32 {
+        b.cancel = 0i32
+    }
+    if b.long_millis > 0i32 && b.down_at > 0u32 && now.wrapping_sub(b.down_at) >= b.long_millis.to_u32() {
+        if b.pending_click {
+            MomentaryButton.cancel_click(mut b)
+        } else {
+            event = BUTTON_EVENT_LONG_PRESS
+            b.down_at = 0u32
+            b.click_count = 0u8
+            b.last_click_time = 0u32
+            b.pending_click = false
+        }
+    }
+    if b.down_at > 0u32 && repeat_click {
+        let diff: u32 = now.wrapping_sub(b.down_at)
+        if diff >= 700u32 { event = BUTTON_EVENT_CLICK }
+    }
+    if b.pending_click && now.wrapping_sub(b.last_click_time) >= b.multi_click_window {
+        if b.down_at > 0u32 {
+            // still pressed - wait for button release before processing clicks
+            return event
+        }
+        if b.click_count == 1u8 {
+            event = BUTTON_EVENT_CLICK
+        } else if b.click_count == 2u8 {
+            event = BUTTON_EVENT_DOUBLE_CLICK
+        } else if b.click_count == 3u8 {
+            event = BUTTON_EVENT_TRIPLE_CLICK
+        } else {
+            event = BUTTON_EVENT_TRIPLE_CLICK
+        }
+        b.click_count = 0u8
+        b.last_click_time = 0u32
+        b.pending_click = false
+    }
+    event
+}

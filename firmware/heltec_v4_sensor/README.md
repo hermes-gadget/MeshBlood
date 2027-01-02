@@ -1,8 +1,8 @@
 # Heltec V4 sensor firmware (M5 slice 9)
 
 **EXPERIMENTAL — NOT FOR DAILY USE.** Blood-authored MeshBlood sensor firmware for
-the Heltec WiFi LoRa 32 V4 (heltec_v4_sensor env minus the OLED UI task:
-ADVERT_NAME "Heltec v4 Sensor", ADMIN_PASSWORD "password"). Boots the
+the Heltec WiFi LoRa 32 V4 (heltec_v4_sensor env: ADVERT_NAME "Heltec v4 Sensor",
+ADMIN_PASSWORD "password", SSD1306 OLED with the server UI task). Boots the
 `simple_sensor` role with `SensorAppState` (battery time series, low/critical
 battery triggers, the `magic` custom command) — sensor CLI, ACL, region map,
 telemetry and alert queue, and the 16 s zero-hop boot advert — with the SX1262
@@ -12,8 +12,10 @@ ADC, MCU temperature, KCT8103L FEM rxgain, RTC, reset-reason strings).
 Preferences, identity, ACL, regions and packet log persist in NVS.
 
 **RF transmit stays refused** — adverts and alert/telemetry pushes never reach
-the air. No display UI (`display_class` false), Ethernet, GPS, Wi-Fi, BLE or
-sensor drivers are bound (the `io` command reads the MainBoard default 0).
+the air. The SSD1306 OLED shows the server UI screens (boot screen, node name/FREQ/SF/
+BW/CR, 20 s auto-off, GPIO0 user button click/long-press handling that is host-tested
+only). No Ethernet, GPS, Wi-Fi, BLE or sensor drivers are bound (the `io` command reads
+the MainBoard default 0).
 
 Build from the MeshBlood repository root:
 

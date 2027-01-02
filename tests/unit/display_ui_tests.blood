@@ -1,0 +1,298 @@
+// Host tests for the Heltec V4 display stack: the DisplayDriver helpers, the
+// SSD1306 frame-buffer driver (Adafruit_GFX classic font parity), the
+// MomentaryButton state machine and the server UI task (server/UITask.cpp).
+namespace meshblood.tests;
+
+fn ui_test_prefs(name: str) -> meshblood.core.CliNodePrefs {
+    let p: meshblood.core.CliNodePrefs = meshblood.core.CliNodePrefs.new(false)
+    meshblood.core.str_helper_strncpy(mut p.node_name, name)
+    let radio: meshblood.core.RadioPrefs = p.custom.fallback.values
+    radio.freq = 915.0f32
+    radio.bw = 250.0f32
+    radio.sf = 10u8
+    radio.cr = 5u8
+    p.custom.fallback.values = radio
+    p
+}
+
+test "display: ssd1306 starts off, power state follows turn_on/turn_off" {
+    let d: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    assert !meshblood.core.DisplayDriver.is_on(d)
+    assert !d.panel_on && !d.dirty
+    assert meshblood.core.DisplayDriver.width(d) == 128i32
+    assert meshblood.core.DisplayDriver.height(d) == 64i32
+    assert meshblood.core.DisplayDriver.get_text_width(d, "AB") == 12u16
+    meshblood.core.DisplayDriver.turn_on(mut d)
+    assert meshblood.core.DisplayDriver.is_on(d) && !d.panel_on
+    meshblood.core.DisplayDriver.set_text_size(mut d, 2i32)
+    assert meshblood.core.DisplayDriver.get_text_width(d, "AB") == 24u16
+    meshblood.core.DisplayDriver.turn_off(mut d)
+    assert !meshblood.core.DisplayDriver.is_on(d)
+}
+
+test "display: ssd1306 draws the classic font glyph at size 1" {
+    let d: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    meshblood.core.DisplayDriver.start_frame(mut d, 0u16)
+    meshblood.core.DisplayDriver.set_cursor(mut d, 0i32, 0i32)
+    meshblood.core.DisplayDriver.print(mut d, "A")
+    // 'A' = columns 0x7C,0x12,0x11,0x12,0x7C (LSB = top row); x=5 is the empty advance column.
+    assert d.buf[0u64] == 0x7Cu8
+    assert d.buf[1u64] == 0x12u8
+    assert d.buf[2u64] == 0x11u8
+    assert d.buf[3u64] == 0x12u8
+    assert d.buf[4u64] == 0x7Cu8
+    assert d.buf[5u64] == 0x00u8
+    assert d.buf[128u64] == 0x00u8
+    assert d.cursor_x == 6i32 && d.cursor_y == 0i32
+}
+
+test "display: ssd1306 scales glyphs by text size in both axes" {
+    let d: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    meshblood.core.DisplayDriver.start_frame(mut d, 0u16)
+    meshblood.core.DisplayDriver.set_text_size(mut d, 2i32)
+    meshblood.core.DisplayDriver.set_cursor(mut d, 0i32, 0i32)
+    meshblood.core.DisplayDriver.print(mut d, "A")
+    // c0 0x7C (rows 2..6) doubled: page0 rows 4..7 (0xF0), page1 rows 8..13 (0x3F)
+    assert d.buf[0u64] == 0xF0u8
+    assert d.buf[1u64] == 0xF0u8
+    // c1 0x12 (rows 1,4) doubled: page0 rows 2,3 (0x0C), page1 rows 8,9 (0x03)
+    assert d.buf[2u64] == 0x0Cu8
+    assert d.buf[3u64] == 0x0Cu8
+    assert d.buf[128u64] == 0x3Fu8
+    assert d.buf[129u64] == 0x3Fu8
+    assert d.buf[130u64] == 0x03u8
+    assert d.cursor_x == 12i32
+}
+
+test "display: newline and right-edge wrap advance the cursor like Adafruit write()" {
+    let d: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    meshblood.core.DisplayDriver.start_frame(mut d, 0u16)
+    meshblood.core.DisplayDriver.set_cursor(mut d, 122i32, 0i32)
+    meshblood.core.DisplayDriver.print(mut d, "AB")
+    // 122 + 6 = 128 not > 128: 'A' at 122..126; then 128 + 6 > 128 wraps 'B' to (0, 8)
+    assert d.buf[122u64] == 0x7Cu8
+    assert d.buf[123u64] == 0x12u8
+    assert d.buf[126u64] == 0x7Cu8
+    assert d.buf[127u64] == 0x00u8
+    assert d.buf[128u64] == 0x7Fu8    // 'B' column 0 = 0x7F
+    assert d.cursor_x == 6i32 && d.cursor_y == 8i32
+    meshblood.core.DisplayDriver.set_cursor(mut d, 0i32, 20i32)
+    meshblood.core.DisplayDriver.print(mut d, "A\nB")
+    // 'A' at y=20 (c0 rows 2..6 -> page2 bits 6,7 = 0xC0; page3 bits 0..2 = 0x07),
+    // newline -> y=28, 'B' (c0 0x7F rows 0..6) at y=28 merges into page3 (0xF7) + page4 bits 0..2
+    assert d.buf[2u64 * 128u64] == 0xC0u8
+    assert d.buf[3u64 * 128u64] == 0xF7u8
+    assert d.buf[4u64 * 128u64] == 0x07u8
+    assert d.cursor_x == 6i32 && d.cursor_y == 28i32
+}
+
+test "display: fill_rect, draw_rect and draw_xbm hit the expected pixels" {
+    let d: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    meshblood.core.DisplayDriver.start_frame(mut d, 0u16)
+    meshblood.core.DisplayDriver.fill_rect(mut d, 10i32, 0i32, 3i32, 8i32)
+    assert d.buf[9u64] == 0x00u8 && d.buf[10u64] == 0xFFu8 && d.buf[12u64] == 0xFFu8 && d.buf[13u64] == 0x00u8
+    // clipping: negative origin keeps the in-bounds part
+    meshblood.core.DisplayDriver.clear(mut d)
+    meshblood.core.DisplayDriver.fill_rect(mut d, -2i32, 0i32, 4i32, 8i32)
+    assert d.buf[0u64] == 0xFFu8 && d.buf[1u64] == 0xFFu8 && d.buf[2u64] == 0x00u8
+    // draw_rect 10x10 outline at (20,20): y=20..29, x=20..29
+    meshblood.core.DisplayDriver.clear(mut d)
+    meshblood.core.DisplayDriver.set_color(mut d, 1u16)
+    meshblood.core.DisplayDriver.draw_rect(mut d, 20i32, 20i32, 10i32, 10i32)
+    // top line y=20 -> page 2 bit 4 at x=21..28; x=29 is the right line (0xF0)
+    assert d.buf[2u64 * 128u64 + 21u64] == 0x10u8
+    assert d.buf[2u64 * 128u64 + 28u64] == 0x10u8
+    assert d.buf[2u64 * 128u64 + 29u64] == 0xF0u8
+    assert d.buf[2u64 * 128u64 + 30u64] == 0x00u8
+    // left line x=20 y=20..29: page2 bits 4..7 (0xF0) and page3 bits 0..5 (0x3F)
+    assert d.buf[2u64 * 128u64 + 20u64] == 0xF0u8
+    assert d.buf[3u64 * 128u64 + 20u64] == 0x3Fu8
+    // bottom line y=29 -> page 3 bit 5 at x=21..28
+    assert d.buf[3u64 * 128u64 + 21u64] == 0x20u8
+    assert d.buf[3u64 * 128u64 + 28u64] == 0x20u8
+    // bitmap: 8x8 with one bit per row (0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01) diagonal
+    meshblood.core.DisplayDriver.clear(mut d)
+    let diag: [u8; 8] = [0x80u8, 0x40u8, 0x20u8, 0x10u8, 0x08u8, 0x04u8, 0x02u8, 0x01u8]
+    meshblood.core.DisplayDriver.draw_xbm(mut d, 0i32, 0i32, diag, 8i32, 8i32)
+    assert d.buf[0u64] == 0x01u8      // (0,0)
+    assert d.buf[1u64] == 0x02u8      // (1,1)
+    assert d.buf[2u64] == 0x04u8
+    assert d.buf[7u64] == 0x80u8      // (7,7)
+}
+
+test "display: frame flags and defaults follow SSD1306Display" {
+    let d: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    meshblood.core.DisplayDriver.set_color(mut d, 0u16)
+    meshblood.core.DisplayDriver.set_text_size(mut d, 3i32)
+    meshblood.core.DisplayDriver.start_frame(mut d, 1u16)
+    assert d.color == 1u16 && d.text_size == 1i32 && d.cp437 && !d.dirty
+    meshblood.core.DisplayDriver.print(mut d, "Z")
+    assert !d.dirty
+    meshblood.core.DisplayDriver.end_frame(mut d)
+    assert d.dirty
+    meshblood.core.DisplayDriver.clear(mut d)
+    assert d.dirty && d.buf[0u64] == 0u8
+}
+
+test "display: draw_text_centered centres the text on the screen" {
+    let d: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    meshblood.core.DisplayDriver.start_frame(mut d, 0u16)
+    meshblood.core.draw_text_centered(mut d, 64i32, 0i32, "AB")
+    assert d.cursor_x == 70i32 && d.cursor_y == 0i32   // started at 58, advanced 12
+    // first glyph column 0 'A' = 0x7C at x=58
+    assert d.buf[58u64] == 0x7Cu8
+}
+
+test "button: reverse momentary click fires after the multi-click window" {
+    let b: meshblood.core.MomentaryButton = meshblood.core.MomentaryButton.new(0i32, 1000i32, meshblood.core.MomentaryButtonFlags { reverse: true, pull: false, multiclick: true })
+    assert b.prev == 1i32 && b.multi_click_window == 280u32
+    // idle high
+    assert meshblood.core.MomentaryButton.check(mut b, 1i32, 1000u32, false) == 0i32
+    // press at 1000, release at 1200
+    assert meshblood.core.MomentaryButton.check(mut b, 0i32, 1000u32, false) == 0i32
+    assert b.down_at == 1000u32
+    assert meshblood.core.MomentaryButton.check(mut b, 1i32, 1200u32, false) == 0i32
+    assert b.pending_click && b.click_count == 1u8 && b.down_at == 0u32
+    assert meshblood.core.MomentaryButton.check(mut b, 1i32, 1400u32, false) == 0i32
+    assert meshblood.core.MomentaryButton.check(mut b, 1i32, 1480u32, false) == meshblood.core.BUTTON_EVENT_CLICK
+    assert !b.pending_click && b.click_count == 0u8
+}
+
+test "button: long press fires at the threshold and suppresses a pending click" {
+    let b: meshblood.core.MomentaryButton = meshblood.core.MomentaryButton.new(0i32, 1000i32, meshblood.core.MomentaryButtonFlags { reverse: true, pull: false, multiclick: true })
+    assert meshblood.core.MomentaryButton.check(mut b, 0i32, 1000u32, false) == 0i32
+    assert meshblood.core.MomentaryButton.check(mut b, 0i32, 1999u32, false) == 0i32
+    assert meshblood.core.MomentaryButton.check(mut b, 0i32, 2000u32, false) == meshblood.core.BUTTON_EVENT_LONG_PRESS
+    assert b.down_at == 0u32
+    // pending click + re-press reaching the threshold cancels the click
+    let c: meshblood.core.MomentaryButton = meshblood.core.MomentaryButton.new(0i32, 1000i32, meshblood.core.MomentaryButtonFlags { reverse: true, pull: false, multiclick: true })
+    assert meshblood.core.MomentaryButton.check(mut c, 0i32, 1000u32, false) == 0i32
+    assert meshblood.core.MomentaryButton.check(mut c, 1i32, 1150u32, false) == 0i32
+    assert c.pending_click
+    assert meshblood.core.MomentaryButton.check(mut c, 0i32, 1200u32, false) == 0i32
+    assert meshblood.core.MomentaryButton.check(mut c, 0i32, 2200u32, false) == 0i32
+    assert !c.pending_click && c.click_count == 0u8 && c.down_at == 0u32
+}
+
+test "button: double and triple clicks and the repeat flag" {
+    let b: meshblood.core.MomentaryButton = meshblood.core.MomentaryButton.new(0i32, 1000i32, meshblood.core.MomentaryButtonFlags { reverse: true, pull: false, multiclick: true })
+    // two clicks
+    let _ = meshblood.core.MomentaryButton.check(mut b, 0i32, 1000u32, false)
+    let _ = meshblood.core.MomentaryButton.check(mut b, 1i32, 1100u32, false)
+    let _ = meshblood.core.MomentaryButton.check(mut b, 0i32, 1200u32, false)
+    let _ = meshblood.core.MomentaryButton.check(mut b, 1i32, 1300u32, false)
+    assert meshblood.core.MomentaryButton.check(mut b, 1i32, 1580u32, false) == meshblood.core.BUTTON_EVENT_DOUBLE_CLICK
+    // four clicks clamp to triple
+    let _ = meshblood.core.MomentaryButton.check(mut b, 0i32, 2000u32, false)
+    let _ = meshblood.core.MomentaryButton.check(mut b, 1i32, 2050u32, false)
+    let _ = meshblood.core.MomentaryButton.check(mut b, 0i32, 2100u32, false)
+    let _ = meshblood.core.MomentaryButton.check(mut b, 1i32, 2150u32, false)
+    let _ = meshblood.core.MomentaryButton.check(mut b, 0i32, 2200u32, false)
+    let _ = meshblood.core.MomentaryButton.check(mut b, 1i32, 2250u32, false)
+    let _ = meshblood.core.MomentaryButton.check(mut b, 0i32, 2300u32, false)
+    let _ = meshblood.core.MomentaryButton.check(mut b, 1i32, 2350u32, false)
+    assert meshblood.core.MomentaryButton.check(mut b, 1i32, 2630u32, false) == meshblood.core.BUTTON_EVENT_TRIPLE_CLICK
+    // repeat_click: holding past 700 ms repeats CLICK
+    let r: meshblood.core.MomentaryButton = meshblood.core.MomentaryButton.new(0i32, 0i32, meshblood.core.MomentaryButtonFlags { reverse: true, pull: false, multiclick: true })
+    assert meshblood.core.MomentaryButton.check(mut r, 0i32, 1000u32, true) == 0i32
+    assert meshblood.core.MomentaryButton.check(mut r, 0i32, 1700u32, true) == meshblood.core.BUTTON_EVENT_CLICK
+    // pin < 0 never reports
+    let n: meshblood.core.MomentaryButton = meshblood.core.MomentaryButton.new(-1i32, 1000i32, meshblood.core.MomentaryButtonFlags { reverse: true, pull: false, multiclick: true })
+    assert meshblood.core.MomentaryButton.check(mut n, 0i32, 5000u32, true) == 0i32
+}
+
+test "server ui: begin builds the version info and arms auto-off" {
+    let d: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    let ui: meshblood.platform.ServerUi = meshblood.platform.ServerUi.new()
+    meshblood.platform.server_ui_begin(mut ui, mut d, "3 Dec 2026", "v1.19.0-abcdef", "< Repeater >", 500u32)
+    assert ui.version_info == "v1.19.0 (3 Dec 2026)"
+    assert ui.role_label == "< Repeater >"
+    assert ui.started_at == 500u32 && ui.auto_off == 20500u32
+    assert meshblood.core.DisplayDriver.is_on(d)
+    let ui2: meshblood.platform.ServerUi = meshblood.platform.ServerUi.new()
+    meshblood.platform.server_ui_begin(mut ui2, mut d, "3 Dec 2026", "v1.19.0", "< Sensor >", 10u32)
+    assert ui2.version_info == "v1.19.0 (3 Dec 2026)"
+}
+
+test "server ui: render formats frequencies and sizes like printf" {
+    assert meshblood.platform.server_ui_fmt_f32(915.0f32, 3u8, 6u32) == "915.000"
+    assert meshblood.platform.server_ui_fmt_f32(7.8f32, 3u8, 6u32) == "07.800"
+    assert meshblood.platform.server_ui_fmt_f32(250.0f32, 2u8, 3u32) == "250.00"
+    assert meshblood.platform.server_ui_fmt_f32(62.5f32, 2u8, 3u32) == "62.50"
+}
+
+test "server ui: boot screen frame hash matches the device capture" {
+    let prefs: meshblood.core.CliNodePrefs = ui_test_prefs("MB-RPT")
+    let d: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    let ui: meshblood.platform.ServerUi = meshblood.platform.ServerUi.new()
+    meshblood.platform.server_ui_begin(mut ui, mut d, "3 Dec 2026", "v1.19.0", "< Repeater >", 100u32)
+    meshblood.core.DisplayDriver.start_frame(mut d, meshblood.core.UI_WINDOW_BKG)
+    let interval: i64 = meshblood.platform.server_ui_render(ui, mut d, prefs, 200u32)
+    meshblood.core.DisplayDriver.end_frame(mut d)
+    assert interval == 1000i64
+    let h: u64 = meshblood.core.display_frame_hash(d.buf)
+    assert h == 6575351860994147116u64   // device MB:OLED boot capture
+    // boot screen pixel spot checks: logo starts at (0,3); x=2..5 are lit in row 0
+    assert d.buf[2u64] != 0u8
+}
+
+test "server ui: main screen frame hash matches the device capture" {
+    let prefs: meshblood.core.CliNodePrefs = ui_test_prefs("MB-RPT")
+    let d: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    let ui: meshblood.platform.ServerUi = meshblood.platform.ServerUi.new()
+    meshblood.platform.server_ui_begin(mut ui, mut d, "3 Dec 2026", "v1.19.0", "< Repeater >", 100u32)
+    meshblood.core.DisplayDriver.start_frame(mut d, meshblood.core.UI_WINDOW_BKG)
+    let _ = meshblood.platform.server_ui_render(ui, mut d, prefs, 5000u32)
+    meshblood.core.DisplayDriver.end_frame(mut d)
+    let h: u64 = meshblood.core.display_frame_hash(d.buf)
+    assert h == 2946537870994215481u64   // host value, confirmed against MB:OLED main capture
+    // name row at (0,0): first glyph drawn at x=0
+    assert d.buf[0u64] != 0u8
+}
+
+test "server ui: loop refreshes at the interval, auto-offs strictly after 20 s, and button events" {
+    let prefs: meshblood.core.CliNodePrefs = ui_test_prefs("N1")
+    let d: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    let ui: meshblood.platform.ServerUi = meshblood.platform.ServerUi.new()
+    meshblood.platform.server_ui_begin(mut ui, mut d, "3 Dec 2026", "v1.19.0", "< Room Server >", 0u32)
+    // first loop renders the boot screen (next_refresh 0) and sets the next interval
+    assert !meshblood.platform.server_ui_loop(mut ui, mut d, prefs, 0i32, 100u32)
+    assert d.dirty && ui.next_refresh == 1100u32
+    meshblood.platform.server_ui_loop(mut ui, mut d, prefs, 0i32, 20000u32)
+    assert meshblood.core.DisplayDriver.is_on(d)     // now == auto_off: still on
+    meshblood.platform.server_ui_loop(mut ui, mut d, prefs, 0i32, 20001u32)
+    assert !meshblood.core.DisplayDriver.is_on(d)    // strictly after
+    // click wakes the panel and extends auto-off by 20 s from now
+    meshblood.platform.server_ui_loop(mut ui, mut d, prefs, meshblood.core.BUTTON_EVENT_CLICK, 30000u32)
+    assert meshblood.core.DisplayDriver.is_on(d)
+    assert ui.auto_off == 50000u32
+    // long press arms the 3 s power-off screen and returns true only after it passes
+    assert !meshblood.platform.server_ui_loop(mut ui, mut d, prefs, meshblood.core.BUTTON_EVENT_LONG_PRESS, 31000u32)
+    assert ui.powering_off_at == 34000u32
+    assert !meshblood.platform.server_ui_loop(mut ui, mut d, prefs, 0i32, 34000u32)
+    assert meshblood.platform.server_ui_loop(mut ui, mut d, prefs, 0i32, 34001u32)
+}
+
+test "server ui: idle loop with the panel off does nothing" {
+    let prefs: meshblood.core.CliNodePrefs = ui_test_prefs("N2")
+    let d: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    let ui: meshblood.platform.ServerUi = meshblood.platform.ServerUi.new()
+    meshblood.platform.server_ui_loop(mut ui, mut d, prefs, 0i32, 500u32)
+    assert !d.dirty && ui.next_refresh == 0u32 && !meshblood.core.DisplayDriver.is_on(d)
+}
+
+test "server ui: room and sensor boot screen hashes match the device captures" {
+    let prefs: meshblood.core.CliNodePrefs = ui_test_prefs("MB-RPT")
+    let d1: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    let ui1: meshblood.platform.ServerUi = meshblood.platform.ServerUi.new()
+    meshblood.platform.server_ui_begin(mut ui1, mut d1, "3 Dec 2026", "v1.19.0", "< Room Server >", 100u32)
+    meshblood.core.DisplayDriver.start_frame(mut d1, meshblood.core.UI_WINDOW_BKG)
+    let _ = meshblood.platform.server_ui_render(ui1, mut d1, prefs, 200u32)
+    assert meshblood.core.display_frame_hash(d1.buf) == 18001357333477728376u64
+    let d2: meshblood.platform.Ssd1306 = meshblood.platform.Ssd1306.new()
+    let ui2: meshblood.platform.ServerUi = meshblood.platform.ServerUi.new()
+    meshblood.platform.server_ui_begin(mut ui2, mut d2, "3 Dec 2026", "v1.19.0", "< Sensor >", 100u32)
+    meshblood.core.DisplayDriver.start_frame(mut d2, meshblood.core.UI_WINDOW_BKG)
+    let _ = meshblood.platform.server_ui_render(ui2, mut d2, prefs, 200u32)
+    assert meshblood.core.display_frame_hash(d2.buf) == 1190892865488981398u64
+}

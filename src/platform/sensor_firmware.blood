@@ -51,7 +51,7 @@ impl meshblood.core.SensorFileOps for DeviceFileStore {
 impl meshblood.core.SensorAppPlatform for HeltecV4RepeaterPlatform {
     fn board_loop(mut p: Self) { let _ = p }
     fn sensors_loop(mut p: Self) { let _ = p }
-    fn ui_loop(mut p: Self) { let _ = p }
+    fn ui_loop(mut p: Self) { p.ui_tick_requested = true }
     fn rtc_tick(mut p: Self) { p.rtc_tick_requested = true }
     fn watchdog_loop(mut p: Self) { let _ = p }
 }
@@ -84,6 +84,16 @@ pub fn sensor_firmware_run() -> u8 needs { DeviceAbi } {
     let _ = DeviceAbi.board_init()
     DeviceAbi.rtc_begin()
     sm_print("MeshBlood Heltec V4 sensor boot (RX on, TX off)")
+
+    // main.cpp setup order: display.begin() splash before the radio bring-up.
+    let display: Ssd1306 = Ssd1306.new()
+    let display_ok: bool = ssd1306_bus_begin(mut display)
+    if display_ok {
+        meshblood.core.DisplayDriver.start_frame(mut display, meshblood.core.UI_WINDOW_BKG)
+        meshblood.core.DisplayDriver.print(mut display, "Please wait...")
+        meshblood.core.DisplayDriver.end_frame(mut display)
+        ssd1306_bus_service(mut display)
+    }
 
     let fs = DeviceFileStore.new()
     let sm_paths: [str; 6] = ["/identity/_main.id", "/prefs.json", "/com_prefs", "/s_contacts", "/regions2", "/packet_log"]
@@ -148,6 +158,17 @@ pub fn sensor_firmware_run() -> u8 needs { DeviceAbi } {
     }
     n.host.role.airtime = meshblood.platform.device_modem_air_from(hw)
 
+    // server/UITask: begin after the mesh setup, exactly as main.cpp does.
+    let ui: meshblood.platform.ServerUi = meshblood.platform.ServerUi.new()
+    let btn: meshblood.core.MomentaryButton = meshblood.core.MomentaryButton.new(0i32, 1000i32,
+        meshblood.core.MomentaryButtonFlags { reverse: true, pull: false, multiclick: true })
+    if display_ok {
+        meshblood.core.MomentaryButton.begin(mut btn)
+        n.host.role.display_class = true
+        meshblood.platform.server_ui_begin(mut ui, mut display, meshblood.core.SENSOR_FIRMWARE_BUILD_DATE,
+            meshblood.core.SENSOR_FIRMWARE_VERSION, "< Sensor >", DeviceAbi.millis())
+    }
+
     let diag: Vec<u8> = []
     sm_push_str(mut diag, "MB:SENSOR ")
     if radio_ok {
@@ -176,13 +197,17 @@ pub fn sensor_firmware_run() -> u8 needs { DeviceAbi } {
     sm_push_u32(mut diag, n.host.role.rtc.now_epoch)
     sm_push_str(mut diag, " reset=")
     sm_push_str(mut diag, esp_reset_reason_string(n.host.role.board.reset_reason))
+    sm_push_str(mut diag, " oled=")
+    sm_push_str(mut diag, if display_ok { "ok" } else { "off" })
     sm_push_str(mut diag, "\n")
     let _ = DeviceAbi.serial_write(diag.view_of(), diag.len().to_u32())
 
     let batt_marked: bool = false
+    let fb_marked: bool = false
+    let fb2_marked: bool = false
     let next_batt_ms: u32 = 0u32
     let rx_marked: bool = false
-    let next_rx_ms: u32 = 1500u32
+    let next_rx_ms: u32 = 3000u32
     while true {
         let now: u32 = DeviceAbi.millis()
         n.host.role.clock.now_ms = now.to_u64()
@@ -236,6 +261,42 @@ pub fn sensor_firmware_run() -> u8 needs { DeviceAbi } {
             let stext: str = n.host.role.serial_log.clone()
             n.host.role.serial_log = ""
             sm_push_str(mut serial.tx, stext)
+        }
+
+        // app_step calls platform.ui_loop() at its ordered point (display_class);
+        // the flag runs the server UI task here in the same pass.
+        if n.host.role.display_class && n.radio.ui_tick_requested {
+            n.radio.ui_tick_requested = false
+            let raw: i32 = DeviceAbi.gpio_read(0u32)
+            let ev: i32 = meshblood.core.MomentaryButton.check(mut btn, raw, now, false)
+            if ev == meshblood.core.BUTTON_EVENT_LONG_PRESS { sm_print("Powering Off") }
+            let before_nr: u32 = ui.next_refresh
+            let poff: bool = meshblood.platform.server_ui_loop(mut ui, mut display, n.host.role.prefs, ev, now)
+            if poff { n.host.role.board.power_off_requested = true }
+            ssd1306_bus_service(mut display)
+            if ui.next_refresh != before_nr {
+                if !fb_marked {
+                    fb_marked = true
+                    let h: u64 = meshblood.core.display_frame_hash(display.buf)
+                    let od: Vec<u8> = []
+                    sm_push_str(mut od, "MB:OLED w=128 h=64 fb=")
+                    let hs: str = ""
+                    std.text.push_u64(mut hs, h)
+                    sm_push_str(mut od, hs)
+                    sm_push_str(mut od, "\n")
+                    let _ = DeviceAbi.serial_write(od.view_of(), od.len().to_u32())
+                } else if !fb2_marked && now >= ui.started_at.wrapping_add(4000u32) {
+                    fb2_marked = true
+                    let h2: u64 = meshblood.core.display_frame_hash(display.buf)
+                    let od2: Vec<u8> = []
+                    sm_push_str(mut od2, "MB:OLED main fb=")
+                    let hs2: str = ""
+                    std.text.push_u64(mut hs2, h2)
+                    sm_push_str(mut od2, hs2)
+                    sm_push_str(mut od2, "\n")
+                    let _ = DeviceAbi.serial_write(od2.view_of(), od2.len().to_u32())
+                }
+            }
         }
 
         if n.radio.rtc_tick_requested {

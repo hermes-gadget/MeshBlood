@@ -14,6 +14,7 @@
 #include "driver/usb_serial_jtag.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
+#include "driver/i2c_master.h"
 #include "esp_adc/adc_oneshot.h"
 #include "driver/temperature_sensor.h"
 #include <sys/time.h>
@@ -49,6 +50,54 @@ static void key_text(uint64_t h, char out[16])
         out[14 - i] = hex[(h >> (i * 4)) & 0xF];
     }
     out[15] = '\0';
+}
+
+// I2C master (OLED SSD1306): one bus and one device handle per boot.
+static i2c_master_bus_handle_t s_i2c_bus = NULL;
+static i2c_master_dev_handle_t s_i2c_dev = NULL;
+static uint16_t s_i2c_addr = 0;
+
+int32_t mb_i2c_init(uint32_t sda, uint32_t scl, uint32_t hz, uint32_t addr)
+{
+    if (s_i2c_dev) return 0;
+    i2c_master_bus_config_t bus_cfg = { 0 };
+    bus_cfg.i2c_port = -1;
+    bus_cfg.sda_io_num = (gpio_num_t)sda;
+    bus_cfg.scl_io_num = (gpio_num_t)scl;
+    bus_cfg.clk_source = I2C_CLK_SRC_DEFAULT;
+    bus_cfg.glitch_ignore_cnt = 7;
+    bus_cfg.flags.enable_internal_pullup = 1;
+    esp_err_t bus_err = i2c_new_master_bus(&bus_cfg, &s_i2c_bus);
+    if (bus_err != ESP_OK) return (int32_t)bus_err;
+    i2c_device_config_t dev_cfg = { 0 };
+    dev_cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+    dev_cfg.device_address = (uint16_t)addr;
+    dev_cfg.scl_speed_hz = hz;
+    esp_err_t dev_err = i2c_master_bus_add_device(s_i2c_bus, &dev_cfg, &s_i2c_dev);
+    if (dev_err != ESP_OK) return (int32_t)dev_err;
+    s_i2c_addr = (uint16_t)addr;
+    return 0;
+}
+
+int32_t mb_i2c_probe(void)
+{
+    if (!s_i2c_bus) return -1;
+    return (int32_t)i2c_master_probe(s_i2c_bus, s_i2c_addr, 50);
+}
+
+int32_t mb_i2c_write(const uint8_t *data, uint32_t len)
+{
+    if (!s_i2c_dev) return -1;
+    esp_err_t err = i2c_master_transmit(s_i2c_dev, data, len, 100);
+    for (int attempt = 0; attempt < 2 && err != ESP_OK; attempt++) {
+        // A failed transfer can leave the bus in a state where the next one times
+        // out; reset the bus (like a Clock-stretch recovery) then retry, matching
+        // the Arduino Wire path which never checked endTransmission's result.
+        i2c_master_bus_reset(s_i2c_bus);
+        vTaskDelay(pdMS_TO_TICKS(5));
+        err = i2c_master_transmit(s_i2c_dev, data, len, 100);
+    }
+    return (int32_t)err;
 }
 
 int32_t mb_board_init(void)

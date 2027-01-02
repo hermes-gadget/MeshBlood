@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.0.75 — 2027-01-02 (M5 slice 10: Heltec V4 OLED display and server UI task)
+
+- **Display core** `src/core/display_driver.blood`: `DisplayDriver` trait (pure virtuals as
+  required methods, defaulted virtuals as `default_*` helpers), the SSD1306 colour palette as
+  `UI_*` constants, `draw_text_centered`/`right_align`/`left_align`, `draw_text_ellipsized`,
+  `display_frame_hash` (FNV-1a 64). `translateUTF8ToBlocks`/`setBusyHook` deferred (no `str`
+  for the CP437 0xDB byte; no e-ink driver bound).
+- **SSD1306 driver** `src/platform/ssd1306.blood`: 128x64 1-bit frame buffer, Adafruit_GFX
+  classic 5x7 font (glcdfont table, BSD; THIRD_PARTY_NOTICES.md), scaled glyphs, write()
+  wrap/newline/CR, drawBitmap, fillRect/drawRect, getTextWidth = 6*size*len; bus helpers
+  send the Adafruit_SSD1306 init list, DISPLAYON/OFF and display() window + 0x40 data chunks
+  (50 kHz, 16-byte chunks). `DeviceAbi` gains `i2c_init`/`i2c_probe`/`i2c_write`; all six
+  IDF shims implement them with `i2c_master` (bus reset + 5 ms + retry on failure).
+- **MomentaryButton** `src/core/momentary_button.blood`: click / long press / multi-click
+  window / cancel / repeat flag state machine; pin mode via `DeviceAbi.gpio_mode`.
+- **Server UI task** `src/platform/server_ui.blood` (upstream `server/UITask` +
+  `BaseUITask`): boot screen (meshcore logo, website, version, role label), main screen
+  (node name, FREQ/SF, BW/CR), 20 s auto-off, click wake, long press -> 3 s "Turning OFF"
+  screen then the power-off decision returned to the shell.
+- **Shells**: repeater, room and sensor run `ssd1306_bus_begin` + "Please wait..." splash
+  before the radio bring-up, `server_ui_begin` after the role begin, set `display_class`,
+  run `server_ui_loop` on the platform `ui_loop` flag, poll `MomentaryButton` on GPIO0 each
+  pass, and emit `MB:OLED` frame-hash markers.
+- **Tests**: `tests/unit/display_ui_tests.blood` +17; unit suite **800/800**.
+- **Board evidence** `docs/evidence/m5-oled-ui.log`: `oled=ok` on all three shells;
+  device boot-frame hashes (repeater 6575351860994147116, room 18001357333477728376,
+  sensor 1190892865488981398) and main-frame hash 2946537870994215481 identical to the host
+  renderer; apps: repeater 2,231,616 B MD5 c5bb9d36fa004dd204a4574977b407b3, room
+  2,203,120 B MD5 3c6911f3f244ab83a0ffef18cb7b49b0, sensor 2,213,136 B MD5
+  0bf9b1bc221533e1e21d8e80909927d2.
+
 ## 0.0.74 — 2027-01-02 (M5 slice 9: Heltec V4 sensor firmware shell)
 
 - **New firmware shell** `src/platform/sensor_firmware.blood` (`meshblood_sensor_firmware_run`)

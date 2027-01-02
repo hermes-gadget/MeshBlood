@@ -1,0 +1,89 @@
+M5 Heltec V4 OLED display + server UI task (repeater, room server, sensor)
+Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (V4.3 OLED, KCT8103L FEM), /dev/ttyACM0 on
+hermes-portable. RF transmit refused (DeviceRadio.start_send_raw returns false; allowlist empty).
+
+Provenance:
+  MeshBlood: branch m5-heltec-companion-wip at 87e8e48 + display/UI slice working tree
+  compiler/std store: /tmp/blood-m5h2, /tmp/stdstore-m5h2 (Blood-ESP32 main 1c8f0842b)
+  staticlib: BLOOD_STD_STORE=/tmp/stdstore-m5h2 \
+    BLOOD_CC=/home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/clang \
+    /tmp/blood-m5h2 build --target esp32s3 --opt s --emit staticlib -o firmware/<env>/main/libmeshblood.a
+  IDF: ESP-IDF v6.1.1, IDF_TOOLCHAIN=clang, idf.py build (firmware/heltec_v4_{repeater,room,sensor})
+  apps:
+    meshblood_repeater.bin  2,231,616 bytes  MD5 c5bb9d36fa004dd204a4574977b407b3
+    meshblood_room.bin      2,203,120 bytes  MD5 3c6911f3f244ab83a0ffef18cb7b49b0
+    meshblood_sensor.bin    2,213,136 bytes  MD5 0bf9b1bc221533e1e21d8e80909927d2
+  flash: hermes-portable esptool --no-stub write_flash 0x10000 <app>.bin
+
+What this adds (Blood):
+  - src/core/display_driver.blood: the DisplayDriver trait (pure virtuals as required methods;
+    virtuals with default bodies as default_* helpers), the SSD1306Display.cpp UIColor values
+    as UI_* consts, draw_text_centered/right_align/left_align, draw_text_ellipsized and
+    display_frame_hash (FNV-1a 64 over the frame buffer). translateUTF8ToBlocks and setBusyHook
+    stay deferred (Blood str cannot carry the CP437 0xDB byte; no e-ink driver bound).
+  - src/core/momentary_button.blood: MomentaryButton state machine (click, long press,
+    multi-click window, cancel, repeat flag) with the pin mode set through DeviceAbi.gpio_mode.
+  - src/platform/ssd1306.blood: SSD1306 128x64 driver state: 1-bit frame buffer, Adafruit_GFX
+    classic 5x7 font (Adafruit glcdfont table, BSD; THIRD_PARTY_NOTICES.md), drawChar scaling,
+    write() wrap/newline/CR, drawBitmap, fillRect/drawRect, getTextWidth = 6*size*len; bus
+    helpers send the Adafruit_SSD1306 init list (26 bytes), DISPLAYON/OFF and display()
+    window + 0x40-prefixed 1024-byte data at 50 kHz in 16-byte chunks.
+  - src/platform/server_ui.blood: server/UITask.{h,cpp} + BaseUITask (boot screen with the
+    128x13 meshcore logo, version/firmware/role lines; main screen with node name, FREQ/SF,
+    BW/CR lines; 20 s auto-off; click wake; long press -> 3 s "Turning OFF" screen then the
+    power-off decision, returned to the shell).
+  - DeviceAbi gains i2c_init/i2c_probe/i2c_write; the six IDF shims implement them with the
+    ESP-IDF i2c_master driver (one bus/device handle; failed transfers do
+    i2c_master_bus_reset + 5 ms + retry up to twice).
+  - Repeater/room/sensor shells: ssd1306_bus_begin + "Please wait..." splash before the radio
+    bring-up (upstream main.cpp setup order), server_ui_begin after the role begin, the role's
+    display_class set true, the platform ui_loop flag runs server_ui_loop after app_step,
+    MomentaryButton on GPIO0 (PIN_USER_BTN, 1000 ms long press, active low) checked each pass,
+    ssd1306_bus_service flushes the frame; MB:OLED markers carry the FNV-1a frame hash.
+
+Boot captures after DTR/RTS reset (9.5 s window):
+repeater:
+  MB:REPEATER OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 id=ok idp=189 rtc=1772326470 reset=Unknown reset reason (11) oled=ok
+  MB:OLED w=128 h=64 fb=6575351860994147116
+  MB:BATT raw=244 mv=4261
+  MB:REPEATER RX-READY in_rx=1 noise=-75 rx=0 mcu_c10=289
+  MB:OLED main fb=2946537870994215481
+room:
+  MB:ROOM OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 id=ok idp=189 rtc=1772326495 reset=Unknown reset reason (11) oled=ok
+  MB:OLED w=128 h=64 fb=18001357333477728376
+  MB:BATT raw=244 mv=4261
+  MB:ROOM RX-READY in_rx=1 rx=0 mcu_c10=289
+  MB:OLED main fb=2946537870994215481
+sensor:
+  MB:SENSOR OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 lna=1 id=ok idp=189 rtc=1772326519 reset=Unknown reset reason (11) oled=ok
+  MB:OLED w=128 h=64 fb=1190892865488981398
+  MB:BATT raw=244 mv=4261
+  MB:SENSOR RX-READY in_rx=1 rx=0 mcu_c10=289
+  MB:OLED main fb=2946537870994215481
+
+  The boot-screen hash differs per role label ("< Repeater >", "< Room Server >", "< Sensor >");
+  the main screen is identical because it renders the same saved prefs (node name MB-RPT,
+  915.0/250/10/5). All four hashes are asserted in tests/unit/display_ui_tests.blood against
+  the same Blood renderer run natively: the device frame buffer is bit-identical to the host.
+
+Hardware notes:
+  - The OLED answers at 0x3C on SDA 17 / SCL 18 with the reset pulse on GPIO21. The first I2C
+    transfers after the probe NACKed (ESP_ERR_INVALID_RESPONSE 264) and 128-byte data writes
+    timed out (I2C software timeout in esp_driver_i2c); 50 kHz + 16-byte chunks + a bus reset
+    and retry before each retry made every transfer succeed (no error lines in the final runs).
+  - First display build panicked right after the first frame with a Blood integer-overflow
+    trap (__blood_trap_integer_overflow via addr2line) inside display_frame_hash's FNV-1a
+    multiply; wrapping_mul fixed it.
+  - The OLED is drawn while the VEXT rail is still in its power-on state: display begin runs
+    before the radio bring-up (which raises VEXT), matching upstream main.cpp order.
+
+Host tests: tests/unit/display_ui_tests.blood 17 tests (frame-buffer glyph/size/wrap/rect/
+bitmap checks, DisplayDriver helpers, MomentaryButton click/long/multi-click/repeat, ServerUi
+begin/format/render/loop/auto-off/button, and the four device-frame hash goldens). Unit suite
+800/800.
+
+Not covered: user-button presses on real hardware (the state machine is host-tested; GPIO0 is
+read every pass and the 1000 ms long press arms the 3 s screen, but no physical press was
+recorded); the "Please wait..." splash pixels; the 20 s auto-off and wake were not observed on
+the panel (only the state flags); companion_radio UI (companion-orig UITask) is not translated
+yet; TFT/R8 display drivers; other display hardware.

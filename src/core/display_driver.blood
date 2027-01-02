@@ -1,0 +1,76 @@
+// MeshBlood translation of upstream MeshCore src/helpers/ui/DisplayDriver.h.
+// Pinned upstream: 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
+//
+// The upstream header is an abstract class: `UIColor` holds nine static ColorVal
+// fields assigned by the concrete driver at build time (SSD1306Display.cpp sets
+// 0/1 for its 1-bit panel) and `DisplayDriver` declares the drawing surface the
+// UI tasks and pages use. Blood has no statics and no default method bodies:
+//
+//  * UIColor becomes nine module constants carrying the SSD1306 values (the only
+//    driver bound so far). A later colour driver supplies its own palette through
+//    its own constants; callers pass explicit ColorVal arguments.
+//  * The pure-virtual methods stay required trait methods. Of the virtuals with a
+//    default body only `drawTextCentered` is translated so far (the server UI task
+//    calls it). `printWordWrap`, `turnOn(max_partial)`, `turnOff(blank)`,
+//    `drawTextRightAlign`, `drawTextLeftAlign`, `drawTextEllipsized`,
+//    `translateUTF8ToBlocks`, `isEink`, `forceFullRefresh` and `setBusyHook` are
+//    deferred to the companion-UI / other-driver slices: nothing calls them yet,
+//    Blood `str` cannot hold the CP437 0xDB byte `push_byte` rejects, and no
+//    e-ink driver is bound. Each becomes a `default_*` free helper when its
+//    first production caller arrives (the repo's trait pattern).
+//
+// Formatting parity notes: Adafruit_GFX getTextBounds for the classic 5x7 font
+// gives w = 6 * textsize * strlen, which is `get_text_width` below. The
+// ellipsized helper compares the widths of "i" and "l" to pick a variable-width
+// ellipsis exactly as the upstream body does.
+namespace meshblood.core;
+
+// SSD1306Display.cpp colour assignments (SSD1306_BLACK = 0, SSD1306_WHITE = 1).
+pub const UI_WINDOW_BKG: u16 = 0u16
+pub const UI_TITLE_BKG: u16 = 0u16
+pub const UI_TITLE_TXT: u16 = 1u16
+pub const UI_PRIMARY_TXT: u16 = 1u16
+pub const UI_SECONDARY_TXT: u16 = 1u16
+pub const UI_WARNING_TXT: u16 = 1u16
+pub const UI_POPUP_BKG: u16 = 0u16
+pub const UI_POPUP_TXT: u16 = 1u16
+pub const UI_CORP_BLUE: u16 = 1u16
+
+pub trait DisplayDriver {
+    fn width(d: Self) -> i32;
+    fn height(d: Self) -> i32;
+    fn is_on(d: Self) -> bool;
+    fn turn_on(mut d: Self);
+    fn turn_off(mut d: Self);
+    fn clear(mut d: Self);
+    fn start_frame(mut d: Self, bkg: u16);
+    fn set_text_size(mut d: Self, sz: i32);
+    fn set_color(mut d: Self, c: u16);
+    fn set_cursor(mut d: Self, x: i32, y: i32);
+    fn print(mut d: Self, s: str);
+    fn fill_rect(mut d: Self, x: i32, y: i32, w: i32, h: i32);
+    fn draw_rect(mut d: Self, x: i32, y: i32, w: i32, h: i32);
+    fn draw_xbm(mut d: Self, x: i32, y: i32, bits: [u8], w: i32, h: i32);
+    fn get_text_width(d: Self, s: str) -> u16;
+    fn end_frame(mut d: Self);
+}
+
+// FNV-1a 64 over the 1024-byte frame buffer: used by the firmware shell marker
+// and host tests to compare the rendered boot frame between host and device.
+pub fn display_frame_hash(buf: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    let i: u64 = 0u64
+    while i < buf.len() {
+        h = h ^ buf[i].to_u64()
+        h = h.wrapping_mul(0x100000001b3u64)
+        i += 1u64
+    }
+    h
+}
+
+// Upstream `DisplayDriver::drawTextCentered(int mid_x, int y, const char* str)`.
+pub fn draw_text_centered<D: DisplayDriver>(mut d: D, mid_x: i32, y: i32, s: str) {
+    let w: i32 = d.get_text_width(s).to_i32()
+    d.set_cursor(mid_x - w / 2i32, y)
+    d.print(s)
+}

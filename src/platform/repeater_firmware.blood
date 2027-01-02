@@ -291,13 +291,14 @@ pub struct HeltecV4RepeaterPlatform {
     pub button_pressed: bool,
     pub power_off_requested: bool,
     pub rtc_tick_requested: bool,
+    pub ui_tick_requested: bool,
     pub sleep_request: Option<u32>
 }
 
 pub fn HeltecV4RepeaterPlatform.new() -> HeltecV4RepeaterPlatform {
     HeltecV4RepeaterPlatform {
         radio: DeviceRadio.new(), button_pressed: false, power_off_requested: false,
-        rtc_tick_requested: false, sleep_request: Option.None
+        rtc_tick_requested: false, ui_tick_requested: false, sleep_request: Option.None
     }
 }
 
@@ -307,7 +308,7 @@ impl meshblood.core.RepeaterAppPlatform for HeltecV4RepeaterPlatform {
     fn button_pressed(mut p: Self) -> bool { p.button_pressed }
     fn power_off(mut p: Self) { p.power_off_requested = true }
     fn sensors_loop(mut p: Self) { let _ = p }
-    fn ui_loop(mut p: Self) { let _ = p }
+    fn ui_loop(mut p: Self) { p.ui_tick_requested = true }
     fn rtc_tick(mut p: Self) { p.rtc_tick_requested = true }
     fn watchdog_loop(mut p: Self) { let _ = p }
     fn board_sleep(mut p: Self, seconds: u32) { p.sleep_request = Option.Some(seconds) }
@@ -412,6 +413,16 @@ pub fn repeater_firmware_run() -> u8 needs { DeviceAbi } {
     DeviceAbi.rtc_begin()
     rp_print("MeshBlood Heltec V4 repeater boot (RX on, TX off)")
 
+    // main.cpp setup order: display.begin() splash before the radio bring-up.
+    let display: Ssd1306 = Ssd1306.new()
+    let display_ok: bool = ssd1306_bus_begin(mut display)
+    if display_ok {
+        meshblood.core.DisplayDriver.start_frame(mut display, meshblood.core.UI_WINDOW_BKG)
+        meshblood.core.DisplayDriver.print(mut display, "Please wait...")
+        meshblood.core.DisplayDriver.end_frame(mut display)
+        ssd1306_bus_service(mut display)
+    }
+
     let fs = DeviceFileStore.new()
     let rp_paths: [str; 6] = ["/identity/_main.id", "/prefs.json", "/com_prefs", "/s_contacts", "/regions2", "/packet_log"]
     device_fs_preload_paths(mut fs, rp_paths, 8192u32)
@@ -474,6 +485,17 @@ pub fn repeater_firmware_run() -> u8 needs { DeviceAbi } {
     }
     host.role.airtime = meshblood.platform.device_modem_air_from(hw)
 
+    // server/UITask: begin after the mesh setup, exactly as main.cpp does.
+    let ui: meshblood.platform.ServerUi = meshblood.platform.ServerUi.new()
+    let btn: meshblood.core.MomentaryButton = meshblood.core.MomentaryButton.new(0i32, 1000i32,
+        meshblood.core.MomentaryButtonFlags { reverse: true, pull: false, multiclick: true })
+    if display_ok {
+        meshblood.core.MomentaryButton.begin(mut btn)
+        host.role.display_class = true
+        meshblood.platform.server_ui_begin(mut ui, mut display, meshblood.core.REPEATER_FIRMWARE_BUILD_DATE,
+            meshblood.core.REPEATER_FIRMWARE_VERSION, "< Repeater >", DeviceAbi.millis())
+    }
+
     let diag: Vec<u8> = []
     rp_push_str(mut diag, "MB:REPEATER ")
     if radio_ok {
@@ -500,13 +522,25 @@ pub fn repeater_firmware_run() -> u8 needs { DeviceAbi } {
     rp_push_u32(mut diag, host.role.rtc.now_epoch)
     rp_push_str(mut diag, " reset=")
     rp_push_str(mut diag, esp_reset_reason_string(host.role.board.reset_reason))
+    rp_push_str(mut diag, " oled=")
+    rp_push_str(mut diag, if display_ok { "ok" } else { "off" })
+    if !display_ok {
+        rp_push_str(mut diag, " oled_stage=")
+        rp_push_u32(mut diag, display.bus_stage.to_u32())
+        rp_push_str(mut diag, " oled_err=")
+        let es: str = ""
+        std.text.push_i64(mut es, display.bus_err.to_i64())
+        rp_push_str(mut diag, es)
+    }
     rp_push_str(mut diag, "\n")
     let _ = DeviceAbi.serial_write(diag.view_of(), diag.len().to_u32())
 
     let batt_marked: bool = false
+    let fb_marked: bool = false
+    let fb2_marked: bool = false
     let next_batt_ms: u32 = 0u32
     let rx_marked: bool = false
-    let next_rx_ms: u32 = 1500u32
+    let next_rx_ms: u32 = 3000u32
     while true {
         let now: u32 = DeviceAbi.millis()
         host.role.clock.now_ms = now.to_u64()
@@ -538,6 +572,43 @@ pub fn repeater_firmware_run() -> u8 needs { DeviceAbi } {
         }
 
         meshblood.core.RepeaterHost.app_step(mut host, mut d, mut platform, mut console, mut serial)
+
+        // app_step calls platform.ui_loop() at its ordered point (display_class);
+        // the flag runs the server UI task here in the same pass.
+        if host.role.display_class && platform.ui_tick_requested {
+            platform.ui_tick_requested = false
+            let raw: i32 = DeviceAbi.gpio_read(0u32)
+            let ev: i32 = meshblood.core.MomentaryButton.check(mut btn, raw, now, false)
+            if ev == meshblood.core.BUTTON_EVENT_LONG_PRESS { rp_print("Powering Off") }
+            let before_nr: u32 = ui.next_refresh
+            let poff: bool = meshblood.platform.server_ui_loop(mut ui, mut display, host.role.prefs, ev, now)
+            if poff { host.role.board.power_off_requested = true }
+            ssd1306_bus_service(mut display)
+            if ui.next_refresh != before_nr {
+                // a rendered frame is in the buffer this pass
+                if !fb_marked {
+                    fb_marked = true
+                    let h: u64 = meshblood.core.display_frame_hash(display.buf)
+                    let od: Vec<u8> = []
+                    rp_push_str(mut od, "MB:OLED w=128 h=64 fb=")
+                    let hs: str = ""
+                    std.text.push_u64(mut hs, h)
+                    rp_push_str(mut od, hs)
+                    rp_push_str(mut od, "\n")
+                    let _ = DeviceAbi.serial_write(od.view_of(), od.len().to_u32())
+                } else if !fb2_marked && now >= ui.started_at.wrapping_add(4000u32) {
+                    fb2_marked = true
+                    let h2: u64 = meshblood.core.display_frame_hash(display.buf)
+                    let od2: Vec<u8> = []
+                    rp_push_str(mut od2, "MB:OLED main fb=")
+                    let hs2: str = ""
+                    std.text.push_u64(mut hs2, h2)
+                    rp_push_str(mut od2, hs2)
+                    rp_push_str(mut od2, "\n")
+                    let _ = DeviceAbi.serial_write(od2.view_of(), od2.len().to_u32())
+                }
+            }
+        }
 
         if platform.rtc_tick_requested {
             platform.rtc_tick_requested = false

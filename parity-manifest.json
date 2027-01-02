@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-02T03:20:32Z",
+  "generated_at": "2027-01-02T03:32:25Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-02T03:20:32Z"
+    "latest_observed_checked_at": "2027-01-02T03:32:25Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree; destination/notes say whether any code is translated and what is still missing",
@@ -9682,7 +9682,7 @@
       "kind": "source",
       "lines": 604,
       "status": "host verified",
-      "requirement": "Companion DataStore persistence: contacts, channels, node preferences, identity and advert blobs in the upstream binary formats, incl. V1 prefs migration and secondary-volume migration without clobbering, with build-selected contact capacity.",
+      "requirement": "Companion DataStore persistence: contacts, channels, node preferences, identity and advert blobs in the upstream binary formats, incl. V1 prefs migration and secondary-volume migration without clobbering, with build-selected contact capacity. Cross-build contact loading feeds the complete image through the production allocator (350\u2192100 overwrite retains newest 100, disabled keeps prefix, favourites preserved); secondary migration copies the complete image independently of roster capacity with no-clobber/source-intact rules.",
       "behaviour": "Host-verified CompanionDataStore over mock FileStore: binary serialization/parsing of contacts3/channels2/prefs.json/identity/advert blobs, legacy V1 migration, secondary-volume migration, add/update/delete/get blob by key; physical filesystem mounts remain M5.",
       "destination": "src/roles/companion_data_store.blood; src/roles/companion_mesh.blood",
       "symbols": [
@@ -9729,6 +9729,8 @@
         "companion: GPS custom switch persists the first-byte decision",
         "companion: GPS excluded by default leaves sensors untouched",
         "companion: GPS excluded still accepts sensor writes without saving prefs",
+        "companion: Heltec V2 reports and persists eight channel slots",
+        "companion: Heltec V4 reports and persists forty channel slots",
         "companion: MeshNode can use the real role hook for raw control",
         "companion: RP2040 enabled with blank SSID skips startup but polls and retries",
         "companion: RP2040 polls link changes and waits strictly past 30s after association",
@@ -9754,6 +9756,7 @@
         "companion: channels2 restores a 16-byte PSK and recomputes its hash",
         "companion: clearing WiFi credentials exposes the build SSID and starts the build pair",
         "companion: contacts3 uses exact offsets and skips transient entries",
+        "companion: cross-build reload protects favourites and stops at first refusal",
         "companion: default and selected full rosters survive migration and restart with legacy prefs",
         "companion: default scope and forced unscoped retain selected hash width",
         "companion: direct radio message queues a v3 frame and sends multipart ACK first",
@@ -9768,6 +9771,7 @@
         "companion: export disabled writes only the disabled code",
         "companion: export returns the 64-byte expanded private key by default",
         "companion: failed display initialization keeps the static BLE PIN without drawing RNG",
+        "companion: failed secondary write retains complete primary roster for retry",
         "companion: fifth transport reports failure and starts the first four",
         "companion: first boot applies fallback, PlatformIO, station_g2 and heltec_v4 radio profiles",
         "companion: first boot retries both reserved prefixes then stops on valid identity",
@@ -9776,12 +9780,14 @@
         "companion: flood and direct retransmit use different inclusive bounds",
         "companion: full rescue poll echoes the overwritten byte and leaves the suffix unread",
         "companion: headless rescue truth table for WiFi RP2040 and USB",
+        "companion: identity import replays all complete records through the small roster allocator",
         "companion: identity save failure returns file IO error and leaves live state alone",
         "companion: import disabled does not replace identity and short requests stay unsupported",
         "companion: import persists both keys and reloads only contacts with fresh ECDH",
         "companion: interface loop releases a frame for the next core pass",
         "companion: invalid hash mode preserves stored mode",
         "companion: invalid private key returns illegal argument without replacing identity",
+        "companion: larger build restores a small roster and leaves room to append",
         "companion: legacy prefs migration reads the full GPS interval",
         "companion: legacy prefs override boost only when byte 92 is present",
         "companion: mDNS is feature-selected and preserves unsanitized node name in TXT",
@@ -9794,6 +9800,7 @@
         "companion: offline overflow evicts the oldest channel entry before any direct message",
         "companion: optional CLI groups are disabled by default",
         "companion: outer service order, pending work sleep gate and RP2040 timeout override",
+        "companion: oversized source is neither read into memory nor migrated as a prefix",
         "companion: packed adv blobs persist in fixed records and match the seven-byte prefix",
         "companion: queued future outbound suppresses nRF52 sleep until drained",
         "companion: region wire name and scope key are retained independently",
@@ -9815,6 +9822,7 @@
         "companion: selected offline queue preserves FIFO and protects direct frames at 16, 128 and 256",
         "companion: self info and set TX power enforce fallback, station_g2 and heltec_v4 ceilings",
         "companion: single link defers GPS and display hook until interface start",
+        "companion: small build migrates full large roster and channels before applying overwrite policy",
         "companion: static and absent BLE builds use the configured code and zero respectively",
         "companion: telemetry contact permissions respect the inverse request mask",
         "companion: timeout formula uses only the low six path bits",
@@ -9825,11 +9833,11 @@
         "companion: zero GPS interval preserves legacy setting but applies GPS"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
-      "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 104 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections; main.cpp hardware bring-up stays M5. Review 10: companion persistence suite covered here incl. identity selection persistence and legacy preference byte 92 cases. Review 13: DataStoreHost.contact_capacity() + CompanionDataStore.new_with_build() support 350 permanent contact records (53,200 bytes at 152 bytes/record) in reads/saves/migration, excluding transient contacts; tests full roster 100/350 restart/overflow/migration.",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
+      "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 112 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections; main.cpp hardware bring-up stays M5. Review 10: companion persistence suite covered here incl. identity selection persistence and legacy preference byte 92 cases. Review 13: DataStoreHost.contact_capacity() + CompanionDataStore.new_with_build() support 350 permanent contact records (53,200 bytes at 152 bytes/record) in reads/saves/migration, excluding transient contacts; tests full roster 100/350 restart/overflow/migration. Review 14: load_contacts reads full /contacts3 (file size + probe byte, 128 KiB ceiling) and feeds complete records through the production onContactLoaded/allocator until refusal/EOF (cross-build 350\u2192100 overwrite newest 100, disabled prefix, favourites preserved, all-favourite refusal, partial record ignored, identity reload same path; transient save exclusion intact; load_contacts requires CompanionFileOps); migrate_secondary copies complete contacts/channels images in chunks independent of capacity (no-clobber, incomplete-read rejection, source removed only after complete copy, source preserved on failed write; 350\u2192100 byte-identical test).",
       "upstream_blob": "06c56a7a4448947e9ba9ee7fa5d9bc4bbbf0c5ae"
     },
     {
@@ -9878,6 +9886,8 @@
         "companion: GPS custom switch persists the first-byte decision",
         "companion: GPS excluded by default leaves sensors untouched",
         "companion: GPS excluded still accepts sensor writes without saving prefs",
+        "companion: Heltec V2 reports and persists eight channel slots",
+        "companion: Heltec V4 reports and persists forty channel slots",
         "companion: MeshNode can use the real role hook for raw control",
         "companion: RP2040 enabled with blank SSID skips startup but polls and retries",
         "companion: RP2040 polls link changes and waits strictly past 30s after association",
@@ -9903,6 +9913,7 @@
         "companion: channels2 restores a 16-byte PSK and recomputes its hash",
         "companion: clearing WiFi credentials exposes the build SSID and starts the build pair",
         "companion: contacts3 uses exact offsets and skips transient entries",
+        "companion: cross-build reload protects favourites and stops at first refusal",
         "companion: default and selected full rosters survive migration and restart with legacy prefs",
         "companion: default scope and forced unscoped retain selected hash width",
         "companion: direct radio message queues a v3 frame and sends multipart ACK first",
@@ -9917,6 +9928,7 @@
         "companion: export disabled writes only the disabled code",
         "companion: export returns the 64-byte expanded private key by default",
         "companion: failed display initialization keeps the static BLE PIN without drawing RNG",
+        "companion: failed secondary write retains complete primary roster for retry",
         "companion: fifth transport reports failure and starts the first four",
         "companion: first boot applies fallback, PlatformIO, station_g2 and heltec_v4 radio profiles",
         "companion: first boot retries both reserved prefixes then stops on valid identity",
@@ -9925,12 +9937,14 @@
         "companion: flood and direct retransmit use different inclusive bounds",
         "companion: full rescue poll echoes the overwritten byte and leaves the suffix unread",
         "companion: headless rescue truth table for WiFi RP2040 and USB",
+        "companion: identity import replays all complete records through the small roster allocator",
         "companion: identity save failure returns file IO error and leaves live state alone",
         "companion: import disabled does not replace identity and short requests stay unsupported",
         "companion: import persists both keys and reloads only contacts with fresh ECDH",
         "companion: interface loop releases a frame for the next core pass",
         "companion: invalid hash mode preserves stored mode",
         "companion: invalid private key returns illegal argument without replacing identity",
+        "companion: larger build restores a small roster and leaves room to append",
         "companion: legacy prefs migration reads the full GPS interval",
         "companion: legacy prefs override boost only when byte 92 is present",
         "companion: mDNS is feature-selected and preserves unsanitized node name in TXT",
@@ -9943,6 +9957,7 @@
         "companion: offline overflow evicts the oldest channel entry before any direct message",
         "companion: optional CLI groups are disabled by default",
         "companion: outer service order, pending work sleep gate and RP2040 timeout override",
+        "companion: oversized source is neither read into memory nor migrated as a prefix",
         "companion: packed adv blobs persist in fixed records and match the seven-byte prefix",
         "companion: queued future outbound suppresses nRF52 sleep until drained",
         "companion: region wire name and scope key are retained independently",
@@ -9964,6 +9979,7 @@
         "companion: selected offline queue preserves FIFO and protects direct frames at 16, 128 and 256",
         "companion: self info and set TX power enforce fallback, station_g2 and heltec_v4 ceilings",
         "companion: single link defers GPS and display hook until interface start",
+        "companion: small build migrates full large roster and channels before applying overwrite policy",
         "companion: static and absent BLE builds use the configured code and zero respectively",
         "companion: telemetry contact permissions respect the inverse request mask",
         "companion: timeout formula uses only the low six path bits",
@@ -9974,11 +9990,11 @@
         "companion: zero GPS interval preserves legacy setting but applies GPS"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
-      "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 104 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections; main.cpp hardware bring-up stays M5. Review 10: companion persistence suite covered here incl. identity selection persistence and legacy preference byte 92 cases. Review 13: DataStoreHost.contact_capacity contract allows build-selected LIMIT propagation to companion persistence.",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
+      "notes": "Host-verified DataStore translation (contacts3/channels2/prefs.json/identity/advert blobs, V1 migration, secondary-volume migration without clobbering, packed /adv_blobs records); 112 companion_mesh_tests.blood. Now also covers the feature-gated (default-off) buzzer, Wi-Fi and UI preference sections; main.cpp hardware bring-up stays M5. Review 10: companion persistence suite covered here incl. identity selection persistence and legacy preference byte 92 cases. Review 13: DataStoreHost.contact_capacity contract allows build-selected LIMIT propagation to companion persistence.",
       "upstream_blob": "b2100fed5e9c637379920d8f3c5a7aaee69dca8d"
     },
     {
@@ -10003,7 +10019,6 @@
         "meshblood.core.companion_has_esp_mdns",
         "meshblood.core.companion_wifi_start_plan",
         "meshblood.core.companion_wifi_loop",
-        "meshblood.core.companion_mdns_plan",
         "meshblood.core.companion_ble_setup",
         "meshblood.core.CompanionPlatform"
       ],
@@ -10041,6 +10056,8 @@
         "companion: GPS custom switch persists the first-byte decision",
         "companion: GPS excluded by default leaves sensors untouched",
         "companion: GPS excluded still accepts sensor writes without saving prefs",
+        "companion: Heltec V2 reports and persists eight channel slots",
+        "companion: Heltec V4 reports and persists forty channel slots",
         "companion: MeshNode can use the real role hook for raw control",
         "companion: RP2040 enabled with blank SSID skips startup but polls and retries",
         "companion: RP2040 polls link changes and waits strictly past 30s after association",
@@ -10066,6 +10083,7 @@
         "companion: channels2 restores a 16-byte PSK and recomputes its hash",
         "companion: clearing WiFi credentials exposes the build SSID and starts the build pair",
         "companion: contacts3 uses exact offsets and skips transient entries",
+        "companion: cross-build reload protects favourites and stops at first refusal",
         "companion: default and selected full rosters survive migration and restart with legacy prefs",
         "companion: default scope and forced unscoped retain selected hash width",
         "companion: direct radio message queues a v3 frame and sends multipart ACK first",
@@ -10080,6 +10098,7 @@
         "companion: export disabled writes only the disabled code",
         "companion: export returns the 64-byte expanded private key by default",
         "companion: failed display initialization keeps the static BLE PIN without drawing RNG",
+        "companion: failed secondary write retains complete primary roster for retry",
         "companion: fifth transport reports failure and starts the first four",
         "companion: first boot applies fallback, PlatformIO, station_g2 and heltec_v4 radio profiles",
         "companion: first boot retries both reserved prefixes then stops on valid identity",
@@ -10088,12 +10107,14 @@
         "companion: flood and direct retransmit use different inclusive bounds",
         "companion: full rescue poll echoes the overwritten byte and leaves the suffix unread",
         "companion: headless rescue truth table for WiFi RP2040 and USB",
+        "companion: identity import replays all complete records through the small roster allocator",
         "companion: identity save failure returns file IO error and leaves live state alone",
         "companion: import disabled does not replace identity and short requests stay unsupported",
         "companion: import persists both keys and reloads only contacts with fresh ECDH",
         "companion: interface loop releases a frame for the next core pass",
         "companion: invalid hash mode preserves stored mode",
         "companion: invalid private key returns illegal argument without replacing identity",
+        "companion: larger build restores a small roster and leaves room to append",
         "companion: legacy prefs migration reads the full GPS interval",
         "companion: legacy prefs override boost only when byte 92 is present",
         "companion: mDNS is feature-selected and preserves unsanitized node name in TXT",
@@ -10106,6 +10127,7 @@
         "companion: offline overflow evicts the oldest channel entry before any direct message",
         "companion: optional CLI groups are disabled by default",
         "companion: outer service order, pending work sleep gate and RP2040 timeout override",
+        "companion: oversized source is neither read into memory nor migrated as a prefix",
         "companion: packed adv blobs persist in fixed records and match the seven-byte prefix",
         "companion: queued future outbound suppresses nRF52 sleep until drained",
         "companion: region wire name and scope key are retained independently",
@@ -10127,6 +10149,7 @@
         "companion: selected offline queue preserves FIFO and protects direct frames at 16, 128 and 256",
         "companion: self info and set TX power enforce fallback, station_g2 and heltec_v4 ceilings",
         "companion: single link defers GPS and display hook until interface start",
+        "companion: small build migrates full large roster and channels before applying overwrite policy",
         "companion: static and absent BLE builds use the configured code and zero respectively",
         "companion: telemetry contact permissions respect the inverse request mask",
         "companion: timeout formula uses only the low six path bits",
@@ -10137,11 +10160,11 @@
         "companion: zero GPS interval preserves legacy setting but applies GPS"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
-      "notes": "Core companion MyMesh role host-tested (104 tests; mDNS planning is main.cpp policy, see ROLE-COMPANION-0005): ChatMeshApp + MeshHooks/HostServices, 100-contact capacity (device query advertises 50), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5). Review 10: reserved-prefix identity selection (initial + up to 10 retries, 11th saved if exhausted) via mockable CompanionPlatform.radio_new_identity + companion_select_identity; stored identity reused; build-selected radio defaults via CompanionRadioBuild/radio_build/companion_build_prefs (fem_rxgain 1, RADIO_FEM_TXGAIN, SX1262/SX1268 boosted-gain default 1 / override) applied before saved prefs; tests cover defaults, overrides, precedence, legacy byte 92. Review 11: requirement/behaviour explicitly attribute the constructor radio defaults (RADIO_FEM_TXGAIN, USE_SX1262/USE_SX1268 boosted gain, fem_rxgain 1 before loadPrefs) and first-boot identity selection (MyMesh.cpp:903-943) to this MyMesh.cpp row. Review 12: CMD_SET_CUSTOM_VAR gps/gps_interval handler (MyMesh.cpp:1858-1867) belongs to this MyMesh.cpp row: setter always called, reply OK/ERR preserved, GPS prefs update+save gated by env_include_gps, atoi-compatible interval parse + clamp with prefs.json persistence tests. Review 12: CompanionRadioBuild extended with frequency/bandwidth/SF/CR/tx power and optional max (absent max inherits tx power); saved prefs override then sanitisation clamps to effective max; startup/self-info/TX share max; CompanionPlatform.max_tx_power removed; tests fallback/PlatformIO/station_g2/heltec_v4/saved override/effective snapshot. Review 13: CompanionRadioBuild.offline_queue_size (16 default; 256 heltec_v4/station_g2 BLE/Wi-Fi envs) heap-reserved with upstream oldest-channel eviction/drop/FIFO, tests 16/128/256; max_contacts (100 default; 350 variants) propagates to BaseChatMesh, allocation, device query /2 (50/175); wire-level self-info max TX power 19/20/22 and TX command ceiling acceptance/rejection tests.",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
+      "notes": "Core companion MyMesh role host-tested (112 tests; mDNS planning is main.cpp policy, see ROLE-COMPANION-0005): ChatMeshApp + MeshHooks/HostServices, build-selected 100/350 contact capacity (device query advertises 50/175), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5). Review 10: reserved-prefix identity selection (initial + up to 10 retries, 11th saved if exhausted) via mockable CompanionPlatform.radio_new_identity + companion_select_identity; stored identity reused; build-selected radio defaults via CompanionRadioBuild/radio_build/companion_build_prefs (fem_rxgain 1, RADIO_FEM_TXGAIN, SX1262/SX1268 boosted-gain default 1 / override) applied before saved prefs; tests cover defaults, overrides, precedence, legacy byte 92. Review 11: requirement/behaviour explicitly attribute the constructor radio defaults (RADIO_FEM_TXGAIN, USE_SX1262/USE_SX1268 boosted gain, fem_rxgain 1 before loadPrefs) and first-boot identity selection (MyMesh.cpp:903-943) to this MyMesh.cpp row. Review 12: CMD_SET_CUSTOM_VAR gps/gps_interval handler (MyMesh.cpp:1858-1867) belongs to this MyMesh.cpp row: setter always called, reply OK/ERR preserved, GPS prefs update+save gated by env_include_gps, atoi-compatible interval parse + clamp with prefs.json persistence tests. Review 12: CompanionRadioBuild extended with frequency/bandwidth/SF/CR/tx power and optional max (absent max inherits tx power); saved prefs override then sanitisation clamps to effective max; startup/self-info/TX share max; CompanionPlatform.max_tx_power removed; tests fallback/PlatformIO/station_g2/heltec_v4/saved override/effective snapshot. Review 13: CompanionRadioBuild.offline_queue_size (16 default; 256 heltec_v4/station_g2 BLE/Wi-Fi envs) heap-reserved with upstream oldest-channel eviction/drop/FIFO, tests 16/128/256; max_contacts (100 default; 350 variants) propagates to BaseChatMesh, allocation, device query /2 (50/175); wire-level self-info max TX power 19/20/22 and TX command ceiling acceptance/rejection tests. Review 14: boot and identity-import reload share the complete-image reader and allocator policy; device-query/channel-boundary tests at 40 and 8 channels (Heltec V4/V2 profiles).",
       "upstream_blob": "2ca0c97c5fb7d1fa0c0956380a481b845735b845"
     },
     {
@@ -10199,6 +10222,8 @@
         "companion: GPS custom switch persists the first-byte decision",
         "companion: GPS excluded by default leaves sensors untouched",
         "companion: GPS excluded still accepts sensor writes without saving prefs",
+        "companion: Heltec V2 reports and persists eight channel slots",
+        "companion: Heltec V4 reports and persists forty channel slots",
         "companion: MeshNode can use the real role hook for raw control",
         "companion: RP2040 enabled with blank SSID skips startup but polls and retries",
         "companion: RP2040 polls link changes and waits strictly past 30s after association",
@@ -10224,6 +10249,7 @@
         "companion: channels2 restores a 16-byte PSK and recomputes its hash",
         "companion: clearing WiFi credentials exposes the build SSID and starts the build pair",
         "companion: contacts3 uses exact offsets and skips transient entries",
+        "companion: cross-build reload protects favourites and stops at first refusal",
         "companion: default and selected full rosters survive migration and restart with legacy prefs",
         "companion: default scope and forced unscoped retain selected hash width",
         "companion: direct radio message queues a v3 frame and sends multipart ACK first",
@@ -10238,6 +10264,7 @@
         "companion: export disabled writes only the disabled code",
         "companion: export returns the 64-byte expanded private key by default",
         "companion: failed display initialization keeps the static BLE PIN without drawing RNG",
+        "companion: failed secondary write retains complete primary roster for retry",
         "companion: fifth transport reports failure and starts the first four",
         "companion: first boot applies fallback, PlatformIO, station_g2 and heltec_v4 radio profiles",
         "companion: first boot retries both reserved prefixes then stops on valid identity",
@@ -10246,12 +10273,14 @@
         "companion: flood and direct retransmit use different inclusive bounds",
         "companion: full rescue poll echoes the overwritten byte and leaves the suffix unread",
         "companion: headless rescue truth table for WiFi RP2040 and USB",
+        "companion: identity import replays all complete records through the small roster allocator",
         "companion: identity save failure returns file IO error and leaves live state alone",
         "companion: import disabled does not replace identity and short requests stay unsupported",
         "companion: import persists both keys and reloads only contacts with fresh ECDH",
         "companion: interface loop releases a frame for the next core pass",
         "companion: invalid hash mode preserves stored mode",
         "companion: invalid private key returns illegal argument without replacing identity",
+        "companion: larger build restores a small roster and leaves room to append",
         "companion: legacy prefs migration reads the full GPS interval",
         "companion: legacy prefs override boost only when byte 92 is present",
         "companion: mDNS is feature-selected and preserves unsanitized node name in TXT",
@@ -10264,6 +10293,7 @@
         "companion: offline overflow evicts the oldest channel entry before any direct message",
         "companion: optional CLI groups are disabled by default",
         "companion: outer service order, pending work sleep gate and RP2040 timeout override",
+        "companion: oversized source is neither read into memory nor migrated as a prefix",
         "companion: packed adv blobs persist in fixed records and match the seven-byte prefix",
         "companion: queued future outbound suppresses nRF52 sleep until drained",
         "companion: region wire name and scope key are retained independently",
@@ -10285,6 +10315,7 @@
         "companion: selected offline queue preserves FIFO and protects direct frames at 16, 128 and 256",
         "companion: self info and set TX power enforce fallback, station_g2 and heltec_v4 ceilings",
         "companion: single link defers GPS and display hook until interface start",
+        "companion: small build migrates full large roster and channels before applying overwrite policy",
         "companion: static and absent BLE builds use the configured code and zero respectively",
         "companion: telemetry contact permissions respect the inverse request mask",
         "companion: timeout formula uses only the low six path bits",
@@ -10295,11 +10326,11 @@
         "companion: zero GPS interval preserves legacy setting but applies GPS"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
-      "notes": "Core companion MyMesh role host-tested (104 tests): ChatMeshApp + MeshHooks/HostServices, 100-contact capacity (device query advertises 50), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5). Review 10: reserved-prefix identity selection (initial + up to 10 retries, 11th saved if exhausted) via mockable CompanionPlatform.radio_new_identity + companion_select_identity; stored identity reused; build-selected radio defaults via CompanionRadioBuild/radio_build/companion_build_prefs (fem_rxgain 1, RADIO_FEM_TXGAIN, SX1262/SX1268 boosted-gain default 1 / override) applied before saved prefs; tests cover defaults, overrides, precedence, legacy byte 92.",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
+      "notes": "Core companion MyMesh role host-tested (112 tests): ChatMeshApp + MeshHooks/HostServices, build-selected 100/350 contact capacity (device query advertises 50/175), effective ADC/tz formatting, per-poll rescue CLI (echo incl. LF, final-stored-byte CR only, one dispatch per poll, spillover, dual-interface flag), feature-selected buzzer/Wi-Fi/UI commands, identity export/import (default-enabled per upstream arduino_base, disabled selectable; validation, persistence, contact-cache invalidation, error frames), build-default flood scope before prefs load, attach_dynamic_prefs seam. Deferred platform bindings: physical Wi-Fi/BLE/display peripherals and mDNS/interface calls, main.cpp hardware bring-up (M5). Review 10: reserved-prefix identity selection (initial + up to 10 retries, 11th saved if exhausted) via mockable CompanionPlatform.radio_new_identity + companion_select_identity; stored identity reused; build-selected radio defaults via CompanionRadioBuild/radio_build/companion_build_prefs (fem_rxgain 1, RADIO_FEM_TXGAIN, SX1262/SX1268 boosted-gain default 1 / override) applied before saved prefs; tests cover defaults, overrides, precedence, legacy byte 92.",
       "upstream_blob": "28694b8c1ea124d9b318b4fa1b8707c881d502b5"
     },
     {
@@ -10313,7 +10344,7 @@
       "status": "inventoried",
       "requirement": "Companion main.cpp application policy: setup ordering (serial/board/radio/RNG/FS, begin, interface registration/start, sensors, GPS apply, display), BLE/Wi-Fi/mDNS plans, multi-endpoint registration, outer app_step loop and rescue.",
       "behaviour": "Host-tested main.cpp application policy: companion_ble_setup, wifi_start_plan/loop, derived mDNS plan, four-combination mDNS eligibility, companion_apply_gps_prefs at start_interface with positive legacy interval rule, companion_begin_multi/start_interface wiring, CompanionNode.app_step/core/refresh ordering; physical transports/display/GPS/Wi-Fi/BLE calls remain M5. Build-selected radio defaults and first-boot identity selection are MyMesh.cpp constructor/begin policy documented under ROLE-COMPANION-0003/0004, not main.cpp.",
-      "destination": "src/roles/companion_mesh.blood (startup/connection policy: companion_ble_setup, companion_wifi_start_plan, companion_wifi_loop, companion_mdns_name/plan, CompanionMesh.features fields, CompanionPlatform wifi seams, companion_apply_gps_prefs, companion_has_esp_mdns(esp_mdns && wifi_interface), companion_interval_seconds; source tree src/core/multi_serial_interface.blood (135), companion_mesh.blood (2746))",
+      "destination": "src/roles/companion_mesh.blood (startup/connection policy: companion_ble_setup, companion_wifi_start_plan, companion_wifi_loop, companion_mdns_name/plan, CompanionMesh.features fields, CompanionPlatform wifi seams, companion_apply_gps_prefs, companion_has_esp_mdns(esp_mdns && wifi_interface), companion_interval_seconds; source tree src/core/multi_serial_interface.blood (135), companion_mesh.blood (2745))",
       "symbols": [
         "meshblood.core.CompanionNode",
         "meshblood.core.CompanionNode.new",
@@ -10329,7 +10360,8 @@
         "meshblood.core.companion_ble_setup",
         "meshblood.core.companion_has_esp_mdns",
         "meshblood.core.companion_apply_gps_prefs",
-        "meshblood.core.companion_interval_seconds"
+        "meshblood.core.companion_interval_seconds",
+        "meshblood.core.companion_mdns_plan"
       ],
       "roles": [
         "companion_radio"
@@ -10373,6 +10405,8 @@
         "companion: GPS custom switch persists the first-byte decision",
         "companion: GPS excluded by default leaves sensors untouched",
         "companion: GPS excluded still accepts sensor writes without saving prefs",
+        "companion: Heltec V2 reports and persists eight channel slots",
+        "companion: Heltec V4 reports and persists forty channel slots",
         "companion: MeshNode can use the real role hook for raw control",
         "companion: RP2040 enabled with blank SSID skips startup but polls and retries",
         "companion: RP2040 polls link changes and waits strictly past 30s after association",
@@ -10398,6 +10432,7 @@
         "companion: channels2 restores a 16-byte PSK and recomputes its hash",
         "companion: clearing WiFi credentials exposes the build SSID and starts the build pair",
         "companion: contacts3 uses exact offsets and skips transient entries",
+        "companion: cross-build reload protects favourites and stops at first refusal",
         "companion: default and selected full rosters survive migration and restart with legacy prefs",
         "companion: default scope and forced unscoped retain selected hash width",
         "companion: direct radio message queues a v3 frame and sends multipart ACK first",
@@ -10412,6 +10447,7 @@
         "companion: export disabled writes only the disabled code",
         "companion: export returns the 64-byte expanded private key by default",
         "companion: failed display initialization keeps the static BLE PIN without drawing RNG",
+        "companion: failed secondary write retains complete primary roster for retry",
         "companion: fifth transport reports failure and starts the first four",
         "companion: first boot applies fallback, PlatformIO, station_g2 and heltec_v4 radio profiles",
         "companion: first boot retries both reserved prefixes then stops on valid identity",
@@ -10420,12 +10456,14 @@
         "companion: flood and direct retransmit use different inclusive bounds",
         "companion: full rescue poll echoes the overwritten byte and leaves the suffix unread",
         "companion: headless rescue truth table for WiFi RP2040 and USB",
+        "companion: identity import replays all complete records through the small roster allocator",
         "companion: identity save failure returns file IO error and leaves live state alone",
         "companion: import disabled does not replace identity and short requests stay unsupported",
         "companion: import persists both keys and reloads only contacts with fresh ECDH",
         "companion: interface loop releases a frame for the next core pass",
         "companion: invalid hash mode preserves stored mode",
         "companion: invalid private key returns illegal argument without replacing identity",
+        "companion: larger build restores a small roster and leaves room to append",
         "companion: legacy prefs migration reads the full GPS interval",
         "companion: legacy prefs override boost only when byte 92 is present",
         "companion: mDNS is feature-selected and preserves unsanitized node name in TXT",
@@ -10438,6 +10476,7 @@
         "companion: offline overflow evicts the oldest channel entry before any direct message",
         "companion: optional CLI groups are disabled by default",
         "companion: outer service order, pending work sleep gate and RP2040 timeout override",
+        "companion: oversized source is neither read into memory nor migrated as a prefix",
         "companion: packed adv blobs persist in fixed records and match the seven-byte prefix",
         "companion: queued future outbound suppresses nRF52 sleep until drained",
         "companion: region wire name and scope key are retained independently",
@@ -10459,6 +10498,7 @@
         "companion: selected offline queue preserves FIFO and protects direct frames at 16, 128 and 256",
         "companion: self info and set TX power enforce fallback, station_g2 and heltec_v4 ceilings",
         "companion: single link defers GPS and display hook until interface start",
+        "companion: small build migrates full large roster and channels before applying overwrite policy",
         "companion: static and absent BLE builds use the configured code and zero respectively",
         "companion: telemetry contact permissions respect the inverse request mask",
         "companion: timeout formula uses only the low six path bits",
@@ -10469,11 +10509,11 @@
         "companion: zero GPS interval preserves legacy setting but applies GPS"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
-      "notes": "Host-testable application policy of examples/companion_radio/main.cpp translated and tested (104 tests): build-default Wi-Fi SSID/PWD fallback + effective get wifi.ssid; BLE PIN selection (stored pin, static code, random 100000..999999 only when display_class && display_ready() && code 123456) and BLE name prefix/override; Wi-Fi start plan (saved else build pair, enabled && ssid) with variant policies - ESP32 event-driven (wifi_next_event disconnected/got-ip, 10s default, initial timestamp 0, wifi_disconnect+wifi_reconnect, post-call clock sample) vs RP2040 polled (30s default, post-join initial anchor, 5s WIFI_RETRY_TIMEOUT override via wifi_retry_timeout_ms, wifi_begin_no_block, link-change condition, blank-SSID enabled-pref quirk); mDNS name sanitisation/cap + TXT metadata plan (feature-gated by derived companion_has_esp_mdns = wifi_interface && esp_mdns); MultiSerialInterface registration policy (Bluetooth iff ble_pin_defined, WiFi iff started, optional USB/Ethernet/HardwareSerial via CompanionSerialEndpoint::begin + CompanionLinkEndpoints, upstream order/capacity, startInterface enables manager); loopCore order via core_step (mesh incl. serial receive/rescue after Dispatcher loop, then interface manager loop, then sensors_loop), app_step outer order (UI loop when display_class, rtc tick, board loop, watchdog loop when has_external_watchdog, NRF52 board sleep when idle, Wi-Fi retry last), guarded e-ink refresh_step/refresh_step_with (hook installed iff display_class && display_ready() && eink_refresh_loop, reentrancy guard, core-only). Remaining main.cpp content is hardware bring-up, physical transport/display/sensor driver classes (SerialWifiInterface, SerialBLEInterface, ArduinoSerialInterface, Ethernet interface classes, UI tasks, display drivers) and board mounts = M5/M6. Review 6: rescue_dual_interface derived from wifi_interface && wifi_rp2040 && !usb_interface (MyMesh.cpp:2601-2605) with eight-case truth table; causal ordering tests (deferred pending_rx released by serial r#loop consumed on next mesh pass; queued-outbound NRF52 sleep suppression/resumption). Review 7: boot advert timing and docs/ledger residue cleaned; companion unchanged functionally (derived rescue mode as above). Review 8: GPS startup apply (env_include_gps default off) once at start_interface: legacy gps_interval written only when present and >0 then common_gps_apply; single-link GPS builds defer display hook to start_interface. mDNS eligibility derived companion_has_esp_mdns = wifi_interface && esp_mdns (esp_mdns source flag; no independent has_esp_mdns). Review 9: shared common_setting_present value-presence semantics (first matching name must have Some value; absent value = missing key) for legacy gps_interval write; Review 12: main.cpp-level tests cover build radio fallback, PlatformIO 869.618/62.5/8/5/20, station_g2 TX7/max19, heltec_v4 TX10/max22 and saved overrides through effective startup snapshot; constructor build defaults live in MyMesh.cpp (ROLE-COMPANION-0003). Review 13: startup/connection tests cover selected queue/contact capacity and command-frame max TX power ceilings (19/20/22).",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
+      "notes": "Host-testable application policy of examples/companion_radio/main.cpp translated and tested (112 tests): build-default Wi-Fi SSID/PWD fallback + effective get wifi.ssid; BLE PIN selection (stored pin, static code, random 100000..999999 only when display_class && display_ready() && code 123456) and BLE name prefix/override; Wi-Fi start plan (saved else build pair, enabled && ssid) with variant policies - ESP32 event-driven (wifi_next_event disconnected/got-ip, 10s default, initial timestamp 0, wifi_disconnect+wifi_reconnect, post-call clock sample) vs RP2040 polled (30s default, post-join initial anchor, 5s WIFI_RETRY_TIMEOUT override via wifi_retry_timeout_ms, wifi_begin_no_block, link-change condition, blank-SSID enabled-pref quirk); mDNS name sanitisation/cap + TXT metadata plan (feature-gated by derived companion_has_esp_mdns = wifi_interface && esp_mdns); MultiSerialInterface registration policy (Bluetooth iff ble_pin_defined, WiFi iff started, optional USB/Ethernet/HardwareSerial via CompanionSerialEndpoint::begin + CompanionLinkEndpoints, upstream order/capacity, startInterface enables manager); loopCore order via core_step (mesh incl. serial receive/rescue after Dispatcher loop, then interface manager loop, then sensors_loop), app_step outer order (UI loop when display_class, rtc tick, board loop, watchdog loop when has_external_watchdog, NRF52 board sleep when idle, Wi-Fi retry last), guarded e-ink refresh_step/refresh_step_with (hook installed iff display_class && display_ready() && eink_refresh_loop, reentrancy guard, core-only). Remaining main.cpp content is hardware bring-up, physical transport/display/sensor driver classes (SerialWifiInterface, SerialBLEInterface, ArduinoSerialInterface, Ethernet interface classes, UI tasks, display drivers) and board mounts = M5/M6. Review 6: rescue_dual_interface derived from wifi_interface && wifi_rp2040 && !usb_interface (MyMesh.cpp:2601-2605) with eight-case truth table; causal ordering tests (deferred pending_rx released by serial r#loop consumed on next mesh pass; queued-outbound NRF52 sleep suppression/resumption). Review 7: boot advert timing and docs/ledger residue cleaned; companion unchanged functionally (derived rescue mode as above). Review 8: GPS startup apply (env_include_gps default off) once at start_interface: legacy gps_interval written only when present and >0 then common_gps_apply; single-link GPS builds defer display hook to start_interface. mDNS eligibility derived companion_has_esp_mdns = wifi_interface && esp_mdns (esp_mdns source flag; no independent has_esp_mdns). Review 9: shared common_setting_present value-presence semantics (first matching name must have Some value; absent value = missing key) for legacy gps_interval write; Review 12: main.cpp-level tests cover build radio fallback, PlatformIO 869.618/62.5/8/5/20, station_g2 TX7/max19, heltec_v4 TX10/max22 and saved overrides through effective startup snapshot; constructor build defaults live in MyMesh.cpp (ROLE-COMPANION-0003). Review 13: startup/connection tests cover selected queue/contact capacity and command-frame max TX power ceilings (19/20/22). Review 14: companion_mdns_plan symbol ownership kept on this main.cpp row; device-query/channel profile coverage aligned with companion role tests.",
       "upstream_blob": "57a33c175692128496ab3e903266d2f73fe62796"
     },
     {
@@ -10534,10 +10574,10 @@
         "kiss_modem: sign and verify hardware commands"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
       "notes": "Host-verified KissModem translation at this revision: KISS framing, all standard commands + 33 SetHardware subcommands, 752-byte TX queue state machine, RX parser, identity persistence. Deviations: bounded identity retry (initial draw + up to 10 retries = 11 candidates; 11th reserved saved if exhausted; upstream loops unbounded), KissSerial byte-stream seam, callbacks folded into KissRadio; physical UART/board/radio drivers remain M5; the main.cpp application loop is translated as KissModem.app_step (ROLE-KISS-0003). Also covers the app_step seam methods (KissBoard.board_loop, KissRadio.trigger_noise_floor_calibrate/radio_loop) used by the production KISS application loop.",
       "upstream_blob": "4d9cdbdb3b6a4ae5fdd1bdbe83df3e721088392b"
     },
@@ -10598,10 +10638,10 @@
         "kiss_modem: sign and verify hardware commands"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
       "notes": "Header translated alongside ROLE-KISS-0001; same deviations. Also covers the app_step seam methods (KissBoard.board_loop, KissRadio.trigger_noise_floor_calibrate/radio_loop) used by the production KISS application loop.",
       "upstream_blob": "bee416345ff08969aa005537a7f08044c9a76ae1"
     },
@@ -10665,10 +10705,10 @@
         "kiss_modem: sign and verify hardware commands"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
       "notes": "Application loop of examples/kiss_modem/main.cpp:155-169 translated as KissModem.app_step (modem loop -> guarded poll_radio_rx when neither transmitting nor host-output backed up -> board loop -> 2000 ms noise-floor calibration trigger with clock resample -> radio loop), 6 tests of the 24 KISS tests covering ordinary receive, TX/backpressure suppression, resumption, calibration timing/rollover and call order. Remaining main.cpp content is hardware bring-up (Serial/UART/USB setup, callbacks wiring, board/radio driver loop bodies behind the seams) = M5. Review 10: KISS retry bound stated precisely (initial + up to 10 retries; 11 candidates) with sequence-RNG tests for reserved\u2192valid stop and all-reserved exhaustion saving the 11th candidate. Review 11: exhaustion test reloads the persisted identity and verifies it equals the 11th candidate with zero further draws; valid fourth draw uses sequence index 3.",
       "upstream_blob": "dd1ee14fbde34b78119059c19f1b8c93148347d5"
     },
@@ -10780,6 +10820,7 @@
         "repeater: control DISCOVER_REQ queues a zero-hop response with a widened delay",
         "repeater: disabled GPS feature blocks both aliases despite enabled CLI options",
         "repeater: disabling startup advert leaves periodic timers independent",
+        "repeater: empty build strings are copied verbatim",
         "repeater: extra.sf calls the radio with the parsed values and commits only on success",
         "repeater: fallback and PlatformIO radio profiles reach the driver and boot advert",
         "repeater: lazy ACL save happens when the expiry timer passes",
@@ -10805,11 +10846,11 @@
         "repeater: stats-core, stats-radio and stats-packets replies"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
-      "notes": "Core repeater role host-tested (67 tests): forwarding, stats, telemetry, ACL/regions, bridge seam, side-detector config through radio seam, attach_dynamic_prefs seam, and application console/Ethernet routing (RepeaterConsole: 160-byte buffers, serial framing, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred platform bindings: physical RS232/ESPNow transports + ingress/settings binding (M6, incl. effective-settings assertion), LR2021 side-detector driver (M6), physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5. Review 10: CLI radio.rxgain always invokes the radio driver seam with parsed enabled value (incl. short suffix) and returns its synchronous result; tests through role dispatch. Review 11: RepeaterRadioBuild/new_with_radio_build seed rx_boosted_gain (0 unless SX1262/SX1268 then SX126X_RX_BOOSTED_GAIN or 1) before saved prefs; fem_rxgain 1; saved prefs override; startup driver application is the effective value. Review 12: RepeaterRadioBuild extended with freq/bw/sf/cr/tx_power and advert_name/lat/lon/admin_password applied before saved prefs (C++ fallbacks 915/250/10/5/20, repeater/0/0/password); tests fallback/PlatformIO 869.618/62.5/8/5/20/station_g2 (TX7, Station G2 Repeater)/heltec_v4 (TX10)/saved overrides/effective startup driver args/decoded first-boot advert. Review 13: MyMesh.cpp row describes role logic only; application console/Ethernet routing and boot scheduling are ROLE-REPEATER-0004 (main.cpp) policy.",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
+      "notes": "Core repeater role host-tested (68 tests): forwarding, stats, telemetry, ACL/regions, bridge seam, side-detector config through radio seam, attach_dynamic_prefs seam with mock transports (console/Ethernet routing belongs to main.cpp, ROLE-REPEATER-0004). Deferred platform bindings: physical RS232/ESPNow transports + ingress/settings binding (M6, incl. effective-settings assertion), LR2021 side-detector driver (M6), physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5. Review 10: CLI radio.rxgain always invokes the radio driver seam with parsed enabled value (incl. short suffix) and returns its synchronous result; tests through role dispatch. Review 11: RepeaterRadioBuild/new_with_radio_build seed rx_boosted_gain (0 unless SX1262/SX1268 then SX126X_RX_BOOSTED_GAIN or 1) before saved prefs; fem_rxgain 1; saved prefs override; startup driver application is the effective value. Review 12: RepeaterRadioBuild extended with freq/bw/sf/cr/tx_power and advert_name/lat/lon/admin_password applied before saved prefs (C++ fallbacks 915/250/10/5/20, repeater/0/0/password); tests fallback/PlatformIO 869.618/62.5/8/5/20/station_g2 (TX7, Station G2 Repeater)/heltec_v4 (TX10)/saved overrides/effective startup driver args/decoded first-boot advert. Review 14: Heltec RX boost profile test asserts effective preference and driver against independent expected value 1; explicit empty-string advert_name/admin_password constructor test proves verbatim copy.",
       "upstream_blob": "be7d68e3554c156cbb7db4898b0a83196d6a16db"
     },
     {
@@ -10897,6 +10938,7 @@
         "repeater: control DISCOVER_REQ queues a zero-hop response with a widened delay",
         "repeater: disabled GPS feature blocks both aliases despite enabled CLI options",
         "repeater: disabling startup advert leaves periodic timers independent",
+        "repeater: empty build strings are copied verbatim",
         "repeater: extra.sf calls the radio with the parsed values and commits only on success",
         "repeater: fallback and PlatformIO radio profiles reach the driver and boot advert",
         "repeater: lazy ACL save happens when the expiry timer passes",
@@ -10922,11 +10964,11 @@
         "repeater: stats-core, stats-radio and stats-packets replies"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
-      "notes": "Core repeater role host-tested (67 tests): forwarding, stats, telemetry, ACL/regions, bridge seam, side-detector config through radio seam, attach_dynamic_prefs seam, and application console/Ethernet routing (RepeaterConsole: 160-byte buffers, serial framing, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred platform bindings: physical RS232/ESPNow transports + ingress/settings binding (M6, incl. effective-settings assertion), LR2021 side-detector driver (M6), physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5.",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
+      "notes": "Core repeater role host-tested (68 tests): forwarding, stats, telemetry, ACL/regions, bridge seam, side-detector config through radio seam, attach_dynamic_prefs seam with mock transports (console/Ethernet routing belongs to main.cpp, ROLE-REPEATER-0004). Deferred platform bindings: physical RS232/ESPNow transports + ingress/settings binding (M6, incl. effective-settings assertion), LR2021 side-detector driver (M6), physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5.",
       "upstream_blob": "77955c4581b327337151d556702239b552154bd4"
     },
     {
@@ -11000,6 +11042,7 @@
         "repeater: control DISCOVER_REQ queues a zero-hop response with a widened delay",
         "repeater: disabled GPS feature blocks both aliases despite enabled CLI options",
         "repeater: disabling startup advert leaves periodic timers independent",
+        "repeater: empty build strings are copied verbatim",
         "repeater: extra.sf calls the radio with the parsed values and commits only on success",
         "repeater: fallback and PlatformIO radio profiles reach the driver and boot advert",
         "repeater: lazy ACL save happens when the expiry timer passes",
@@ -11025,10 +11068,10 @@
         "repeater: stats-core, stats-radio and stats-packets replies"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
       "notes": "RateLimiter.h host-verified inside repeater_mesh.blood (4 unit assertions + anon/discover limiters).",
       "upstream_blob": "a6633c0a26864d3f7ad052ef852d03b2a020c5fc"
     },
@@ -11116,6 +11159,7 @@
         "repeater: control DISCOVER_REQ queues a zero-hop response with a widened delay",
         "repeater: disabled GPS feature blocks both aliases despite enabled CLI options",
         "repeater: disabling startup advert leaves periodic timers independent",
+        "repeater: empty build strings are copied verbatim",
         "repeater: extra.sf calls the radio with the parsed values and commits only on success",
         "repeater: fallback and PlatformIO radio profiles reach the driver and boot advert",
         "repeater: lazy ACL save happens when the expiry timer passes",
@@ -11141,10 +11185,10 @@
         "repeater: stats-core, stats-radio and stats-packets replies"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
       "notes": "Host-testable policy of examples/simple_repeater/main.cpp translated and tested: serial console framing/routing (RepeaterConsole/RoleConsoleEthernet, called before app_step at the M5 loop site), Ethernet maintain/line-read policy, default-enabled 16000 ms zero-hop boot advert created and queued immediately at RepeaterHost.begin startup (advert timestamp and dispatcher deadline anchored at startup; delayed first pass keeps 17000 for startup 1000; wrap 0xFFFFF000 -> 0x00002E80), and RepeaterHost.app_step ordering - board_loop, Ethernet poll when ethernet_interface, user-button state machine (1500 ms hold action, release reset, wrap, t=0 sentinel restart, repeated call on later held passes as upstream never-returns assumption, feature-gated), mesh step (bridge poll/sync/dispatch/after/flush), sensors_loop, ui_loop when display_class, rtc_tick, watchdog_loop when has_external_watchdog, low-power sleep decision (powersaving_enabled && !has_pending_work(): NRF52 board_sleep(0); else strict millisHasNowPassed(powersaving_firstsleep_secs*1000) board_sleep(30)). Remaining main.cpp content is hardware bring-up and physical bindings (board/radio/display/UI/RTC/watchdog/power/sleep/serial transports) = M5/M6. Review 8: env_include_gps (default off) startup writes legacy gps_interval setting whenever exposed including zero, then common_gps_apply(prefs.gps, sensors, guard_configured); production StaticPoolPacketManager boot-advert wrap test (RTC 1000 vs millis 0xFFFFF000, deadline 0x00002E80, no pre-wrap dispatch, dispatch at 0x00002E81). Review 9: value-aware common_setting_present gates the legacy gps_interval write (absent value behaves missing; empty present writes); GPS apply still runs when skipped; cli.gps_aliases derived from env_include_gps on every CommonCli.handle_command call with enabled/disabled gps setloc + gps advert role-path tests. Review 10: dispatch derives cli.nrf52 = role.nrf52_platform (powersaving on/off + get bootloader.ver share sleep selector; conflicting stored flag, both states, ESP32 non-bridge and bridge tests); set radio.rxgain uses exact two-byte on decision, always calls radio driver synchronously with enabled value, stores pref and returns driver OK/Error: unsupported; tests suffixes/rejection/call count/persisted readback. Review 11: startup driver value and CLI get radio.rxgain readback tested for neither radio, SX1262, SX1268, explicit 0 (station_g2) and 1, both saved-override directions. Review 12: startup effective driver args/snapshot and decoded first-boot advert identity tested for fallback, PlatformIO, station_g2 and heltec_v4 profiles plus saved overrides.",
       "upstream_blob": "cb1a7d693d004e90d40a7e32ae1e2e511028f1ff"
     },
@@ -11221,6 +11265,7 @@
         "room: direct keep-alive ACK appends the unsynced count",
         "room: disabled GPS feature blocks both aliases despite enabled CLI options",
         "room: disabled boot advert leaves both queues empty",
+        "room: empty build strings are copied verbatim",
         "room: fallback and PlatformIO radio profiles reach the driver and boot advert",
         "room: forwarding policy, peer path storage and encoded ACK processing",
         "room: login passwords map to admin, read-write and guest; blank needs ACL membership",
@@ -11239,11 +11284,11 @@
         "room: telemetry reply and admin-only access list"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
-      "notes": "Core room server role host-tested (44 tests): stats, logins, post queue/push, ACL/regions, attach_dynamic_prefs seam, and application console/Ethernet routing (RoomConsole: 152-byte buffers, serial framing echoing LF, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred: physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log, platform openAppend branches; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5. Review 10: RX gain CLI driver propagation covered through role dispatch (on/off/only/short/garbage/reject/persisted readback). Review 11: RoomRadioBuild/new_with_radio_build seed rx_boosted_gain (0 unless SX1262/SX1268 then SX126X_RX_BOOSTED_GAIN or 1) before saved prefs; fem_rxgain 1; saved prefs override; startup driver application is the effective value. Review 12: RoomRadioBuild extended with freq/bw/sf/cr/tx_power + advert_name/lat/lon/admin_password + optional guest_password (ROOM_PASSWORD) before saved prefs; tests fallback/PlatformIO/station_g2/heltec_v4/saved overrides/effective driver args/decoded first-boot advert. Review 13: MyMesh.cpp row describes role logic only; application console/Ethernet routing and boot scheduling are ROLE-ROOM-0003 (main.cpp) policy.",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
+      "notes": "Core room server role host-tested (44 tests): stats, logins, post queue/push, ACL/regions, attach_dynamic_prefs seam with mock transports (console/Ethernet routing belongs to main.cpp, ROLE-ROOM-0003). Deferred: physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log, platform openAppend branches; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5. Review 10: RX gain CLI driver propagation covered through role dispatch (on/off/only/short/garbage/reject/persisted readback). Review 11: RoomRadioBuild/new_with_radio_build seed rx_boosted_gain (0 unless SX1262/SX1268 then SX126X_RX_BOOSTED_GAIN or 1) before saved prefs; fem_rxgain 1; saved prefs override; startup driver application is the effective value. Review 12: RoomRadioBuild extended with freq/bw/sf/cr/tx_power + advert_name/lat/lon/admin_password + optional guest_password (ROOM_PASSWORD) before saved prefs; tests fallback/PlatformIO/station_g2/heltec_v4/saved overrides/effective driver args/decoded first-boot advert. Review 14: explicit empty-string advert_name/admin_password constructor test proves verbatim copy.",
       "upstream_blob": "fbfbf52ee1068c9bf8c9e80fa827d4a0846437ad"
     },
     {
@@ -11321,6 +11366,7 @@
         "room: direct keep-alive ACK appends the unsynced count",
         "room: disabled GPS feature blocks both aliases despite enabled CLI options",
         "room: disabled boot advert leaves both queues empty",
+        "room: empty build strings are copied verbatim",
         "room: fallback and PlatformIO radio profiles reach the driver and boot advert",
         "room: forwarding policy, peer path storage and encoded ACK processing",
         "room: login passwords map to admin, read-write and guest; blank needs ACL membership",
@@ -11339,11 +11385,11 @@
         "room: telemetry reply and admin-only access list"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
-      "notes": "Core room server role host-tested (44 tests): stats, logins, post queue/push, ACL/regions, attach_dynamic_prefs seam, and application console/Ethernet routing (RoomConsole: 152-byte buffers, serial framing echoing LF, eth.status precedence, mesh fallback, banner/client replacement, reply routing) with mock transports. Deferred: physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log, platform openAppend branches; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5. Review 10: RX gain CLI driver propagation covered through role dispatch (on/off/only/short/garbage/reject/persisted readback).",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
+      "notes": "Core room server role host-tested (44 tests): stats, logins, post queue/push, ACL/regions, attach_dynamic_prefs seam with mock transports (console/Ethernet routing belongs to main.cpp, ROLE-ROOM-0003). Deferred: physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), MESH_DEBUG raw log, platform openAppend branches; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5. Review 10: RX gain CLI driver propagation covered through role dispatch (on/off/only/short/garbage/reject/persisted readback).",
       "upstream_blob": "9fe408533b0dfd13fbb34ab40a513221f7894d12"
     },
     {
@@ -11410,6 +11456,7 @@
         "room: direct keep-alive ACK appends the unsynced count",
         "room: disabled GPS feature blocks both aliases despite enabled CLI options",
         "room: disabled boot advert leaves both queues empty",
+        "room: empty build strings are copied verbatim",
         "room: fallback and PlatformIO radio profiles reach the driver and boot advert",
         "room: forwarding policy, peer path storage and encoded ACK processing",
         "room: login passwords map to admin, read-write and guest; blank needs ACL membership",
@@ -11428,10 +11475,10 @@
         "room: telemetry reply and admin-only access list"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
       "notes": "Host-testable application policy of examples/simple_room_server/main.cpp translated in room_mesh.blood: serial line assembly/echo/reply formatting (command[152] = MAX_POST_TEXT_LEN+1, ethernet_command[152], upstream echo/CR/full-buffer rules) and Ethernet CLI routing (eth.status local precedence, mesh fallback at timestamp 0, banner/client replacement, read-line framing, reply routing, EthernetCLI.h host logic) \u2014 8 mock-transport console tests within the 44 room tests. Remaining main.cpp content is hardware bring-up (Serial.begin, radio_init, filesystem mount, display, watchdog) = M5/M6. Default-enabled ENABLE_ADVERT_ON_BOOT=1: RoomMesh.start creates and queues one 16000 ms zero-hop advert at startup when advert_on_boot (default true): immediate outbound queue with startup timestamp/deadline (delayed first pass keeps 17000 for startup 1000; wrap 0xFFFFF000 -> 0x00002E80), zero-hop routing, no repetition, disabled flag tested. Remaining main.cpp content hardware bring-up = M5/M6. RoomMesh.app_step reproduces main.cpp:101-164 ordering: Ethernet maintain/line-read when ethernet_interface, mesh step, sensors, UI when display_class, RTC tick, board loop, watchdog when has_external_watchdog; RoomAppPlatform seams; serial RoomConsole caller-side before app_step. Review 8: env_include_gps (default off) startup writes legacy gps_interval setting whenever exposed including zero, then common_gps_apply(prefs.gps, sensors, guard_configured). Review 9: value-aware common_setting_present gates the legacy gps_interval write (absent value behaves missing; empty present writes); GPS apply still runs when skipped; cli.gps_aliases derived from env_include_gps on every CommonCli.handle_command call with enabled/disabled gps setloc + gps advert role-path tests. Review 10: set radio.rxgain exact two-byte on decision, driver called for all suffixes incl. short (enabled false), pref stored and driver OK/Error: unsupported propagated; tests through role dispatch. Review 11: startup driver value and CLI get radio.rxgain readback tested for neither radio, SX1262, SX1268, explicit 0 (station_g2) and 1, both saved-override directions.",
       "upstream_blob": "dad05bba2c60bd62d75357362cf417aad33316a7"
     },
@@ -11507,11 +11554,11 @@
         "secure_chat: welcome prints exactly one newline after the public key"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
-      "notes": "Role logic of simple_secure_chat/main.cpp host-tested in secure_chat.blood (25 tests): ChatMeshApp, BaseChatMesh hooks with 100-contact capacity, SecureChatNode driver, commands, /contacts codec (16,384-byte loader), timeouts. Deferred: Arduino board/Serial/RTC/File bindings, watchdog (M5). Default-enabled ENABLE_ADVERT_ON_BOOT=1: SecureChatNode.begin schedules one 1200 ms flood advert (sendSelfAdvert = createSelfAdvert + sendFlood) after identity sync when advert_on_boot (default true); disabled/no-repeat/delay/routing tested. Remaining main.cpp hardware bring-up = M5/M6. SecureChatNode.app_step reproduces main.cpp:607-613: mesh step (incl. console), RTC tick, watchdog when has_external_watchdog; SecureChatAppPlatform seam. Review 7: show_welcome emits the public-key hex followed by exactly one newline (upstream printHex + println), asserted as exact host LF bytes; Arduino Serial.println CRLF normalization is a documented deviation. Review 9/13: SecureChatNode.begin applies the effective radio configuration once (build-selected BW/SF/CR + saved frequency/tx power) and then queues the 1,200 ms flood boot advert; show_welcome is still a caller/M5 call immediately after begin, so the only remaining upstream ordering difference is that upstream prints showWelcome before queuing the advert (main.cpp:596-603); M5 must NOT apply radio parameters again. Review 12: SecureChatRadioBuild + SecureChatMesh.new_with_radio + SecureChatAppPlatform.apply_radio; startup applies saved frequency/tx power with build-selected BW/SF/CR before the boot advert; tests fallback/PlatformIO/station_g2/heltec_v4/saved overrides/effective driver snapshot. Review 13: SecureChatRadioBuild.max_contacts (100/350) + max_group_channels (40/1) reach BaseChatMesh; heap contact buffers replace 16 KiB read (14,000/49,000 bytes); tests 350 ordered restart/overflow/re-save/preference/smaller-build/list/query and 40-vs-1 channel behaviour; Public recreated at boot; old apply-radio-after-begin recipe retired (single config application in begin before advert; welcome ordering only remaining difference).",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
+      "notes": "Role logic of simple_secure_chat/main.cpp host-tested in secure_chat.blood (25 tests): ChatMeshApp, BaseChatMesh hooks with build-selected 100/350 contact capacity and 40/1 channels, SecureChatNode driver, commands, /contacts codec (capacity-sized heap loader: 14,000/49,000 bytes at 140-byte records), timeouts. Deferred: Arduino board/Serial/RTC/File bindings, watchdog (M5). Default-enabled ENABLE_ADVERT_ON_BOOT=1: SecureChatNode.begin schedules one 1200 ms flood advert (sendSelfAdvert = createSelfAdvert + sendFlood) after identity sync when advert_on_boot (default true); disabled/no-repeat/delay/routing tested. Remaining main.cpp hardware bring-up = M5/M6. SecureChatNode.app_step reproduces main.cpp:607-613: mesh step (incl. console), RTC tick, watchdog when has_external_watchdog; SecureChatAppPlatform seam. Review 7: show_welcome emits the public-key hex followed by exactly one newline (upstream printHex + println), asserted as exact host LF bytes; Arduino Serial.println CRLF normalization is a documented deviation. Review 9/13: SecureChatNode.begin applies the effective radio configuration once (build-selected BW/SF/CR + saved frequency/tx power) and then queues the 1,200 ms flood boot advert; show_welcome is still a caller/M5 call immediately after begin, so the only remaining upstream ordering difference is that upstream prints showWelcome before queuing the advert (main.cpp:596-603); M5 must NOT apply radio parameters again. Review 12: SecureChatRadioBuild + SecureChatMesh.new_with_radio + SecureChatAppPlatform.apply_radio; startup applies saved frequency/tx power with build-selected BW/SF/CR before the boot advert; tests fallback/PlatformIO/station_g2/heltec_v4/saved overrides/effective driver snapshot. Review 13: SecureChatRadioBuild.max_contacts (100/350) + max_group_channels (40/1) reach BaseChatMesh; heap contact buffers replace 16 KiB read (14,000/49,000 bytes); tests 350 ordered restart/overflow/re-save/preference/smaller-build/list/query and 40-vs-1 channel behaviour; Public recreated at boot; old apply-radio-after-begin recipe retired (single config application in begin before advert; welcome ordering only remaining difference). Review 14: M5 binding rows require SecureChatAppPlatform.apply_radio(config) applying five effective values once inside begin (no post-begin setters, no SECURE_CHAT_LORA_* fallback constants); fixed-loader wording retired.",
       "upstream_blob": "2e6ba7126d34d3366d0a33131b80971e1818260d"
     },
     {
@@ -11590,6 +11637,7 @@
         "sensor: control DISCOVER_REQ answers with a zero-hop sensor response",
         "sensor: disabled GPS feature blocks both aliases despite enabled CLI options",
         "sensor: disabled boot advert leaves both queues empty",
+        "sensor: empty build strings are copied verbatim",
         "sensor: fallback and PlatformIO radio profiles reach the driver and boot advert",
         "sensor: forwarding policy, peer search cap, path storage and delays",
         "sensor: login password mapping (read-only, guest, blank ACL member)",
@@ -11604,11 +11652,11 @@
         "sensor: startup queues one zero-hop advert before a delayed first pass"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
-      "notes": "Core SensorMesh role host-tested (35 tests) with SensorApp generic (sensor_app_tests 5): telemetry, AVG_MIN_MAX via app, SUBSCRIBE/UNSUBSCRIBE, alerts; loop order subscriber pushes -> onSensorDataRead -> alert queue. Deferred: physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), admin PLAIN handleIncomingMsg returns false, platform File branches, debug prints; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5. Review 10: CLI set radio.rxgain now calls the radio driver seam (previously reported unsupported) via SensorCli rx_gain_request recorded for role dispatch; tests on/off/only/short/garbage/reject. Review 12: telemetry value encoding (SensorMesh.cpp:232-262) belongs to this SensorMesh.cpp row; TimeSeriesData rows only record/calculate samples. Review 12: SensorRadioBuild + SensorMesh.new_with_radio_build add freq/bw/sf/cr/tx_power + advert_name/lat/lon/admin_password applied before saved prefs; tests fallback/PlatformIO/station_g2/heltec_v4/saved overrides/effective startup driver args/decoded first-boot advert. Review 13: GPS startup preference application (SensorMesh.cpp:965) belongs to this SensorMesh.cpp row, not sensor main.cpp.",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
+      "notes": "Core SensorMesh role host-tested (35 tests) with SensorApp generic (sensor_app_tests 5): telemetry, AVG_MIN_MAX via app, SUBSCRIBE/UNSUBSCRIBE, alerts; loop order subscriber pushes -> onSensorDataRead -> alert queue. Deferred: physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), admin PLAIN handleIncomingMsg returns false, platform File branches, debug prints; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5. Review 10: CLI set radio.rxgain now calls the radio driver seam (previously reported unsupported) via SensorCli rx_gain_request recorded for role dispatch; tests on/off/only/short/garbage/reject. Review 12: telemetry value encoding (SensorMesh.cpp:232-262) belongs to this SensorMesh.cpp row; TimeSeriesData rows only record/calculate samples. Review 12: SensorRadioBuild + SensorMesh.new_with_radio_build add freq/bw/sf/cr/tx_power + advert_name/lat/lon/admin_password applied before saved prefs; tests fallback/PlatformIO/station_g2/heltec_v4/saved overrides/effective startup driver args/decoded first-boot advert. Review 13: GPS startup preference application (SensorMesh.cpp:965) belongs to this SensorMesh.cpp row, not sensor main.cpp. Review 14: SensorMesh.begin and GPS startup preference application belong to this SensorMesh.cpp row (removed from ROLE-SENSOR-0005 main.cpp destination/symbols); explicit empty-string advert_name/admin_password constructor test proves verbatim copy.",
       "upstream_blob": "706ca030b9a00ecd24da6e6e4a7d0c3c6fa6b575"
     },
     {
@@ -11669,6 +11717,7 @@
         "sensor: control DISCOVER_REQ answers with a zero-hop sensor response",
         "sensor: disabled GPS feature blocks both aliases despite enabled CLI options",
         "sensor: disabled boot advert leaves both queues empty",
+        "sensor: empty build strings are copied verbatim",
         "sensor: fallback and PlatformIO radio profiles reach the driver and boot advert",
         "sensor: forwarding policy, peer search cap, path storage and delays",
         "sensor: login password mapping (read-only, guest, blank ACL member)",
@@ -11683,10 +11732,10 @@
         "sensor: startup queues one zero-hop advert before a delayed first pass"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
       "notes": "Core SensorMesh role host-tested (35 tests) with SensorApp generic (sensor_app_tests 5): telemetry, AVG_MIN_MAX via app, SUBSCRIBE/UNSUBSCRIBE, alerts; loop order subscriber pushes -> onSensorDataRead -> alert queue. Deferred: physical sensor registry/GPS driver backing for the host-tested env_include_gps startup policy (M5), admin PLAIN handleIncomingMsg returns false, platform File branches, debug prints; main.cpp hardware bring-up is M5. Host-tested env_include_gps startup writes legacy gps_interval when the sensor exposes a value for it then common_gps_apply; physical sensor/GPS calls M5.",
       "upstream_blob": "667ea61487808711dc694a09b631b2030b900667"
     },
@@ -11742,6 +11791,7 @@
         "sensor: control DISCOVER_REQ answers with a zero-hop sensor response",
         "sensor: disabled GPS feature blocks both aliases despite enabled CLI options",
         "sensor: disabled boot advert leaves both queues empty",
+        "sensor: empty build strings are copied verbatim",
         "sensor: fallback and PlatformIO radio profiles reach the driver and boot advert",
         "sensor: forwarding policy, peer search cap, path storage and delays",
         "sensor: login password mapping (read-only, guest, blank ACL member)",
@@ -11756,10 +11806,10 @@
         "sensor: startup queues one zero-hop advert before a delayed first pass"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
       "notes": "Host-verified TimeSeriesData translation (ring buffer record_data + calc_min_max_avg with min/max/avg output).",
       "upstream_blob": "f6157f9afc746ff14561ce21fed42e7b994e7a32"
     },
@@ -11813,6 +11863,7 @@
         "sensor: control DISCOVER_REQ answers with a zero-hop sensor response",
         "sensor: disabled GPS feature blocks both aliases despite enabled CLI options",
         "sensor: disabled boot advert leaves both queues empty",
+        "sensor: empty build strings are copied verbatim",
         "sensor: fallback and PlatformIO radio profiles reach the driver and boot advert",
         "sensor: forwarding policy, peer search cap, path storage and delays",
         "sensor: login password mapping (read-only, guest, blank ACL member)",
@@ -11827,10 +11878,10 @@
         "sensor: startup queues one zero-hop advert before a delayed first pass"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
       "notes": "Header translated alongside ROLE-SENSOR-0003.",
       "upstream_blob": "6efa7834ad0225ab590b618d83c25d8b7ea9de93"
     },
@@ -11845,7 +11896,7 @@
       "status": "inventoried",
       "requirement": "Sensor main.cpp application policy: battery series and app commands, SensorConsole serial framing, SensorMesh.start startup advert, SensorMesh.app_step loop ordering.",
       "behaviour": "Host-tested policy: SensorAppState 24h@5min battery series, 3.6 V low / 3.4 V critical triggers, magic command, querySeriesData; SensorConsole 160-byte framing; SensorMesh.start boot advert creation at startup; SensorMesh.app_step board \u2192 mesh \u2192 sensors \u2192 UI \u2192 RTC \u2192 watchdog; physical board bring-up M5/M6.",
-      "destination": "src/roles/sensor_app.blood (SensorAppState, SensorConsole declarations); src/roles/sensor_mesh.blood (SensorMesh.app_step application loop, SensorAppPlatform seams, SensorMesh.start immediate startup boot advert: MeshNode.begin + SensorMesh.begin + create_self_advert + Mesh.send_zero_hop 16000, SensorMesh.begin env_include_gps startup GPS preference application using common_setting_present; cli.gps_aliases derived from env_include_gps on every dispatch)",
+      "destination": "src/roles/sensor_app.blood (SensorAppState, SensorConsole declarations); src/roles/sensor_mesh.blood (SensorMesh.app_step application loop, SensorAppPlatform seams, SensorMesh.start immediate startup boot advert: create_self_advert + Mesh.send_zero_hop 16000 per main.cpp; SensorMesh.begin GPS preference application and CLI alias derivation belong to SensorMesh.cpp ROLE-SENSOR-0001)",
       "symbols": [
         "meshblood.core.SensorAppState",
         "meshblood.core.SensorAppState.new",
@@ -11854,8 +11905,7 @@
         "meshblood.core.SensorConsole.read",
         "meshblood.core.SensorMesh.start",
         "meshblood.core.SensorMesh.app_step",
-        "meshblood.core.SensorAppPlatform",
-        "meshblood.core.SensorMesh.begin"
+        "meshblood.core.SensorAppPlatform"
       ],
       "roles": [
         "simple_sensor"
@@ -11873,41 +11923,6 @@
         "STM32_PLATFORM"
       ],
       "tests": [
-        "sensor app: loop order, independent feature gates and one boot advert",
-        "sensor: GPS feature enables setloc and advert despite disabled CLI options",
-        "sensor: GPS startup applies preferences without the legacy setting",
-        "sensor: GPS startup is disabled by default",
-        "sensor: GPS startup replaces an empty legacy value before applying preferences",
-        "sensor: GPS startup skips a named interval with no value but still applies preferences",
-        "sensor: GPS startup writes the legacy interval even without GPS hardware",
-        "sensor: GPS startup writes the saved interval before guard and fix settings",
-        "sensor: GPS startup writes zero and still applies GPS preferences",
-        "sensor: REQ GET_ACCESS_LIST returns admin-only 6-byte prefixes",
-        "sensor: REQ GET_AVG_MIN_MAX aggregates the registered series and gates on role",
-        "sensor: REQ GET_TELEMETRY_DATA builds voltage, sensors and temperature in order",
-        "sensor: REQ SUBSCRIBE and UNSUBSCRIBE manage subscriber state and the scope name",
-        "sensor: RX gain uses the two-byte prefix and persists even on driver rejection",
-        "sensor: TimeSeriesData ring buffer records per interval and wraps",
-        "sensor: admin CLI over the air replies, echo and UTF-8 checks, plain text ignored",
-        "sensor: alerts arm, send, ACK-advance and cancel",
-        "sensor: anonymous admin login creates an admin client and queues a path return",
-        "sensor: boot advert deadline wraps before the first pass",
-        "sensor: constructor defaults and ver/role/board CLI",
-        "sensor: control DISCOVER_REQ answers with a zero-hop sensor response",
-        "sensor: disabled GPS feature blocks both aliases despite enabled CLI options",
-        "sensor: disabled boot advert leaves both queues empty",
-        "sensor: fallback and PlatformIO radio profiles reach the driver and boot advert",
-        "sensor: forwarding policy, peer search cap, path storage and delays",
-        "sensor: login password mapping (read-only, guest, blank ACL member)",
-        "sensor: loop pushes telemetry deltas to subscribers and strips GPS for shared logins",
-        "sensor: loop timers \u2014 advert, temp radio, lazy ACL save, poll interval",
-        "sensor: peer REQ telemetry is served inline and records the reply send",
-        "sensor: platform policy controls power persistence and bootloader queries",
-        "sensor: prefs and identity persist across begin",
-        "sensor: saved radio and identity override build inputs before the first advert",
-        "sensor: self advert carries the sensor type, name and prefs coordinates",
-        "sensor: setperm, get acl, io, erase, region commands and custom commands",
-        "sensor: startup queues one zero-hop advert before a delayed first pass",
         "sensor app: a critical poll arms both; recovery cancels before an expired retry",
         "sensor app: battery samples wrap at 24 hours and answer AVG_MIN_MAX",
         "sensor app: full serial buffer dispatches 158 bytes and leaves unread input",
@@ -11915,10 +11930,10 @@
         "sensor app: serial magic replies through the role command hook"
       ],
       "evidence": [
-        "docs/evidence/m4-review13-fixes.log"
+        "docs/evidence/m4-review14-fixes.log"
       ],
       "reviewer": null,
-      "last_verified_commit": "78214765efbf0e5345a8661dab9993cae0de5438",
+      "last_verified_commit": "656585e8e26d10f5f8228adbebaeec4522f3e8c9",
       "notes": "Application policy of examples/simple_sensor/main.cpp translated to sensor_app.blood (SensorAppState: 24h@5min battery series, 3.4V critical HIGH / 3.6V low LOW triggers, querySeriesData, magic custom command; SensorConsole 160-byte serial framing) and host-tested in sensor_app_tests.blood (5 tests). Remaining main.cpp content is board bring-up only (setup identity/fs/sensors/serial/display, M5). Default-enabled ENABLE_ADVERT_ON_BOOT=1: SensorMesh.start creates and queues one 16000 ms zero-hop advert at startup when advert_on_boot (default true): immediate outbound queue with startup timestamp/deadline (delayed first pass keeps 17000 for startup 1000; wrap 0xFFFFF000 -> 0x00002E80), zero-hop routing, no repetition, disabled flag tested. Remaining main.cpp content hardware bring-up = M5/M6. SensorMesh.app_step reproduces main.cpp:118-161 ordering: board loop, mesh step, sensors, UI when display_class, RTC tick, watchdog when has_external_watchdog; SensorAppPlatform seams; serial SensorConsole caller-side before app_step. Review 8: env_include_gps (default off) startup writes legacy gps_interval setting whenever exposed including zero, then common_gps_apply(prefs.gps, sensors, guard_configured). Review 9: value-aware common_setting_present gates the legacy gps_interval write (absent value behaves missing; empty present writes); GPS apply still runs when skipped; cli.gps_aliases derived from env_include_gps on every CommonCli.handle_command call with enabled/disabled gps setloc + gps advert role-path tests. Review 10: SensorRadioDriver.set_rx_boosted_gain_mode seam; SensorMesh.handle_command drives the radio with CommonCli parsed enabled value (incl. false/short suffix) before saving prefs and returns real OK/Error: unsupported; tests suffix/rejection/call count/persisted readback. Review 12: startup effective driver args and decoded first-boot advert identity tested for fallback, PlatformIO, station_g2 and heltec_v4 profiles plus saved overrides. Review 13: GPS startup preference application is SensorMesh.cpp policy (ROLE-SENSOR-0001), not sensor main.cpp.",
       "upstream_blob": "5a99dcbf5f055ef38520bd77e4bb4d97d55f2b6e"
     },

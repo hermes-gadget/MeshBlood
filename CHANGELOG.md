@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.55 — 2027-01-02 (M4 review 15 fixes: two-volume startup migration/selection, whole-image adaptation, metadata cleanup)
+
+- **Storage volumes**: CompanionFileOps explicit secondary availability/read/write; startup
+  automatically migrates when secondary present, store init precedes mesh init; contacts,
+  channels and packed blobs on selected data volume; identity/prefs//bl primary; upstream
+  move/noclobber/preallocation order tested with real two-volume fixture.
+- **Migration**: whole-image read/write only (128 KiB ceiling, size+1 allocation, single read
+  and all-or-nothing write, source preserved on failure); chunking claims removed; short-read,
+  exact-ceiling and ceiling+1 tests.
+- **Docs/tests**: ledger attribution/count cleanup (RepeaterConsole/RoomMesh.start/RoomConsole
+  moved to main.cpp rows, companion mDNS/Wi-Fi/BLE helpers, sensor main GPS notes); 45/36 counts;
+  eleven-lint-target provenance; secure-chat malformed loader deviation documented.
+  671/671 (322 role + 5 helper; companion 119, repeater 68, room 45, KISS 24, sensor 36,
+  sensor app 5, secure chat 25).
+
 ## 0.0.54 — 2027-01-02 (M4 review 14 fixes: cross-build contact loading, full-image migration, secure-chat binding contract)
 
 - **Companion loading**: complete `/contacts3` image streamed through production allocator

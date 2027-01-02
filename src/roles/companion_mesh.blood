@@ -1290,12 +1290,12 @@ priv fn companion_keep_contact(c: meshblood.core.ContactInfo) -> bool { c.typ !=
 
 pub fn CompanionRole.save_contacts<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) -> bool {
     let bytes = companion_contacts_image(h, companion_keep_contact)
-    h.chat.app.fs.write_file(COMPANION_CONTACT_FILE, bytes.view_of())
+    companion_write_data(mut h.chat.app.fs, COMPANION_CONTACT_FILE, bytes.view_of())
 }
 
 pub fn CompanionRole.save_channels<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) -> bool {
     let bytes = companion_channels_image(h)
-    h.chat.app.fs.write_file(COMPANION_CHANNEL_FILE, bytes.view_of())
+    companion_write_data(mut h.chat.app.fs, COMPANION_CHANNEL_FILE, bytes.view_of())
 }
 
 priv fn CompanionRole.reload_contacts<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut h: CompanionRole<G, C, M, A, F, Q, L, P>) {
@@ -1312,7 +1312,7 @@ pub fn CompanionRole.restore_tables<G: meshblood.core.Rng, C: meshblood.core.Mil
     h.chat.num_channels = 0i64
     // This is the upstream interoperable public channel constant, not a private PSK.
     let _ = h.chat.add_channel("Public", "izOH6cXN6mrJ5e26oRXNcg==")
-    let channels = companion_read_image(mut h.chat.app.fs, COMPANION_CHANNEL_FILE, COMPANION_CHANNEL_BYTES * COMPANION_CHANNEL_LIMIT)
+    let channels = companion_channel_image_from_file(mut h.chat.app.fs)
     let _ = companion_read_channels(mut h, channels.view_of())
 }
 
@@ -1565,8 +1565,9 @@ priv fn companion_select_identity<P: CompanionPlatform>(mut platform: P) -> mesh
 }
 
 priv fn companion_begin_mesh<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, fallback_name: str) {
-    meshblood.core.Dispatcher.begin(mut n.d, mut n.host, mut n.radio)
+    // main.cpp: store.begin precedes the mesh, including identity and prefs.
     n.host.role.chat.app.store.begin(mut n.host.role.chat.app.fs)
+    meshblood.core.Dispatcher.begin(mut n.d, mut n.host, mut n.radio)
     let id = meshblood.core.LocalIdentity.new()
     let loaded: bool = n.host.role.chat.app.store.load_main_identity(mut n.host.role.chat.app.fs, mut id)
     if !loaded {

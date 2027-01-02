@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "MeshBlood",
-  "generated_at": "2027-01-02T15:09:45Z",
+  "generated_at": "2027-01-02T16:29:53Z",
   "upstream": {
     "repo": "https://github.com/meshcore-dev/MeshCore",
     "pinned_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
@@ -119,7 +119,7 @@
       "room-server-v1.9.0": "b92d9bd97281d285c8fcf15f23b6c24b3d64fd58"
     },
     "latest_observed_commit": "0ec908371c9e3e6c9244edff323990cfcf794a88",
-    "latest_observed_checked_at": "2027-01-02T15:09:45Z"
+    "latest_observed_checked_at": "2027-01-02T16:29:53Z"
   },
   "status_legend": [
     "inventoried: listed from the pinned tree; destination/notes say whether any code is translated and what is still missing",
@@ -4383,18 +4383,48 @@
       "kind": "source",
       "lines": 95,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "Implements ESP32Board::startOTAUpdate (gated by ADMIN_PASSWORD and !DISABLE_WIFI_OTA), powerOff -> enterDeepSleep(0) and enterDeepSleep's display/radio/GPS shutdown, NSS hold, wake-source clearing and timer wake.",
+      "behaviour": "Power-off is requested through power_off_device and CliBoard::power_off and performed by DeviceAbi.power_off, whose mb_power_off shim drives the PA rail low, holds it with rtc_gpio_hold_en, disables wake sources and starts deep sleep. Deep-sleep timer wake and NSS RTC hold are not modelled; the lab roles replace board_sleep with a blocking delay in repeater_firmware_run.",
+      "destination": "src/platform/device_abi.blood; src/platform/repeater_firmware.blood; src/platform/firmware.blood; src/platform/heltec_v4.blood; src/platform/sx1262.blood",
+      "symbols": [
+        "meshblood.platform.HeltecV4RepeaterBoard",
+        "meshblood.platform.heltec_v4_batt_mv",
+        "meshblood.platform.sx1262_board_init",
+        "meshblood.platform.repeater_firmware_run",
+        "meshblood.platform.firmware_run"
+      ],
+      "roles": [
+        "companion_radio",
+        "simple_repeater",
+        "simple_room_server",
+        "kiss_modem",
+        "simple_secure_chat",
+        "simple_sensor"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "ESP_PLATFORM",
+        "ADMIN_PASSWORD",
+        "DISABLE_WIFI_OTA",
+        "DISPLAY_CLASS",
+        "P_LORA_NSS",
+        "CONFIG_IDF_TARGET_ESP32C3",
+        "CONFIG_IDF_TARGET_ESP32C6"
+      ],
+      "tests": [
+        "heltec v4: battery millivolts follow the board scaling",
+        "heltec v4: manufacturer name follows the detected FEM type",
+        "heltec v4: set_epoch records the epoch and asks the shell to persist it"
+      ],
+      "evidence": [
+        "docs/evidence/m5-repeater.log",
+        "docs/evidence/m5-final-pass.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "Implemented: power-off request path and PA rail hold/deep-sleep start in the mb_power_off shim. Deferred: startOTAUpdate/Wi-Fi OTA, timer wake and NSS/DIO wake-source handling; sleep_request is a blocking delay in the shell rather than deep sleep.",
       "upstream_blob": "4cad75367a5c779ecb23a64e5b6eb8479f89dcb3"
     },
     {
@@ -4406,18 +4436,51 @@
       "kind": "source",
       "lines": 259,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "Defines the ESP32Board base class (begin, getMCUTemperature, sleep with DIO1 GPIO wake, TX LED hooks, getBattMilliVolts, getManufacturerName, reboot, startOTAUpdate, getResetReason/getResetReasonString) and ESP32RTCClock with RTC backup magic and RTC_TIME_MIN seed.",
+      "behaviour": "Blood supplies esp_reset_reason_string for getResetReasonString, battery scaling in heltec_v4_batt_mv, MCU temperature via DeviceAbi.mcu_temp_c10 and HeltecV4RepeaterBoard.get_mcu_temperature, plus DeviceAbi.reboot/power_off. ESP32RTCClock's RTC_NOINIT backup lives in the shell's mb_rtc_begin/rtc_tick and its saved epoch is recorded by HeltecV4Platform.set_epoch.",
+      "destination": "src/platform/repeater_firmware.blood; src/platform/heltec_v4.blood; src/platform/device_abi.blood; src/platform/firmware.blood",
+      "symbols": [
+        "meshblood.platform.esp_reset_reason_string",
+        "meshblood.platform.HeltecV4RepeaterBoard",
+        "meshblood.platform.HeltecV4Platform",
+        "meshblood.platform.heltec_v4_batt_mv",
+        "meshblood.platform.firmware_run"
+      ],
+      "roles": [
+        "companion_radio",
+        "simple_repeater",
+        "simple_room_server",
+        "kiss_modem",
+        "simple_secure_chat",
+        "simple_sensor"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "USER_BTN_PRESSED",
+        "ESP_PLATFORM",
+        "ESP32_CPU_FREQ",
+        "PIN_VBAT_READ",
+        "P_LORA_TX_LED",
+        "PIN_BOARD_SDA",
+        "PIN_BOARD_SCL",
+        "P_LORA_DIO_1",
+        "P_LORA_TX_NEOPIXEL_LED"
+      ],
+      "tests": [
+        "heltec v4: battery millivolts follow the board scaling",
+        "heltec v4: manufacturer name follows the detected FEM type",
+        "heltec v4: set_epoch records the epoch and asks the shell to persist it"
+      ],
+      "evidence": [
+        "docs/evidence/m5-board-peripherals.log",
+        "docs/evidence/m5-repeater.log",
+        "docs/evidence/m5-final-pass.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "Preserved: reset-reason strings, MCU temperature scaling, battery scaling, reboot and RTC time persistence. Deferred: light-sleep GPIO wake and inhibit_sleep, startOTAUpdate, TX LED/neopixel hooks, USB serial/JTAG power flags and the generic 12-bit battery path (board-specific 10-bit scaling is used).",
       "upstream_blob": "a47981255b21a0faf8389a0f848ae7c4588b0549"
     },
     {
@@ -5516,18 +5579,40 @@
       "kind": "source",
       "lines": 220,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "ESPNowBridge.cpp: the ESP-NOW bridge implementation, with begin/end setting up and tearing down Wi-Fi station mode, the channel, esp_now_init, the send/recv callbacks and the broadcast peer, xorCrypt network isolation on bridge_secret, and sendPacket/onDataRecv framing carrying a magic header, a Fletcher-16 checksum and the encrypted mesh packet with a duplicate gate.",
+      "behaviour": "The frame codec (ESPNOW_BRIDGE_MAGIC 0xC03E, bridge_fletcher16 over the payload, XOR with the 16-byte secret) and the duplicate gate (a SimpleMeshTables seen table shared by TX and RX) are pure Blood and host-tested; BridgeBase::handleReceivedPacket's ownership is adapted into RepeaterBridge.sync_prefs/take_received/accept_received so the role queues received packets through its own packet manager. Documented adaptation: the ESP-NOW SDK side (Wi-Fi station start, channel, esp_now_init, callbacks, broadcast peer, esp_now_send, RX ring) is the DeviceAbi espnow_begin/espnow_end/espnow_send/espnow_recv transport in the firmware shim, driven by the shadow/live espnow_bridge_service pass. Upstream's static _instance callback bridge is replaced by that ring drained in the service pass, and send_packet only queues while want_running && sdk_on mirrors _initialized.",
+      "destination": "src/platform/espnow_bridge.blood",
+      "symbols": [
+        "meshblood.platform.EspNowBridge",
+        "meshblood.platform.espnow_bridge_service",
+        "meshblood.platform.espnow_bridge_encode",
+        "meshblood.platform.espnow_bridge_decode",
+        "meshblood.platform.bridge_fletcher16",
+        "meshblood.platform.bridge_fletcher16_range",
+        "meshblood.platform.ESPNOW_BRIDGE_MAGIC"
+      ],
+      "roles": [
+        "simple_repeater"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "WITH_ESPNOW_BRIDGE"
+      ],
+      "tests": [
+        "bridge: ESP-NOW frame round-trips through encode/decode with the secret",
+        "bridge: decode rejects wrong secret, corrupt payload, bad magic and bad sizes",
+        "bridge: payload limits follow MAX_PAYLOAD_SIZE (246)",
+        "bridge: running state gates accept, sync_prefs copies channel and secret",
+        "bridge: send_packet dedupes and frames the packet; take_received hands payloads out"
+      ],
+      "evidence": [
+        "docs/evidence/m5-espnow-bridge.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "Codec, duplicate gate and RepeaterBridge state are host-tested by the 7 espnow_bridge_tests; the ESP-IDF calls remain in the C shim behind DeviceAbi.espnow_begin/espnow_end/espnow_send/espnow_recv. end() reads as stopped at once but the shim teardown runs on the next espnow_bridge_service pass, and no over-the-air peer exchange is evidenced.",
       "upstream_blob": "3c094e7c902747235ed2ea84282d602ef4c08f7d"
     },
     {
@@ -5539,18 +5624,37 @@
       "kind": "source",
       "lines": 157,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "ESPNowBridge.h declares the ESPNowBridge class under WITH_ESPNOW_BRIDGE: the static instance and recv/send callback wrappers, the 250-byte MAX_ESPNOW_PACKET_SIZE and derived MAX_PAYLOAD_SIZE constants, the RX buffer and xorCrypt/onDataRecv/onDataSent helpers, and the begin/end/loop/onPacketReceived/sendPacket overrides of BridgeBase.",
+      "behaviour": "The class surface becomes the Blood struct EspNowBridge (want_running, sdk_on, channel, secret, seen, tx, rx) with the size constants preserved as ESPNOW_MAX_PACKET_SIZE (250), ESPNOW_MAX_PAYLOAD (246), BRIDGE_MAGIC_SIZE (2) and BRIDGE_CHECKSUM_SIZE (2), and the virtual overrides map onto the RepeaterBridge trait impl. Documented adaptation: the callbacks' direct _mgr->queueInbound call and _prefs pointer reads are replaced by sync_prefs/take_received/accept_received plus the espnow_bridge_service pass. The esp_now.h callback signatures and esp_now_send_status_t onDataSent have no Blood counterpart and stay in the shim.",
+      "destination": "src/platform/espnow_bridge.blood",
+      "symbols": [
+        "meshblood.platform.EspNowBridge",
+        "meshblood.platform.ESPNOW_MAX_PACKET_SIZE",
+        "meshblood.platform.ESPNOW_MAX_PAYLOAD",
+        "meshblood.platform.BRIDGE_MAGIC_SIZE",
+        "meshblood.platform.BRIDGE_CHECKSUM_SIZE",
+        "meshblood.platform.bridge_fletcher16_range"
+      ],
+      "roles": [
+        "simple_repeater"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "WITH_ESPNOW_BRIDGE"
+      ],
+      "tests": [
+        "bridge: payload limits follow MAX_PAYLOAD_SIZE (246)",
+        "bridge: running state gates accept, sync_prefs copies channel and secret",
+        "bridge: end() stops running immediately and cleared state rejects"
+      ],
+      "evidence": [
+        "docs/evidence/m5-espnow-bridge.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "Only the size constants and the BridgeBase helpers are transcribed; the esp_now.h types, the static _instance singleton and the callback wrappers have no Blood counterpart. Host tests cover the 246-byte payload limit and the running-state gate.",
       "upstream_blob": "431a036b09d16b3472c35eac99c82325024c376e"
     },
     {
@@ -5608,18 +5712,22 @@
       "kind": "source",
       "lines": 117,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
+      "requirement": "ESPNOWRadio.cpp implements an ESPNOWRadio mesh::Radio backend that sends and receives raw frames over ESP-NOW broadcasts: Wi-Fi station start with the long-range protocol, esp_now_init with a broadcast peer and send/recv callbacks filling a static rx buffer, plus startSendRaw/recvRaw/isSendComplete/isInRecvMode/getEstAirtimeFor, getRngSeed/intID/setTxPower and the counters.",
+      "behaviour": "Not translated: Blood has no ESP-NOW mesh::Radio backend, so none of this file's raw-radio state (n_sent/n_recv counters, the static 256-byte rx buffer, is_send_complete, the 4-unit airtime estimate) is preserved. The ESP-NOW work that does exist in Blood is the repeater bridge transport, which tunnels mesh packets over ESP-NOW alongside the LoRa radio driver rather than replacing it.",
       "destination": null,
       "symbols": [],
       "roles": [],
-      "platforms": [],
-      "build_flags": [],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "all"
+      ],
       "tests": [],
       "evidence": [],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "ESPNOWRadio is not translated: Blood implements no mesh::Radio over ESP-NOW (the Heltec V4 radio slot is src/platform/sx1262.blood plus device_radio.blood), and the closest equivalent is the ESP-NOW bridge in src/platform/espnow_bridge.blood (EspNowBridge), which carries mesh packets over ESP-NOW with the bridge codec instead of exposing a raw radio; upstream's only users are the generic_espnow and sensecap_indicator-espnow variants. No host test exists for this entry.",
       "upstream_blob": "a7557f14e95f2b5cbc4dcf4d825380c3f147bf6b"
     },
     {
@@ -5631,18 +5739,23 @@
       "kind": "source",
       "lines": 55,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
+      "requirement": "ESPNOWRadio.h declares the ESPNOWRadio class as a mesh::Radio subclass with its n_recv/n_sent/n_recv_errors counters and no-op setParams/powerOff/RX-gain hooks, the init/recvRaw/getRngSeed/startSendRaw/isSendComplete/onSendFinished/isInRecvMode/getEstAirtimeFor API, stat getters, RSSI/SNR overrides and the ESPNOW_DEBUG_PRINT macros.",
+      "behaviour": "Not translated: there is no Blood type corresponding to ESPNOWRadio or to its mesh::Radio base class, and the no-op radio hooks (setParams, powerOff, setRxBoostedGainMode, packetScore) have no counterparts. The class's only ESP-NOW-related Blood state is the bridge transport in espnow_bridge.blood, which is a repeater bridge and not a Radio implementation.",
       "destination": null,
       "symbols": [],
       "roles": [],
-      "platforms": [],
-      "build_flags": [],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "ARDUINO",
+        "ESPNOW_DEBUG_LOGGING"
+      ],
       "tests": [],
       "evidence": [],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "No Blood declaration exists for this header: a mesh::Radio over ESP-NOW is absent, the Heltec V4 radio is src/platform/sx1262.blood, and the nearest ESP-NOW code is the EspNowBridge transport in src/platform/espnow_bridge.blood, which reuses DeviceAbi.espnow_send/espnow_recv without a radio class. No host test exists for this entry.",
       "upstream_blob": "f474215a155896748704a748955395f029cc848f"
     },
     {
@@ -5654,18 +5767,40 @@
       "kind": "source",
       "lines": 251,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "SerialBLEInterface.cpp: the BLE UART-style companion transport, where begin() creates the NimBLE device/server/service with the Nordic-UART TX (notify) and RX (write) characteristics and static-PIN security, the callback overrides track auth success, connect, MTU and disconnect, and writeFrame/checkRecvFrame queue frames with a 60 ms write spacing, a 4-deep recv queue, a 1 s advertising restart timer and a disconnect flush.",
+      "behaviour": "Blood keeps the full state machine: SerialBleInterface holds the 4-deep send/recv rings, refuses frames over MAX_FRAME_SIZE, spaces notifies by SBLE_WRITE_MIN_INTERVAL (60 ms, unsigned wrap) and clears queues plus arms the 1000 ms advertising restart on disconnect via serial_ble_conn_changed. Documented adaptation: NimBLE setup (BLEDevice/BLEServer/BLE2902, MTU, security callbacks, static PIN, service and characteristic UUIDs) is the firmware shim, reached through the extern service BleAbi (mb_ble_begin/start_adv/stop_adv/disconnect/connected/conn_count/notify/take_recv in device_ble_abi.blood) and driven by the shadow/live serial_ble_service pass, which mirrors enable/disable/connect into the shim with a 5 s begin retry. The FreeRTOS static queue is replaced by a same-depth Blood Vec ring and the debug macros are omitted.",
+      "destination": "src/platform/serial_ble.blood; src/platform/device_ble_abi.blood",
+      "symbols": [
+        "meshblood.platform.SerialBleInterface",
+        "meshblood.platform.serial_ble_service",
+        "meshblood.platform.serial_ble_service_multi",
+        "meshblood.platform.SBLE_FRAME_QUEUE_SIZE",
+        "meshblood.platform.serial_ble_rx_push",
+        "meshblood.platform.serial_ble_tx_due",
+        "meshblood.platform.serial_ble_conn_changed"
+      ],
+      "roles": [
+        "companion_radio"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "all"
+      ],
+      "tests": [
+        "ble serial: new state and endpoint begin stores prefix, name and pin",
+        "ble serial: write spacing follows millis() < last_write + 60 with unsigned wrap",
+        "ble serial: tx_due flushes FIFO frames 60 ms apart and committed pops the head",
+        "ble serial: rx queue is 4 deep, drops overflow, and check_recv_frame pops FIFO",
+        "multi serial: Bluetooth toggles every BLE link and reads the first"
+      ],
+      "evidence": [
+        "docs/evidence/m5-companion-ble.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "State machine is host-tested by the 7 serial_ble_tests (begin caps, queue guardians, 60 ms spacing, FIFO tx, 4-deep rx, advert timer) while the NimBLE calls, the static 123456 PIN fallback and GATT setup stay in the C shim. serial_ble_service is shell-called and exercised on hardware per the BLE log.",
       "upstream_blob": "6371cf3353788647fb1ff4d590c051513ad491fa"
     },
     {
@@ -5677,18 +5812,38 @@
       "kind": "source",
       "lines": 97,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "SerialBLEInterface.h declares the SerialBLEInterface class (BaseSerialInterface plus the BLESecurityCallbacks/BLEServerCallbacks/BLECharacteristicCallbacks overrides, the private Frame struct and 4-deep StaticQueue_t recv_queue, the connection/security state members, the begin/enable/disable/isConnected/isWriteBusy/writeFrame/checkRecvFrame API) and the BLE_DEBUG_PRINT/BLE_DEBUG_PRINTLN macros.",
+      "behaviour": "Translated as the SerialBleInterface struct with the CompanionSerialEndpoint and BaseSerialInterface impls: Frame and both 4-deep queues become Vec rings, and the members map to fields (enabled, connected/old_connected, adv_restart_time, last_write, now_ms, last_conn_id, pin, prefix/name buffers, begun/adv_started/device_enabled). begin(prefix, name, pin) records the setup and its caps (SBLE_PREFIX_CAP 40, SBLE_NAME_CAP 48) for the service to hand to the shim. The header's debug-print macros are compiled out upstream by default and omitted.",
+      "destination": "src/platform/serial_ble.blood",
+      "symbols": [
+        "meshblood.platform.SerialBleInterface",
+        "meshblood.platform.SBLE_PREFIX_CAP",
+        "meshblood.platform.SBLE_NAME_CAP",
+        "meshblood.platform.SBLE_ADVERT_RESTART_DELAY",
+        "meshblood.platform.SBLE_WRITE_MIN_INTERVAL",
+        "meshblood.platform.serial_ble_write_busy"
+      ],
+      "roles": [
+        "companion_radio"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "ARDUINO",
+        "BLE_DEBUG_LOGGING"
+      ],
+      "tests": [
+        "ble serial: new state and endpoint begin stores prefix, name and pin",
+        "ble serial: begin truncates over-long prefix and name to the buffer caps",
+        "ble serial: connect cancels advert timer, disconnect clears queues and arms 1 s restart"
+      ],
+      "evidence": [
+        "docs/evidence/m5-companion-ble.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "The three callback base classes have no Blood counterpart: auth success, connect and MTU arrive through BleAbi.ble_connected()/ble_take_recv in serial_ble_service, and the security PIN is passed as the pin argument. Host tests cover the header's begin caps and link bookkeeping.",
       "upstream_blob": "9fb6adba9435beefdb42983d70e802c902ae2906"
     },
     {
@@ -7134,7 +7289,10 @@
         "meshblood.core.print_word_wrap_default"
       ],
       "roles": [
-        "companion_radio"
+        "companion_radio",
+        "simple_repeater",
+        "simple_room_server",
+        "simple_sensor"
       ],
       "platforms": [
         "all"
@@ -7149,11 +7307,12 @@
         "display: draw_text_centered centres the text on the screen"
       ],
       "evidence": [
-        "docs/evidence/m5-companion-ui.log"
+        "docs/evidence/m5-companion-ui.log",
+        "docs/evidence/m5-oled-ui.log"
       ],
       "reviewer": null,
       "last_verified_commit": "b8b71e037dbba31a22236dcb2378c8f4c3a180c1",
-      "notes": "Trait and all display-side base bodies used by the server and companion UI tasks are translated; deferred: setBusyHook (e-ink driver slice), byte-exact CP437 0xDB block (Blood str cannot hold it), colour palettes for non-SSD1306 displays, and separate trait methods for isEink/forceFullRefresh/turnOn(max_partial)/turnOff(blank) (SSD1306 overrides none; e-ink slices add them with their driver).",
+      "notes": "Trait, palette, draw_text_centered and the display_text base helpers are translated and host-tested, but the entry cannot be promoted: setBusyHook, isEink/forceFullRefresh and turnOn(max_partial)/turnOff(blank) remain deferred to the e-ink/other-driver slices, non-SSD1306 palettes are absent, and the CP437 0xDB block renders as '?' in Blood str.",
       "upstream_blob": "7f544fafa092723fd8612416bda4b52086d2a490"
     },
     {
@@ -7821,18 +7980,49 @@
       "kind": "source",
       "lines": 109,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "SSD1306Display.cpp implements the Heltec V4 128x64 I2C SSD1306 driver: SSD1306Display::i2c_probe, the nine UIColor palette assignments, begin/turnOn/turnOff with RefCountedDigitalPin power gating, and the Adafruit_GFX drawing calls (clear, startFrame, print, fillRect, drawRect, drawXbm, getTextWidth, endFrame).",
+      "behaviour": "Ssd1306 holds the 1024-byte 1-bit page buffer and text state (colour, size, cursor, wrap, cp437), and its DisplayDriver impl reproduces Adafruit_GFX's 5x7 font drawing, wrapping write(), rect/XBM fills and 6*size*len getTextWidth while startFrame still ignores the background colour. The I2C bus helpers send the same reset pulse, 26-byte init list, DISPLAYON/OFF and page-window flushes, with a chunk retry that re-dirties a failed frame. Rotation stays 0 (DISPLAY_ROTATION undefined on Heltec V4) and frames are hashed with FNV-1a for host/device comparison.",
+      "destination": "src/platform/ssd1306.blood",
+      "symbols": [
+        "meshblood.platform.Ssd1306",
+        "meshblood.platform.Ssd1306.new",
+        "meshblood.platform.ssd1306_bus_begin",
+        "meshblood.platform.ssd1306_bus_service",
+        "meshblood.platform.ssd1306_bus_cmds",
+        "meshblood.platform.SSD1306_WIDTH",
+        "meshblood.platform.SSD1306_BLACK",
+        "meshblood.platform.SSD1306_WHITE"
+      ],
+      "roles": [
+        "companion_radio",
+        "simple_repeater",
+        "simple_room_server",
+        "simple_sensor"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "DISPLAY_ROTATION",
+        "PIN_OLED_CS",
+        "PIN_OLED_DC",
+        "PIN_OLED_RESET"
+      ],
+      "tests": [
+        "display: ssd1306 starts off, power state follows turn_on/turn_off",
+        "display: ssd1306 draws the classic font glyph at size 1",
+        "display: ssd1306 scales glyphs by text size in both axes",
+        "display: newline and right-edge wrap advance the cursor like Adafruit write()",
+        "display: fill_rect, draw_rect and draw_xbm hit the expected pixels"
+      ],
+      "evidence": [
+        "docs/evidence/m5-oled-ui.log",
+        "docs/evidence/m5-companion-ui.log",
+        "docs/evidence/m5-final-pass.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "Buffer, text rendering and the bus command/flush helpers are translated, but the SPI OLED pin variant, DISPLAY_ROTATION and the RefCountedDigitalPin power claim remain outside Ssd1306, and the I2C path has only hardware evidence, so the entry stays inventoried.",
       "upstream_blob": "4c33f6f8e21b02dc286e3f788e8cba525308d1f4"
     },
     {
@@ -7844,18 +8034,47 @@
       "kind": "source",
       "lines": 56,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "SSD1306Display.h declares the SSD1306Display class: the Adafruit_SSD1306 member, _isOn/_color/_peripher_power state, PIN_OLED_RESET and DISPLAY_ADDRESS defaults, the I2C/SPI constructor guarded by PIN_OLED_CS/PIN_OLED_DC, and all DisplayDriver overrides plus i2c_probe.",
+      "behaviour": "Ssd1306 in ssd1306.blood mirrors the class layout as struct fields with the fixed 128x64 geometry, 0x3C address and GPIO21 reset constants, exposing every declared override as a DisplayDriver trait method. The constructor's optional RefCountedDigitalPin power gate is supplied by the shell instead of stored. The SPI OLED variant is not modelled because Heltec V4 uses the I2C constructor only.",
+      "destination": "src/platform/ssd1306.blood",
+      "symbols": [
+        "meshblood.platform.Ssd1306",
+        "meshblood.platform.Ssd1306.new",
+        "meshblood.platform.SSD1306_WIDTH",
+        "meshblood.platform.SSD1306_HEIGHT",
+        "meshblood.platform.SSD1306_I2C_ADDR",
+        "meshblood.platform.SSD1306_PIN_RESET",
+        "meshblood.platform.SSD1306_BLACK",
+        "meshblood.platform.SSD1306_WHITE"
+      ],
+      "roles": [
+        "companion_radio",
+        "simple_repeater",
+        "simple_room_server",
+        "simple_sensor"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "PIN_OLED_RESET",
+        "DISPLAY_ADDRESS",
+        "PIN_OLED_CS",
+        "PIN_OLED_DC"
+      ],
+      "tests": [
+        "display: ssd1306 starts off, power state follows turn_on/turn_off",
+        "display: frame flags and defaults follow SSD1306Display",
+        "display: ssd1306 scales glyphs by text size in both axes",
+        "companion ui: SSD1306 frame hashes are stable goldens"
+      ],
+      "evidence": [
+        "docs/evidence/m5-oled-ui.log",
+        "docs/evidence/m5-companion-ui.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "The class fields, constructor geometry and override surface are represented by Ssd1306, but the PIN_OLED_CS/PIN_OLED_DC SPI constructor branch and the RefCountedDigitalPin pointer are not carried, so the header is not fully mirrored and stays inventoried.",
       "upstream_blob": "e8f1ded3338cfc7e5e16a3a84d17b4a313d4f012"
     },
     {
@@ -8561,18 +8780,48 @@
       "kind": "source",
       "lines": 143,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "server/UITask.cpp implements the server-side UITask: the 128x13 meshcore logo bitmap, UITask::begin (auto-off arming, version string dash stripping, display turn-on), renderCurrScreen (boot screen, Turning OFF screen, node name/freq/sf/bw/cr) and loop (user button wake and long-press power-off, LED blink, board power-off).",
+      "behaviour": "ServerUi with server_ui_begin, server_ui_render, server_ui_base_loop and server_ui_loop reproduces the boot, power-off and radio-info screens, the 4 s boot window, 20 s auto-off, 1 s refresh, strict > timeouts and the click/long-press transitions using the SSD1306 palette constants. The shell supplies the display, prefs, clock, MomentaryButton event and the final board power-off. The per-pass LED blink and Serial line during power-off are not modelled; the caller acts on the returned power-off bool.",
+      "destination": "src/platform/server_ui.blood",
+      "symbols": [
+        "meshblood.platform.ServerUi",
+        "meshblood.platform.ServerUi.new",
+        "meshblood.platform.server_ui_begin",
+        "meshblood.platform.server_ui_render",
+        "meshblood.platform.server_ui_base_loop",
+        "meshblood.platform.server_ui_loop",
+        "meshblood.platform.server_ui_fmt_f32",
+        "meshblood.platform.SERVER_UI_AUTO_OFF_MILLIS"
+      ],
+      "roles": [
+        "simple_repeater",
+        "simple_room_server",
+        "simple_sensor"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "USER_BTN_PRESSED",
+        "PIN_USER_BTN",
+        "DISPLAY_CLASS",
+        "LED_PIN",
+        "LED_STATE_ON"
+      ],
+      "tests": [
+        "server ui: begin builds the version info and arms auto-off",
+        "server ui: render formats frequencies and sizes like printf",
+        "server ui: boot screen frame hash matches the device capture",
+        "server ui: loop refreshes at the interval, auto-offs strictly after 20 s, and button events",
+        "server ui: room and sensor boot screen hashes match the device captures"
+      ],
+      "evidence": [
+        "docs/evidence/m5-oled-ui.log",
+        "docs/evidence/m5-final-pass.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "All three screens, timers and button transitions are translated into ServerUi/model helpers, but the LED power-off blink (LED_PIN/LED_STATE_ON) and the direct Serial and board power-off calls are left to the firmware shell, so the file is not fully translated and stays inventoried.",
       "upstream_blob": "b6a08270e88a30e30473399aaa9973d913a0021a"
     },
     {
@@ -8584,18 +8833,41 @@
       "kind": "source",
       "lines": 23,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "server/UITask.h declares class UITask : BaseUITask with its state (_next_read, _prevBtnState, _node_prefs, _version_info[32], _role_label, _powering_off_at, _started_at), begin/loop overrides and protected renderCurrScreen.",
+      "behaviour": "ServerUi mirrors the UITask members (started_at, powering_off_at, prev_btn_state, version_info, role_label, next_refresh, auto_off) and server_ui_begin/render/loop carry the three method bodies with the display and prefs passed as arguments instead of stored pointers. BaseUITask's loop state is folded into the same struct, and the user button stays a shell-owned MomentaryButton event.",
+      "destination": "src/platform/server_ui.blood",
+      "symbols": [
+        "meshblood.platform.ServerUi",
+        "meshblood.platform.ServerUi.new",
+        "meshblood.platform.server_ui_begin",
+        "meshblood.platform.server_ui_render",
+        "meshblood.platform.server_ui_loop",
+        "meshblood.platform.server_ui_base_loop"
+      ],
+      "roles": [
+        "simple_repeater",
+        "simple_room_server",
+        "simple_sensor"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "all"
+      ],
+      "tests": [
+        "server ui: begin builds the version info and arms auto-off",
+        "server ui: render formats frequencies and sizes like printf",
+        "server ui: loop refreshes at the interval, auto-offs strictly after 20 s, and button events",
+        "server ui: room and sensor boot screen hashes match the device captures"
+      ],
+      "evidence": [
+        "docs/evidence/m5-oled-ui.log",
+        "docs/evidence/m5-final-pass.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "The header's members and method signatures are represented by ServerUi and the server_ui_* functions, but the BaseUITask inheritance and stored board/display/prefs pointers are flattened into shell-supplied parameters, so the class declaration is not a one-to-one translation and stays inventoried.",
       "upstream_blob": "6e3b4b4921121dc335151a72604d84673a93f1ab"
     },
     {
@@ -8607,18 +8879,37 @@
       "kind": "source",
       "lines": 171,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "SerialWifiInterface.cpp: the TCP frame transport for the companion radio, where begin(port) starts the WiFiServer, writeFrame queues output frames, and checkRecvFrame swaps a newly available client in for the old one, flushes '>' prefixed TX frames, and parses '<' 3-byte-header RX frames while skipping frames over MAX_FRAME_SIZE or of an unexpected type.",
+      "behaviour": "Blood preserves the state machine: SerialWifiInterface keeps the 4-deep send queue, the MAX_FRAME_SIZE refusal, the 3-byte '<'/'>' header with uint16 little-endian length, header parsing, oversize and wrong-type skips, the rx byte buffer, and isWriteBusy() returning false. Documented adaptation: the socket side (bind, accept replacing the old client, recv/send, -1 read closes the link) is the DeviceAbi tcp_listen/tcp_poll_client/tcp_read/tcp_write transport driven by the shadow/live serial_wifi_service pass in the shell, and Wi-Fi association stays outside the class as upstream.",
+      "destination": "src/platform/serial_wifi.blood",
+      "symbols": [
+        "meshblood.platform.SerialWifiInterface",
+        "meshblood.platform.serial_wifi_service",
+        "meshblood.platform.serial_wifi_service_multi",
+        "meshblood.platform.SWIFI_FRAME_QUEUE_SIZE",
+        "meshblood.platform.SWIFI_RX_CAP"
+      ],
+      "roles": [
+        "companion_radio"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "all"
+      ],
+      "tests": [
+        "wifi serial: new state and endpoint begin stores the TCP port",
+        "wifi serial: enable clears buffers, write_frame only queues while connected with room",
+        "wifi serial: receive parses upstream '<' frames, waits for partials, skips junk",
+        "wifi serial: a pending TX frame defers RX parsing; disconnect stops both"
+      ],
+      "evidence": [
+        "docs/evidence/m5-companion-wifi.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "Host tests in serial_wifi_tests cover the framing, queue, skip and disconnect paths; the lwIP TCP server/client calls remain in the C shim behind DeviceAbi (tcp_listen/tcp_poll_client/tcp_read/tcp_write). Upstream's unused recv_queue is replaced by the rx byte buffer capped at SWIFI_RX_CAP (8192).",
       "upstream_blob": "462e3ecc307e26e62be71f44df4396dd4010231e"
     },
     {
@@ -8630,18 +8921,34 @@
       "kind": "source",
       "lines": 71,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "SerialWifiInterface.h declares the SerialWifiInterface class with its WiFiServer/WiFiClient members, the FrameHeader and Frame structs, the 4-deep recv and send queues, the begin/enable/disable/isConnected/isWriteBusy/checkRecvFrame/hasReceivedFrameHeader/resetReceivedFrameHeader API, and the WIFI_DEBUG_PRINT/WIFI_DEBUG_PRINTLN macros.",
+      "behaviour": "Translated as the SerialWifiInterface struct (enabled, connected, port, listening, hdr_type, hdr_len, rx, send_q) with the BaseSerialInterface and CompanionSerialEndpoint impls; the FrameHeader becomes hdr_type/hdr_len, clearBuffers maps to swi_clear_buffers, and begin(port) records the TCP port for the service to bind. The header's debug-print macros are compiled out upstream by default and omitted.",
+      "destination": "src/platform/serial_wifi.blood",
+      "symbols": [
+        "meshblood.platform.SerialWifiInterface",
+        "meshblood.platform.SWIFI_FRAME_QUEUE_SIZE",
+        "meshblood.platform.SWIFI_RX_CAP"
+      ],
+      "roles": [
+        "companion_radio"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "ARDUINO",
+        "WIFI_DEBUG_LOGGING"
+      ],
+      "tests": [
+        "wifi serial: new state and endpoint begin stores the TCP port",
+        "wifi serial: receive parses upstream '<' frames, waits for partials, skips junk"
+      ],
+      "evidence": [
+        "docs/evidence/m5-companion-wifi.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "The WiFiServer/WiFiClient members have no Blood counterpart; the listening socket is DeviceAbi tcp_listen/tcp_poll_client and the port is recorded by the endpoint begin for serial_wifi_service. Host tests cover the port field, header parse and partial-frame handling.",
       "upstream_blob": "19291497fee72b332d6d97fd3dba8a6216c1c72f"
     },
     {
@@ -17213,18 +17520,45 @@
       "kind": "source",
       "lines": 122,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "Implements HeltecV4Board::begin, onBeforeTransmit/onAfterTransmit, powerOff, getBattMilliVolts, getManufacturerName, attachDynamicPrefs, setLoRaFemLnaEnabled/isLoRaFemLnaEnabled and handleCommand for the Heltec V4 board.",
+      "behaviour": "Blood reproduces the battery path with heltec_v4_batt_mv (10-bit averaged raw times adc_mult, default 5.42), the FEM-dependent manufacturer name via HeltecV4Platform.fem_kct, and the radio.fem.rxgain get/set CLI through CompanionPlatform::cli_variant and HeltecV4RepeaterBoard::handle_command. FEM type detection, RX mode and LNA control live in sx1262_board_init and sx1262_set_fem_lna; PA shutdown is DeviceAbi.power_off (mb_power_off drives the PA rail low and holds it before deep sleep).",
+      "destination": "src/platform/heltec_v4.blood; src/platform/sx1262.blood; src/platform/repeater_firmware.blood",
+      "symbols": [
+        "meshblood.platform.HeltecV4Platform",
+        "meshblood.platform.heltec_v4_batt_mv",
+        "meshblood.platform.sx1262_board_init",
+        "meshblood.platform.sx1262_set_fem_lna",
+        "meshblood.platform.HeltecV4RepeaterBoard"
+      ],
+      "roles": [
+        "companion_radio",
+        "simple_repeater",
+        "simple_room_server",
+        "kiss_modem",
+        "simple_secure_chat",
+        "simple_sensor"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "HELTEC_LORA_V4_TFT"
+      ],
+      "tests": [
+        "heltec v4: battery millivolts follow the board scaling",
+        "heltec v4: manufacturer name follows the detected FEM type",
+        "heltec v4: attach_dynamic_prefs reads fem_rxgain and requests the LNA state",
+        "heltec v4: radio.fem.rxgain is unsupported when the FEM has no LNA control",
+        "heltec v4: radio.fem.rxgain reports and requests the LNA state (KCT8103L)"
+      ],
+      "evidence": [
+        "docs/evidence/m5-board-peripherals.log",
+        "docs/evidence/m5-radio-bringup.log",
+        "docs/evidence/m5-final-pass.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "Preserved: battery ADC scaling, FEM-type OLED manufacturer name, fem_rxgain CLI and persistence, LNA request. Deferred: TFT name variants, onBeforeTransmit/onAfterTransmit TX LED and TX-mode switching (RF transmit refused), deep-sleep wake source handling (BD_STARTUP_RX_PACKET and rtc_gpio hold restore).",
       "upstream_blob": "2d941bd8e6b8217a19095a812944a54edcf42b02"
     },
     {
@@ -17236,18 +17570,44 @@
       "kind": "source",
       "lines": 44,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "Declares HeltecV4Board's ADC_MULTIPLIER default (5.42), adc_mult with setAdcMultiplier/getAdcMultiplier, periph_power, the LoRaFEMControl member, begin/attachDynamicPrefs/handleCommand and the power, transmit and manufacturer overrides.",
+      "behaviour": "Translated as HeltecV4Platform fields (adc_effective, fem_kct, lna_can_control, lna_enabled, lna_request, dynamic_prefs) with the adc_multiplier, get_adc_multiplier, manufacturer and attach_dynamic_prefs trait methods; heltec_v4_batt_mv holds the scaling formula. The VEXT rail start is in sx1262_board_init and PA shutdown in mb_power_off invoked through DeviceAbi.power_off.",
+      "destination": "src/platform/heltec_v4.blood; src/platform/sx1262.blood",
+      "symbols": [
+        "meshblood.platform.HeltecV4Platform",
+        "meshblood.platform.HeltecV4Platform.new",
+        "meshblood.platform.heltec_v4_batt_mv",
+        "meshblood.platform.sx1262_board_init",
+        "meshblood.platform.sx1262_set_fem_lna"
+      ],
+      "roles": [
+        "companion_radio",
+        "simple_repeater",
+        "simple_room_server",
+        "kiss_modem",
+        "simple_secure_chat",
+        "simple_sensor"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "ADC_MULTIPLIER"
+      ],
+      "tests": [
+        "heltec v4: battery millivolts follow the board scaling",
+        "heltec v4: manufacturer name follows the detected FEM type",
+        "heltec v4: attach_dynamic_prefs reads fem_rxgain and requests the LNA state",
+        "heltec v4: radio.fem.rxgain reports and requests the LNA state (KCT8103L)"
+      ],
+      "evidence": [
+        "docs/evidence/m5-board-peripherals.log",
+        "docs/evidence/m5-radio-bringup.log",
+        "docs/evidence/m5-final-pass.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "Preserved: ADC multiplier default and override, FEM state and LNA fields, manufacturer and CLI hooks. Not separately bound: RefCountedDigitalPin periph_power reference counting (the VEXT rail is a plain GPIO write in sx1262_board_init) and TFT naming.",
       "upstream_blob": "79a690e84076b99cbf588426ff8b08f152efd042"
     },
     {
@@ -17259,18 +17619,45 @@
       "kind": "source",
       "lines": 108,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "Implements LoRaFEMControl::init, setTxModeEnable, setRxModeEnable, setSleepModeEnable, setRxModeEnableWhenMCUSleep and setLNAEnable with the KCT8103L and GC1109 PA/LNA GPIO sequences.",
+      "behaviour": "Blood performs FEM LDO power-on and GPIO2 CSD type detection (KCT8103L reads high, GC1109 low) in sx1262_board_init and provides the KCT8103L CTX LNA get/set through sx1262_set_fem_lna, matching setRxModeEnable. RX mode pins are set at bring-up; tx-mode and sleep-mode switching are not translated because transmit is refused and the lab shell sleeps by delay.",
+      "destination": "src/platform/sx1262.blood; src/platform/heltec_v4.blood",
+      "symbols": [
+        "meshblood.platform.Sx1262",
+        "meshblood.platform.sx1262_board_init",
+        "meshblood.platform.sx1262_set_fem_lna",
+        "meshblood.platform.SX1262_PIN_FEM_CSD",
+        "meshblood.platform.SX1262_PIN_KCT8103L_CTX",
+        "meshblood.platform.SX1262_PIN_GC1109_TX_EN"
+      ],
+      "roles": [
+        "companion_radio",
+        "simple_repeater",
+        "simple_room_server",
+        "kiss_modem",
+        "simple_secure_chat",
+        "simple_sensor"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "all"
+      ],
+      "tests": [
+        "heltec v4: manufacturer name follows the detected FEM type",
+        "heltec v4: attach_dynamic_prefs reads fem_rxgain and requests the LNA state",
+        "heltec v4: radio.fem.rxgain is unsupported when the FEM has no LNA control",
+        "heltec v4: radio.fem.rxgain reports and requests the LNA state (KCT8103L)"
+      ],
+      "evidence": [
+        "docs/evidence/m5-radio-bringup.log",
+        "docs/evidence/m5-board-peripherals.log",
+        "docs/evidence/m5-final-pass.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "Preserved: FEM power and GPIO2 detection, GC1109 PA_EN/TX_EN and KCT8103L CSD/CTX RX state, KCT8103L LNA enable. Deferred: setTxModeEnable, setSleepModeEnable and setRxModeEnableWhenMCUSleep RTC-hold paths (RF transmit refused, deep sleep replaced by a blocking wait).",
       "upstream_blob": "168185c31ffe6c8d08bb32ffa9375d046b530651"
     },
     {
@@ -17282,18 +17669,45 @@
       "kind": "source",
       "lines": 30,
       "status": "inventoried",
-      "requirement": null,
-      "behaviour": null,
-      "destination": null,
-      "symbols": [],
-      "roles": [],
-      "platforms": [],
-      "build_flags": [],
-      "tests": [],
-      "evidence": [],
+      "requirement": "Declares the LoRaFEMControl class, the LoRaFEMType enum (GC1109_PA, KCT8103L_PA, OTHER_FEM_TYPES), the mode-control API and fem_type/lna_enabled/lna_can_control state with isLnaCanControl, isLNAEnabled and getFEMType.",
+      "behaviour": "Modelled by Sx1262 fields fem_kct and lna_enabled with the mode transitions in sx1262_board_init and sx1262_set_fem_lna; the HeltecV4Platform adapters derive lna_can_control from fem_kct. The three-way enum collapses to the fem_kct boolean because only GC1109 and KCT8103L are detected.",
+      "destination": "src/platform/sx1262.blood; src/platform/heltec_v4.blood",
+      "symbols": [
+        "meshblood.platform.Sx1262",
+        "meshblood.platform.Sx1262.new",
+        "meshblood.platform.sx1262_board_init",
+        "meshblood.platform.sx1262_set_fem_lna",
+        "meshblood.platform.SX1262_PIN_PA_POWER",
+        "meshblood.platform.SX1262_PIN_FEM_CSD"
+      ],
+      "roles": [
+        "companion_radio",
+        "simple_repeater",
+        "simple_room_server",
+        "kiss_modem",
+        "simple_secure_chat",
+        "simple_sensor"
+      ],
+      "platforms": [
+        "heltec_v4"
+      ],
+      "build_flags": [
+        "all"
+      ],
+      "tests": [
+        "heltec v4: manufacturer name follows the detected FEM type",
+        "heltec v4: attach_dynamic_prefs reads fem_rxgain and requests the LNA state",
+        "heltec v4: radio.fem.rxgain is unsupported when the FEM has no LNA control",
+        "heltec v4: radio.fem.rxgain reports and requests the LNA state (KCT8103L)"
+      ],
+      "evidence": [
+        "docs/evidence/m5-radio-bringup.log",
+        "docs/evidence/m5-board-peripherals.log",
+        "docs/evidence/m5-final-pass.log"
+      ],
       "reviewer": null,
       "last_verified_commit": null,
-      "notes": "",
+      "notes": "Preserved: fem_kct detection flag, lna_enabled state and LNA control capability gated on the KCT8103L FEM. Not translated: OTHER_FEM_TYPES fallback, TX/sleep mode methods and RTC GPIO holds.",
       "upstream_blob": "d312762d3dccb13395ec5d9d98da80bc224b49bf"
     },
     {

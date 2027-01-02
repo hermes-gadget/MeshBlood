@@ -40,7 +40,22 @@ pub struct DeviceRadio {
     pub cr: u8,
     pub preamble: u16,
     pub ldro: bool,
-    pub crc_on: bool
+    pub crc_on: bool,
+    /// RadioLibWrapper statistics counters (n_recv / n_sent / n_recv_errors).
+    pub rx_count: u32,
+    pub tx_count: u32,
+    pub err_count: u32,
+    pub rx_boosted: bool,
+    pub current_rssi: f32,
+    pub tx_power_setting: u8,
+    /// KISS SetRadio callback request (shell applies on the next pump).
+    pub params_request: bool,
+    pub req_freq: f32,
+    pub req_bw: f32,
+    pub req_sf: u8,
+    pub req_cr: u8,
+    /// `setRxBoostedGainMode` request from a KissRadio callback.
+    pub rxgain_request: Option<bool>
 }
 
 pub fn DeviceRadio.new() -> DeviceRadio {
@@ -50,7 +65,10 @@ pub fn DeviceRadio.new() -> DeviceRadio {
         noise_floor: 0i64, floor_threshold: 0i64, floor_samples: 0u32,
         floor_sum: 0i64, cad_enabled: false, agc_reset_requested: false,
         tx_refused: 0u32, sf: 10u8, bw_hz: 250000u32, cr: 5u8, preamble: 16u16,
-        ldro: false, crc_on: true
+        ldro: false, crc_on: true, rx_count: 0u32, tx_count: 0u32, err_count: 0u32,
+        rx_boosted: true, current_rssi: 0.0f32, tx_power_setting: 0u8,
+        params_request: false, req_freq: 0.0f32, req_bw: 0.0f32, req_sf: 0u8, req_cr: 0u8,
+        rxgain_request: Option.None
     }
 }
 
@@ -183,6 +201,22 @@ pub fn device_radio_pump(mut hw: Sx1262, mut r: DeviceRadio) needs { DeviceAbi }
     r.preamble = hw.preamble
     r.ldro = hw.ldro != 0u8
     r.crc_on = hw.crc_on
+    r.rx_boosted = hw.rx_boosted
+
+    // Requests recorded by the trait impls (KISS SetRadio / RX gain callbacks).
+    if r.params_request {
+        r.params_request = false
+        if sx1262_set_frequency(mut hw, radio_freq_hz(r.req_freq)) && sx1262_set_modulation(mut hw, r.req_sf, radio_bw_hz(r.req_bw), r.req_cr) {
+            let _ = sx1262_start_receive(mut hw)
+        }
+    }
+    match r.rxgain_request {
+        .Some(want) => {
+            r.rxgain_request = Option.None
+            let _ = sx1262_set_rx_boosted_gain(mut hw, want)
+        }
+        .None => {}
+    }
 
     if r.agc_reset_requested {
         r.agc_reset_requested = false
@@ -206,6 +240,7 @@ pub fn device_radio_pump(mut hw: Sx1262, mut r: DeviceRadio) needs { DeviceAbi }
                 if sx1262_read_buffer(mut hw, offset, mut r.rx, take) {
                     r.rx_len = take.to_i64()
                     r.rx_ready = true
+                    r.rx_count += 1u32
                 }
             }
         }
@@ -214,6 +249,7 @@ pub fn device_radio_pump(mut hw: Sx1262, mut r: DeviceRadio) needs { DeviceAbi }
         hw.in_rx = true
     } else if (irq & (SX1262_IRQ_HEADER_ERR | SX1262_IRQ_CRC_ERR)) != 0u16 {
         r.receiving = false
+        r.err_count += 1u32
         let _ = sx1262_clear_irq(mut hw, SX1262_IRQ_HEADER_ERR | SX1262_IRQ_CRC_ERR | SX1262_IRQ_SYNC_WORD_VALID | SX1262_IRQ_HEADER_VALID | SX1262_IRQ_PREAMBLE_DETECTED)
     } else if (irq & (SX1262_IRQ_PREAMBLE_DETECTED | SX1262_IRQ_HEADER_VALID)) != 0u16 {
         r.receiving = true
@@ -222,11 +258,13 @@ pub fn device_radio_pump(mut hw: Sx1262, mut r: DeviceRadio) needs { DeviceAbi }
     }
     r.in_rx = hw.in_rx
 
-    // Noise-floor sampling: only while listening and not mid-packet.
-    if !r.receiving && !r.rx_ready {
-        let raw: u8 = sx1262_get_rssi_inst(mut hw)
-        if raw != 0u8 {
-            let rssi_f: f32 = -0.5f32 * raw.to_f32()
+    // Instantaneous RSSI (RadioLibWrapper::getCurrentRSSI) and noise-floor
+    // sampling: the sample is only taken while listening, not mid-packet.
+    let raw: u8 = sx1262_get_rssi_inst(mut hw)
+    if raw != 0u8 {
+        let rssi_f: f32 = -0.5f32 * raw.to_f32()
+        r.current_rssi = rssi_f
+        if !r.receiving && !r.rx_ready {
             device_radio_noise_sample(mut r, rssi_f.to_i64())
         }
     }
@@ -236,4 +274,93 @@ pub fn device_radio_pump(mut hw: Sx1262, mut r: DeviceRadio) needs { DeviceAbi }
 /// findChip reads 16 bytes at 0x0320; the SX1262 answers "SX1262").
 pub fn device_radio_read_version(mut hw: Sx1262, mut out: [u8]) -> bool needs { DeviceAbi } {
     sx1262_read_register(mut hw, SX1262_REG_VERSION_STRING, mut out, 8u32)
+}
+
+// ── Standalone KISS modem role callbacks (examples/kiss_modem/main.cpp) ──────
+
+impl meshblood.core.KissRadio for DeviceRadio {
+    fn is_receiving(mut r: Self) -> bool { r.receiving }
+
+    fn get_est_airtime_for(r: Self, len_bytes: u16) -> u32 {
+        sx1262_airtime_ms(r.sf, r.bw_hz, r.cr, r.preamble, r.crc_on, if r.ldro { 1u8 } else { 0u8 }, len_bytes.to_u32())
+    }
+
+    // RF transmit refused (lab policy): report failure so the KISS CSMA state
+    // machine emits a failed TX-done to the host instead of sending.
+    fn start_send_raw(mut r: Self, data: [u8], len: u16) -> bool {
+        let _ = data
+        let _ = len
+        r.tx_refused += 1u32
+        false
+    }
+
+    fn is_send_complete(mut r: Self) -> bool { true }
+    fn on_send_finished(mut r: Self) { let _ = r }
+
+    fn reset_agc(mut r: Self) {
+        if r.rx_ready || r.receiving { return }
+        r.agc_reset_requested = true
+        r.noise_floor = 0i64
+        r.floor_samples = 0u32
+        r.floor_sum = 0i64
+    }
+
+    fn get_noise_floor(r: Self) -> i16 { r.noise_floor.to_i16() }
+
+    fn recv_raw(mut r: Self, mut dest: [u8]) -> i64 {
+        if !r.rx_ready { return 0i64 }
+        r.rx_ready = false
+        let len: i64 = r.rx_len
+        let cap: i64 = dest.len().to_i64()
+        let take: i64 = if len < cap { len } else { cap }
+        let i: i64 = 0i64
+        while i < take {
+            dest[i.to_u64()] = r.rx[i.to_u64()]
+            i += 1i64
+        }
+        if take < len { take } else { len }
+    }
+
+    fn get_last_snr(r: Self) -> f32 { r.last_snr }
+    fn get_last_rssi(r: Self) -> f32 { r.last_rssi }
+
+    fn trigger_noise_floor_calibrate(mut r: Self, threshold: i64) {
+        r.floor_threshold = threshold
+        if r.floor_samples >= DEVICE_RADIO_NOISE_FLOOR_SAMPLES {
+            r.floor_samples = 0u32
+            r.floor_sum = 0i64
+        }
+    }
+
+    fn radio_loop(mut r: Self) { let _ = r }
+
+    fn has_set_radio(r: Self) -> bool { let _ = r; true }
+
+    fn set_params(mut r: Self, freq: f32, bw: f32, sf: u8, cr: u8) {
+        r.req_freq = freq
+        r.req_bw = bw
+        r.req_sf = sf
+        r.req_cr = cr
+        r.params_request = true
+    }
+
+    fn has_set_tx_power(r: Self) -> bool { let _ = r; true }
+
+    // TX power is recorded only: the SX1262 PA/TX path is never programmed.
+    fn set_tx_power(mut r: Self, power: u8) { r.tx_power_setting = power }
+
+    fn has_get_current_rssi(r: Self) -> bool { let _ = r; true }
+    fn get_current_rssi(mut r: Self) -> f32 { r.current_rssi }
+
+    fn has_get_stats(r: Self) -> bool { let _ = r; true }
+    fn get_stats(r: Self) -> [u32; 3] { [r.rx_count, r.tx_count, r.err_count] }
+
+    fn rx_boosted_gain_supported(r: Self) -> bool { let _ = r; true }
+
+    fn set_rx_boosted_gain_mode(mut r: Self, enable: bool) -> bool {
+        r.rxgain_request = Option.Some(enable)
+        true
+    }
+
+    fn get_rx_boosted_gain_mode(r: Self) -> bool { r.rx_boosted }
 }

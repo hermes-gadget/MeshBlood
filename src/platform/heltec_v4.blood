@@ -137,12 +137,14 @@ impl meshblood.core.CompanionPlatform for HeltecV4Platform {
             // memcmp(&command[21], "on", 2) then memcmp(&command[21], "off", 3).
             let rest: str = command[21u64..command.len()].clone()
             if rest.starts_with("on") {
+                p.lna_enabled = true
                 p.lna_request = Option.Some(true)
                 let _ = prefs.custom.set_by_key_prv("fem_rxgain", "1")
                 prefs.custom.dirty = true
                 return Option.Some("OK - LoRa FEM RX gain on")
             }
             if rest.starts_with("off") {
+                p.lna_enabled = false
                 p.lna_request = Option.Some(false)
                 let _ = prefs.custom.set_by_key_prv("fem_rxgain", "0")
                 prefs.custom.dirty = true

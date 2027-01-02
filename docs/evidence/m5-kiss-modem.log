@@ -1,0 +1,64 @@
+M5 Heltec V4 KISS modem firmware shell (examples/kiss_modem/main.cpp, heltec_v4_kiss_modem env)
+Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (V4.3 OLED, KCT8103L FEM), /dev/ttyACM0 on
+hermes-portable. RF transmit refused (DeviceRadio.start_send_raw returns false; allowlist empty).
+
+Provenance:
+  MeshBlood: branch m5-heltec-companion-wip at cf61cb0 + KISS firmware slice working tree
+  compiler/std store: /tmp/blood-m5h2, /tmp/stdstore-m5h2 (Blood-ESP32 main 1c8f0842b)
+  staticlib: BLOOD_STD_STORE=/tmp/stdstore-m5h2 \
+    BLOOD_CC=/home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/clang \
+    /tmp/blood-m5h2 build --target esp32s3 --opt s --emit staticlib \
+      -o firmware/heltec_v4_kiss_modem/main/libmeshblood.a
+  IDF: ESP-IDF v6.1.1, IDF_TOOLCHAIN=clang, idf.py build (firmware/heltec_v4_kiss_modem, new
+       project; main.c shim shared shape + mb_mcu_temp_c10 on-die sensor)
+  app: meshblood_kiss_modem.bin 1,512,928 bytes, MD5 f0c24f379514277c381a75c57a0dcb8a
+  entry: Blood @export("meshblood_kiss_firmware_run") in src/platform/kiss_firmware.blood
+  flash: hermes-portable esptool --no-stub write_flash 0x10000 meshblood_kiss_modem.bin
+
+What this adds (Blood, namespace meshblood.platform / meshblood.core):
+  - KissUsbSerial: KissSerial byte stream over USB Serial/JTAG (rx pos/queue, 1024-byte tx cap).
+  - HeltecV4KissBoard: KissBoard (handle_command fem rxgain with the boolean state flipped
+    synchronously so KissModem's set-then-query probe sees it, battery/mcu temp readings,
+    manufacturer by FEM type, deferred delay + reset requests).
+  - KissNoSensors: KissSensors seam appending 0 (the KISS env builds no sensor drivers).
+  - DeviceRadio now implements meshblood.core.KissRadio (callbacks: setParams request, TX refused,
+    RX boosted gain request, current RSSI, stats counters rx/tx/errors, noise-floor calibration,
+    recv_raw, airtime).
+  - DeviceAbi.mcu_temp_c10 -> shim ESP-IDF temperature_sensor (ESP32-S3 on-die sensor).
+  - Shell loop = KissModem.app_step + serial pumps + device_radio_pump + board requests + 1 Hz
+    battery/MCU sample; MB:KISS markers on the console.
+
+Boot capture after DTR/RTS reset:
+MeshBlood Heltec V4 KISS modem boot (RX on, TX off)
+MB:KISS OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 id=ok idp=189
+MB:BATT raw=244 mv=4261 mcu_c10=249
+MB:KISS RX-READY in_rx=1 noise=-94 rx=0
+
+KISS protocol probe (kiss_probe.py, KISS-escaped frames; replies below as raw hex incl. FEND):
+  GET_VERSION         -> c0 06 91 02 00 c0            (protocol version 2)
+  GET_BATTERY         -> c0 06 93 a5 10 c0            (4261 mV)
+  GET_MCU_TEMP        -> c0 06 94 f9 00 c0            (249 = 24.9 C)
+  GET_DEVICE_NAME     -> c0 06 96 "Heltec V4.3 OLED" c0
+  GET_CAPABILITIES    -> c0 06 9b 0b 00 00 00 c0      (AGC reset | FEM rx gain | RX boosted gain)
+  GET_STATS           -> c0 06 92 + 12 zero bytes c0  (rx/tx/err counters)
+  GET_IDENTITY        -> c0 06 81 + 32-byte pubkey c0 (bd08... , matches boot idp=189)
+  GET_RADIO           -> c0 06 8b + 10 zero bytes c0  (modem config zero until host SET_RADIO)
+  GET_RX_BOOSTED_GAIN -> c0 06 a1 01 c0               (enabled)
+  GET_FEM_STATE       -> c0 06 9f 01 00 c0            (caps RX gain bit, value off)
+  SET_RADIO 915500000 Hz / 125000 Hz / SF9 / CR5
+                      -> c0 06 f0 c0 OK, then MB:KISS CFG sf=9 bw=125000 cr=5 freq=915500061
+                         (role converts Hz -> float MHz -> Hz as upstream does; 915.5 rounds to
+                         915500061 on the chip)
+  GET_RADIO after     -> c0 06 8b e0 6b 91 36 48 e8 01 00 09 05 c0  (915500000/125000/9/5)
+  TX attempt (data)   -> c0 06 f8 00 c0  (HW_RESP_TX_DONE result 0: start_send_raw refused)
+  SET_RADIO restore   -> OK + MB:KISS CFG sf=10 bw=250000 cr=5 freq=915000000
+  GET_RADIO restore   -> c0 06 8b db dc ca 89 36 90 d0 03 00 0a 05 c0  (915000000/250000/10/5;
+                         the 0xC0 low byte of the frequency is KISS-escaped db dc)
+
+Host tests: tests/unit 759/759 (753 + 6 new tests/unit/kiss_platform_tests.blood: serial stream
+and cap, board fem rxgain commands, board readings + deferred requests, empty sensors, KissRadio
+callbacks on DeviceRadio incl. refused TX, stats, recv_raw, calibration, airtime 300 ms).
+
+Not covered: RF reception (bench profile has no traffic), CC1101/sensors, display, the other
+Heltec V4 role shells (repeater/room/sensor/secure-chat/companion BLE/WiFi), TFT/R8 variants,
+expansion-kit/ESP-NOW bridge envs (no hardware).

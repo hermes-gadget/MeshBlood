@@ -1,0 +1,330 @@
+namespace meshblood.platform;
+
+// M5 Heltec V4 KISS modem firmware shell (upstream examples/kiss_modem/main.cpp).
+// The role, KISS framing, hardware commands, identity persistence and CSMA
+// state machine are Blood (meshblood.core.KissModem). Trait methods are pure,
+// so this shell holds DeviceAbi and pumps USB bytes, the chip and the clock
+// around each KissModem.app_step. RF transmit is refused in DeviceRadio.
+
+// ── KISS serial byte stream (KissSerial over USB Serial/JTAG) ────────────────
+
+pub struct KissUsbSerial {
+    pub rx: Vec<u8>,
+    pub rx_pos: u64,
+    pub tx: Vec<u8>,
+    pub tx_cap: u64
+}
+
+pub fn KissUsbSerial.new() -> KissUsbSerial {
+    KissUsbSerial { rx: [], rx_pos: 0u64, tx: [], tx_cap: 1024u64 }
+}
+
+impl meshblood.core.KissSerial for KissUsbSerial {
+    fn available(mut s: Self) -> i64 {
+        if s.rx_pos >= s.rx.len() { 0i64 } else { (s.rx.len() - s.rx_pos).to_i64() }
+    }
+
+    fn read_byte(mut s: Self) -> i64 {
+        if s.rx_pos >= s.rx.len() { return -1i64 }
+        let b: u8 = s.rx[s.rx_pos]
+        s.rx_pos += 1u64
+        b.to_i64()
+    }
+
+    fn available_for_write(mut s: Self) -> i64 {
+        if s.tx.len() >= s.tx_cap { 0i64 } else { (s.tx_cap - s.tx.len()).to_i64() }
+    }
+
+    fn write_bytes(mut s: Self, data: [u8]) -> u64 {
+        let space: u64 = if s.tx.len() >= s.tx_cap { 0u64 } else { s.tx_cap - s.tx.len() }
+        let take: u64 = if data.len() < space { data.len() } else { space }
+        let i: u64 = 0u64
+        while i < take {
+            s.tx.push(data[i])
+            i += 1u64
+        }
+        take
+    }
+
+    fn flush(mut s: Self) { let _ = s }
+}
+
+pub fn kiss_serial_pump_in(mut s: KissUsbSerial) needs { DeviceAbi } {
+    if s.rx_pos >= s.rx.len() {
+        s.rx = []
+        s.rx_pos = 0u64
+    }
+    let buf: [u8; 128] = [0u8; 128]
+    let n: i32 = DeviceAbi.serial_read(buf, 128u32)
+    if n > 0i32 {
+        let k: u32 = 0u32
+        while k < n.to_u32() {
+            s.rx.push(buf[k.to_u64()])
+            k += 1u32
+        }
+    }
+}
+
+pub fn kiss_serial_pump_out(mut s: KissUsbSerial) needs { DeviceAbi } {
+    while s.tx.len() > 0u64 {
+        let n: i32 = DeviceAbi.serial_write(s.tx.view_of(), s.tx.len().to_u32())
+        if n <= 0i32 { return }
+        let take: u64 = n.to_u64()
+        if take >= s.tx.len() {
+            s.tx = []
+        } else {
+            let rest: Vec<u8> = []
+            let i: u64 = take
+            while i < s.tx.len() {
+                rest.push(s.tx[i])
+                i += 1u64
+            }
+            s.tx = rest
+        }
+    }
+}
+
+// ── KISS board (HeltecV4Board subset KissModem calls) ────────────────────────
+
+@derive(Copy)
+pub struct HeltecV4KissBoard {
+    pub battery: u16,
+    pub mcu_c10: i32,
+    pub fem_kct: bool,
+    pub lna_can_control: bool,
+    pub lna_enabled: bool,
+    /// Pending LoRa FEM RX gain request for the shell to drive.
+    pub lna_request: Option<bool>,
+    /// Pending `delay_ms` before a reboot command (HW_CMD_REBOOT).
+    pub delay_request: Option<u32>,
+    pub reboot_requested: bool
+}
+
+pub fn HeltecV4KissBoard.new() -> HeltecV4KissBoard {
+    HeltecV4KissBoard {
+        battery: 0u16, mcu_c10: 0i32, fem_kct: false, lna_can_control: false,
+        lna_enabled: false, lna_request: Option.None, delay_request: Option.None,
+        reboot_requested: false
+    }
+}
+
+impl meshblood.core.KissBoard for HeltecV4KissBoard {
+    // HeltecV4Board::handleCommand (radio.fem.rxgain) as the KISS FEM probe and
+    // the SET_FEM_GAIN command see it: the state flips immediately (upstream
+    // sets lna_enabled synchronously) and the shell drives the CTX pin.
+    fn handle_command(mut b: Self, command: str) -> Option<str> {
+        if command == "get radio.fem.rxgain" {
+            if !b.lna_can_control { return Option.Some("Error: unsupported") }
+            if b.lna_enabled { return Option.Some("> on") }
+            return Option.Some("> off")
+        }
+        if command.starts_with("set radio.fem.rxgain ") {
+            if !b.lna_can_control { return Option.Some("Error: unsupported") }
+            let rest: str = command[21u64..command.len()].clone()
+            if rest.starts_with("on") {
+                b.lna_enabled = true
+                b.lna_request = Option.Some(true)
+                return Option.Some("OK - LoRa FEM RX gain on")
+            }
+            if rest.starts_with("off") {
+                b.lna_enabled = false
+                b.lna_request = Option.Some(false)
+                return Option.Some("OK - LoRa FEM RX gain off")
+            }
+            return Option.Some("Error: state must be on or off")
+        }
+        Option.None
+    }
+
+    fn get_batt_millivolts(mut b: Self) -> u16 { b.battery }
+    fn get_mcu_temperature(b: Self) -> f32 { (b.mcu_c10.to_f64() / 10.0f64).to_f32() }
+    fn reboot(mut b: Self) { b.reboot_requested = true }
+    fn get_manufacturer_name(b: Self) -> str { if b.fem_kct { "Heltec V4.3 OLED" } else { "Heltec V4 OLED" } }
+    fn delay_ms(mut b: Self, ms: u32) { b.delay_request = Option.Some(ms) }
+    fn board_loop(mut b: Self) { let _ = b }
+}
+
+// ── Sensors (KISS env builds no sensor drivers: querySensors appends 0) ──────
+
+@derive(Copy)
+pub struct KissNoSensors {}
+
+pub fn KissNoSensors.new() -> KissNoSensors { KissNoSensors {} }
+
+impl meshblood.core.KissSensors for KissNoSensors {
+    fn query_sensors(mut s: Self, permissions: u8, mut dest: [u8]) -> u64 {
+        let _ = s
+        let _ = permissions
+        let _ = dest
+        0u64
+    }
+}
+
+// ── Firmware shell ───────────────────────────────────────────────────────────
+
+priv fn kiss_push_str(mut v: Vec<u8>, s: str) {
+    let i: u64 = 0u64
+    while i < s.len() {
+        v.push(s.byte(i))
+        i += 1u64
+    }
+}
+
+priv fn kiss_push_u32(mut v: Vec<u8>, x: u32) {
+    let t: str = ""
+    std.text.push_u64(mut t, x.to_u64())
+    kiss_push_str(mut v, t)
+}
+
+priv fn kiss_marker(ok: bool, mut hw: Sx1262, id_ok: bool, id_prefix: u32) needs { DeviceAbi } {
+    let d: Vec<u8> = []
+    kiss_push_str(mut d, "MB:KISS ")
+    if ok {
+        kiss_push_str(mut d, "OK")
+    } else {
+        kiss_push_str(mut d, "FAIL stage=")
+        kiss_push_u32(mut d, hw.stage.to_u32())
+    }
+    kiss_push_str(mut d, " fem=")
+    kiss_push_str(mut d, if hw.fem_kct { "kct8103l" } else { "gc1109" })
+    kiss_push_str(mut d, " sf=")
+    kiss_push_u32(mut d, hw.sf.to_u32())
+    kiss_push_str(mut d, " bw=")
+    kiss_push_u32(mut d, hw.bw_hz)
+    kiss_push_str(mut d, " cr=")
+    kiss_push_u32(mut d, hw.cr.to_u32())
+    kiss_push_str(mut d, " freq=")
+    kiss_push_u32(mut d, hw.freq_hz)
+    kiss_push_str(mut d, " id=")
+    kiss_push_str(mut d, if id_ok { "ok" } else { "fail" })
+    kiss_push_str(mut d, " idp=")
+    kiss_push_u32(mut d, id_prefix)
+    kiss_push_str(mut d, "\n")
+    let _ = DeviceAbi.serial_write(d.view_of(), d.len().to_u32())
+}
+
+@export("meshblood_kiss_firmware_run")
+pub fn kiss_firmware_run() -> u8 needs { DeviceAbi } {
+    let _ = DeviceAbi.board_init()
+    let bnr: Vec<u8> = []
+    kiss_push_str(mut bnr, "MeshBlood Heltec V4 KISS modem boot (RX on, TX off)\n")
+    let _ = DeviceAbi.serial_write(bnr.view_of(), bnr.len().to_u32())
+
+    let fs = DeviceFileStore.new()
+    device_fs_preload(mut fs)
+    let mut_serial: KissUsbSerial = KissUsbSerial.new()
+    let board: HeltecV4KissBoard = HeltecV4KissBoard.new()
+    let sensors: KissNoSensors = KissNoSensors.new()
+    let radio: DeviceRadio = DeviceRadio.new()
+    let clock: DeviceClock = DeviceClock.new()
+    let seed_n: u64 = DeviceAbi.millis().to_u64() ^ 0x5EED5EEDu64
+    let rng: DeviceRng = DeviceRng.new(seed_n)
+
+    // Radio bring-up: SX1262 init + continuous receive (bench profile in
+    // Sx1262.new; the host sets the modem over KISS SET_RADIO).
+    let hw = Sx1262.new()
+    let radio_ok: bool = device_radio_begin(mut hw)
+    board.fem_kct = hw.fem_kct
+    board.lna_can_control = hw.fem_kct
+
+    let id: meshblood.core.LocalIdentity = meshblood.core.LocalIdentity.new()
+    let modem = meshblood.core.KissModem.new(move id, move rng, move clock, move mut_serial,
+        move radio, move board, move sensors, move fs)
+    let id_ok: bool = meshblood.core.KissModem.load_or_create_identity(mut modem)
+    meshblood.core.KissModem.begin(mut modem)
+    let done_marker: bool = false
+    let cfg_last: meshblood.core.KissRadioConfig = modem.config
+    kiss_marker(radio_ok, mut hw, id_ok, modem.self_id.pub_key[0u64].to_u32())
+
+    let batt_marked: bool = false
+    let next_batt_ms: u32 = 0u32
+    let next_rx_ms: u32 = 1500u32
+    while true {
+        let now: u32 = DeviceAbi.millis()
+        modem.clock.now_ms = now.to_u64()
+        kiss_serial_pump_in(mut modem.serial)
+        device_radio_pump(mut hw, mut modem.radio)
+
+        // KISS SET_RADIO: report the modem the SX1262 actually holds after the
+        // pump applied the request.
+        let cfg_now: meshblood.core.KissRadioConfig = modem.config
+        if cfg_now.freq_hz != cfg_last.freq_hz || cfg_now.bw_hz != cfg_last.bw_hz || cfg_now.sf != cfg_last.sf || cfg_now.cr != cfg_last.cr {
+            cfg_last = cfg_now
+            let cd: Vec<u8> = []
+            kiss_push_str(mut cd, "MB:KISS CFG sf=")
+            kiss_push_u32(mut cd, hw.sf.to_u32())
+            kiss_push_str(mut cd, " bw=")
+            kiss_push_u32(mut cd, hw.bw_hz)
+            kiss_push_str(mut cd, " cr=")
+            kiss_push_u32(mut cd, hw.cr.to_u32())
+            kiss_push_str(mut cd, " freq=")
+            kiss_push_u32(mut cd, hw.freq_hz)
+            kiss_push_str(mut cd, "\n")
+            let _ = DeviceAbi.serial_write(cd.view_of(), cd.len().to_u32())
+        }
+        meshblood.core.KissModem.app_step(mut modem)
+
+
+        // Board requests recorded by the trait impls.
+        match modem.board.lna_request {
+            .Some(want) => {
+                modem.board.lna_request = Option.None
+                let _ = sx1262_set_fem_lna(mut hw, want)
+            }
+            .None => {}
+        }
+        match modem.board.delay_request {
+            .Some(ms) => {
+                modem.board.delay_request = Option.None
+                DeviceAbi.delay_ms(ms)
+            }
+            .None => {}
+        }
+        if modem.board.reboot_requested {
+            modem.board.reboot_requested = false
+            DeviceAbi.reboot()
+        }
+
+        // Battery ADC once a second (HeltecV4Board::getBattMilliVolts).
+        if now >= next_batt_ms {
+            next_batt_ms = now + 1000u32
+            DeviceAbi.gpio_write(SX1262_PIN_ADC_CTRL, 1u32)
+            DeviceAbi.delay_ms(10u32)
+            let rawb: u32 = DeviceAbi.adc_battery_raw()
+            DeviceAbi.gpio_write(SX1262_PIN_ADC_CTRL, 0u32)
+            modem.board.battery = heltec_v4_batt_mv(5.42f32, rawb)
+            modem.board.mcu_c10 = DeviceAbi.mcu_temp_c10()
+            if !batt_marked {
+                batt_marked = true
+                let bd: Vec<u8> = []
+                kiss_push_str(mut bd, "MB:BATT raw=")
+                kiss_push_u32(mut bd, rawb)
+                kiss_push_str(mut bd, " mv=")
+                kiss_push_u32(mut bd, modem.board.battery.to_u32())
+                kiss_push_str(mut bd, " mcu_c10=")
+                kiss_push_u32(mut bd, modem.board.mcu_c10.to_u32())
+                kiss_push_str(mut bd, "\n")
+                let _ = DeviceAbi.serial_write(bd.view_of(), bd.len().to_u32())
+            }
+        }
+        if !done_marker && now >= next_rx_ms {
+            done_marker = true
+            let rd: Vec<u8> = []
+            kiss_push_str(mut rd, "MB:KISS RX-READY in_rx=")
+            kiss_push_str(mut rd, if hw.in_rx { "1" } else { "0" })
+            kiss_push_str(mut rd, " noise=")
+            let nf: str = ""
+            std.text.push_i64(mut nf, modem.radio.noise_floor)
+            kiss_push_str(mut rd, nf)
+            kiss_push_str(mut rd, " rx=")
+            kiss_push_u32(mut rd, modem.radio.rx_count)
+            kiss_push_str(mut rd, "\n")
+            let _ = DeviceAbi.serial_write(rd.view_of(), rd.len().to_u32())
+        }
+
+        kiss_serial_pump_out(mut modem.serial)
+        device_fs_flush(mut modem.fs)
+        DeviceAbi.delay_ms(5u32)
+    }
+    0u8
+}

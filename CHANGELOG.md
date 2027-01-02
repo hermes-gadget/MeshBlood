@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.0.70 — 2027-01-02 (M5 slice 5: Heltec V4 KISS modem firmware shell)
+
+- **New firmware shell** `src/platform/kiss_firmware.blood`: `meshblood_kiss_firmware_run`
+  entry for the `heltec_v4_kiss_modem` env — `KissUsbSerial` (KISS byte stream over USB
+  Serial/JTAG, 1024-byte tx cap), `HeltecV4KissBoard` (fem rxgain board commands with the
+  synchronous state flip the KissModem set-then-query probe needs, battery/MCU temperature
+  readings, manufacturer by FEM, deferred delay/reset requests), `KissNoSensors`, and the shell
+  loop around `KissModem.app_step` with 1 Hz battery/MCU sampling and `MB:KISS` markers.
+- **DeviceRadio implements `KissRadio`**: setParams request applied by the pump
+  (`MB:KISS CFG` marker), RX boosted gain request, current RSSI, rx/tx/error stats counters,
+  noise-floor calibration, recv_raw; `start_send_raw` stays refused and TX power is only recorded.
+- **`DeviceAbi.mcu_temp_c10`** + ESP-IDF `temperature_sensor` in the shim (ESP32-S3 on-die
+  temperature).
+- **New IDF project** `firmware/heltec_v4_kiss_modem` (app `meshblood_kiss_modem.bin`,
+  1,512,928 bytes, MD5 `f0c24f379514277c381a75c57a0dcb8a`); `package.blood` ffi symbols gain
+  `meshblood_kiss_firmware_run`.
+- **Tests**: `tests/unit/kiss_platform_tests.blood` +6; unit suite **759/759**.
+- **Board evidence** `docs/evidence/m5-kiss-modem.log`: boot markers (`MB:KISS OK … id=ok
+  idp=189`, `MB:BATT … mcu_c10=249`, `MB:KISS RX-READY in_rx=1 noise=-94`); KISS probe replies
+  GET_VERSION/GET_BATTERY/GET_MCU_TEMP/GET_DEVICE_NAME/GET_CAPABILITIES/GET_STATS/GET_IDENTITY/
+  GET_RADIO/GET_RX_BOOSTED_GAIN/GET_FEM_STATE; `SET_RADIO` retunes the chip (`MB:KISS CFG
+  sf=9 bw=125000 freq=915500061`) and restores; a KISS TX attempt ends `HW_RESP_TX_DONE 0x00`
+  (refused, no transmission).
+
 ## 0.0.69 — 2027-01-02 (M5 slice 4: role RadioPrefs applied to the SX1262, RX boosted gain CLI)
 
 - **Radio apply path**: `device_radio_apply(hw, prefs)` mirrors MyMesh.cpp:994-996 — sets frequency

@@ -1,0 +1,135 @@
+// Host tests for the Heltec V4 KISS firmware platform pieces: USB KISS serial
+// stream, the KISS board adapter, the empty sensor seam and the DeviceRadio
+// KISS callbacks (all pure trait state; the shell drives the hardware).
+namespace meshblood.tests;
+
+test "kiss platform: usb serial byte stream, capacity and drain" {
+    let s: meshblood.platform.KissUsbSerial = meshblood.platform.KissUsbSerial.new()
+    s.rx.push(0x41u8)
+    s.rx.push(0x42u8)
+    s.rx.push(0x43u8)
+    assert meshblood.core.KissSerial.available(mut s) == 3i64
+    assert meshblood.core.KissSerial.read_byte(mut s) == 0x41i64
+    assert meshblood.core.KissSerial.read_byte(mut s) == 0x42i64
+    assert meshblood.core.KissSerial.available(mut s) == 1i64
+    assert meshblood.core.KissSerial.read_byte(mut s) == 0x43i64
+    assert meshblood.core.KissSerial.read_byte(mut s) == -1i64
+    assert meshblood.core.KissSerial.available(mut s) == 0i64
+
+    assert meshblood.core.KissSerial.available_for_write(mut s) == 1024i64
+    let data: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+    assert meshblood.core.KissSerial.write_bytes(mut s, data) == 4u64
+    assert s.tx.len() == 4u64
+    assert meshblood.core.KissSerial.available_for_write(mut s) == 1020i64
+}
+
+test "kiss platform: usb serial write is bounded by the 1024-byte buffer" {
+    let s: meshblood.platform.KissUsbSerial = meshblood.platform.KissUsbSerial.new()
+    let chunk: [u8; 64] = [0x55u8; 64]
+    let n: u64 = 0u64
+    while n < 16u64 {
+        assert meshblood.core.KissSerial.write_bytes(mut s, chunk) == 64u64
+        n += 1u64
+    }
+    assert s.tx.len() == 1024u64
+    assert meshblood.core.KissSerial.available_for_write(mut s) == 0i64
+    assert meshblood.core.KissSerial.write_bytes(mut s, chunk) == 0u64
+}
+
+test "kiss platform: board handle_command mirrors HeltecV4Board fem rxgain" {
+    let b: meshblood.platform.HeltecV4KissBoard = meshblood.platform.HeltecV4KissBoard.new()
+    // A FEM without LNA control answers unsupported for both directions.
+    assert meshblood.core.KissBoard.handle_command(mut b, "get radio.fem.rxgain") == Option.Some("Error: unsupported")
+    assert meshblood.core.KissBoard.handle_command(mut b, "set radio.fem.rxgain on") == Option.Some("Error: unsupported")
+    b.fem_kct = true
+    b.lna_can_control = true
+    assert meshblood.core.KissBoard.handle_command(mut b, "get radio.fem.rxgain") == Option.Some("> off")
+    assert meshblood.core.KissBoard.handle_command(mut b, "set radio.fem.rxgain on") == Option.Some("OK - LoRa FEM RX gain on")
+    // State flips synchronously so the KISS set-then-query probe sees it.
+    assert b.lna_enabled
+    assert b.lna_request is .Some(true)
+    assert meshblood.core.KissBoard.handle_command(mut b, "get radio.fem.rxgain") == Option.Some("> on")
+    assert meshblood.core.KissBoard.handle_command(mut b, "set radio.fem.rxgain off") == Option.Some("OK - LoRa FEM RX gain off")
+    assert !b.lna_enabled
+    assert b.lna_request is .Some(false)
+    assert meshblood.core.KissBoard.handle_command(mut b, "get radio.fem.rxgain") == Option.Some("> off")
+    assert meshblood.core.KissBoard.handle_command(mut b, "set radio.fem.rxgain maybe") == Option.Some("Error: state must be on or off")
+    assert meshblood.core.KissBoard.handle_command(mut b, "get radio.fem.txgain") is .None
+}
+
+test "kiss platform: board readings and deferred board requests" {
+    let b: meshblood.platform.HeltecV4KissBoard = meshblood.platform.HeltecV4KissBoard.new()
+    assert meshblood.core.KissBoard.get_manufacturer_name(b) == "Heltec V4 OLED"
+    b.fem_kct = true
+    b.battery = 4261u16
+    b.mcu_c10 = 249i32
+    assert meshblood.core.KissBoard.get_manufacturer_name(b) == "Heltec V4.3 OLED"
+    assert meshblood.core.KissBoard.get_batt_millivolts(mut b) == 4261u16
+    assert meshblood.core.KissBoard.get_mcu_temperature(b) == 24.9f32
+    assert b.delay_request is .None
+    meshblood.core.KissBoard.delay_ms(mut b, 50u32)
+    assert b.delay_request is .Some(50u32)
+    assert !b.reboot_requested
+    meshblood.core.KissBoard.reboot(mut b)
+    assert b.reboot_requested
+}
+
+test "kiss platform: empty sensor seam appends nothing" {
+    let s: meshblood.platform.KissNoSensors = meshblood.platform.KissNoSensors.new()
+    let dest: [u8; 16] = [0xAAu8; 16]
+    assert meshblood.core.KissSensors.query_sensors(mut s, 0xFFu8, mut dest) == 0u64
+    assert dest[0u64] == 0xAAu8
+}
+
+test "kiss platform: DeviceRadio KISS callbacks record requests, refuse TX and count stats" {
+    let r: meshblood.platform.DeviceRadio = meshblood.platform.DeviceRadio.new()
+    assert meshblood.core.KissRadio.has_set_radio(r)
+    assert meshblood.core.KissRadio.has_set_tx_power(r)
+    assert meshblood.core.KissRadio.has_get_current_rssi(r)
+    assert meshblood.core.KissRadio.has_get_stats(r)
+    assert meshblood.core.KissRadio.rx_boosted_gain_supported(r)
+
+    assert !r.params_request
+    meshblood.core.KissRadio.set_params(mut r, 915.5f32, 125.0f32, 9u8, 5u8)
+    assert r.params_request
+    assert r.req_freq == 915.5f32 && r.req_bw == 125.0f32 && r.req_sf == 9u8 && r.req_cr == 5u8
+
+    // TX refused: start_send_raw false, tx_refused counted, stats tx stays 0.
+    let payload: [u8; 3] = [1u8, 2u8, 3u8]
+    assert !meshblood.core.KissRadio.start_send_raw(mut r, payload, 3u16)
+    assert r.tx_refused == 1u32
+    assert meshblood.core.KissRadio.get_stats(r) == [0u32, 0u32, 0u32]
+    meshblood.core.KissRadio.set_tx_power(mut r, 22u8)
+    assert r.tx_power_setting == 22u8
+
+    // RX boosted gain callback records a request and reports the applied state.
+    assert meshblood.core.KissRadio.set_rx_boosted_gain_mode(mut r, false)
+    assert r.rxgain_request is .Some(false)
+    assert meshblood.core.KissRadio.get_rx_boosted_gain_mode(r)
+    r.rx_boosted = false
+    assert !meshblood.core.KissRadio.get_rx_boosted_gain_mode(r)
+
+    // recv_raw drains the buffered packet once.
+    r.rx[0u64] = 0xABu8
+    r.rx[1u64] = 0xCDu8
+    r.rx_len = 2i64
+    r.rx_ready = true
+    let dest: [u8; 8] = [0u8; 8]
+    assert meshblood.core.KissRadio.recv_raw(mut r, mut dest) == 2i64
+    assert dest[0u64] == 0xABu8 && dest[1u64] == 0xCDu8
+    assert !r.rx_ready
+    assert meshblood.core.KissRadio.recv_raw(mut r, mut dest) == 0i64
+
+    // Current RSSI getter, noise floor and the calibration trigger.
+    r.current_rssi = -93.5f32
+    assert meshblood.core.KissRadio.get_current_rssi(mut r) == -93.5f32
+    r.noise_floor = -94i64
+    assert meshblood.core.KissRadio.get_noise_floor(r) == -94i16
+    r.floor_samples = 64u32
+    r.floor_sum = 123i64
+    meshblood.core.KissRadio.trigger_noise_floor_calibrate(mut r, 0i64)
+    assert r.floor_samples == 0u32 && r.floor_sum == 0i64
+
+    // Airtime uses the applied modem parameters (SF10 / 250 kHz 44-byte payload 300 ms).
+    assert meshblood.core.KissRadio.get_est_airtime_for(r, 44u16) == 300u32
+}

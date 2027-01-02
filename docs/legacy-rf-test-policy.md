@@ -26,14 +26,16 @@ The following are requirements for the lab firmware and test harnesses:
 - The refusal validated offline, after cold boot, after reset, after configuration restore and
   after any role change.
 
-**Status (M5, companion USB firmware on the lab Heltec V4):** MeshBlood's Heltec V4 companion
-build implements the transmit-off default: `DeviceRadio.start_send_raw` returns false for every
-call, no SX1262 TX register or PA path is programmed (the role's TX power preference is stored
-only), and the boot banner reports `(RX on, TX off)`. The behaviour is covered by host tests
-(`tests/unit/heltec_v4_tests.blood`, `sx1262_tests.blood`) and by the board boot logs in
-`docs/evidence/m5-radio-bringup.log`, `m5-board-peripherals.log` and `m5-radio-apply.log`
-(cold boot, DTR/RTS reset and saved-preference restore). The fix-point: every firmware release
-must keep `start_send_raw` false until a profile is added to the allowlist below.
+**Status (M5, companion USB and KISS modem firmware on the lab Heltec V4):** MeshBlood's Heltec
+V4 companion and KISS modem builds implement the transmit-off default:
+`DeviceRadio.start_send_raw` returns false for every call, no SX1262 TX register or PA path is
+programmed (role TX power preferences are stored only), and the boot banners report
+`(RX on, TX off)`. The behaviour is covered by host tests (`tests/unit/heltec_v4_tests.blood`,
+`sx1262_tests.blood`, `kiss_platform_tests.blood`) and by the board boot logs in
+`docs/evidence/m5-radio-bringup.log`, `m5-board-peripherals.log`, `m5-radio-apply.log` and
+`m5-kiss-modem.log` (cold boot, DTR/RTS reset, saved-preference restore and a KISS TX attempt
+that ends in `HW_RESP_TX_DONE 0x00`). The fix-point: every firmware release must keep
+`start_send_raw` false until a profile is added to the allowlist below.
 
 The lab firmware's modem runs the bench profile **915 MHz / 250 kHz / SF10 / CR 4/5** — a
 receive-only bench test configuration that does not overlap the UK main/narrow profile. The

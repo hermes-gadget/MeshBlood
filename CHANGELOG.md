@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.0.45 — 2027-01-02 (M4 review 6 fixes: repeater application loop + button/power-saving policy, default-enabled boot adverts, companion derived flag + causal ordering tests)
+
+- **Repeater app step** (`RepeaterHost.app_step`): ordered board loop → Ethernet maintain/read
+  (when `ethernet_interface`) → user-button state machine (1500 ms hold → power-off, release
+  reset, wrap) → mesh step → sensors → UI (`display_class`) → RTC → watchdog
+  (`has_external_watchdog`) → power-saving decision (`powersaving_enabled && !has_pending_work()`:
+  NRF52 `board_sleep(0)`, else strict `millisHasNowPassed(120 s)` → `board_sleep(30)`), behind
+  `RepeaterAppPlatform`; flags `advert_on_boot` (true), `display_class`, `ethernet_interface`,
+  `has_external_watchdog`, `nrf52_platform`, `user_button`, `powersaving_firstsleep_secs` (120).
+- **Boot adverts** (`ENABLE_ADVERT_ON_BOOT=1`, default true): one advert scheduled at startup in
+  `RepeaterMesh.begin` / `RoomMesh.begin` / `SensorMesh.begin` (16,000 ms zero-hop) and
+  `SecureChatNode.begin` (1,200 ms flood via `send_self_advert`).
+- **Companion**: `rescue_dual_interface` is derived (`wifi_interface && wifi_rp2040 &&
+  !usb_interface`) with an eight-case truth table; serial mock releases `pending_rx` only in its
+  `r#loop` (deferred-receipt causal test); queued-outbound NRF52 sleep suppression/resumption
+  test; `"mesh;"` epoch marker renamed.
+- **Ledger/docs**: HELP-0035 metadata populated (`build_flags: ["MAX_INTERFACES"]`, default 4);
+  main.cpp ledger notes and gate boundaries updated; superseded Wi-Fi-loop wording rewritten;
+  ledger evidence line labelled and final 934/54 counts stated.
+- Tests: 566/566 (217 role tests: companion 77 + repeater 48 + room 27 + kiss 22 + sensor 20 +
+  sensor app 5 + secure chat 18; 5 helper tests); check ok; lint 0.
+
+## 0.0.44 — 2027-01-02 (M4 review 5 fixes: MultiSerialInterface + companion registration, companion loop core/outer/e-ink refresh steps, Wi-Fi retry timeout override)
 ## 0.0.44 — 2027-01-02 (M4 review 5 fixes: MultiSerialInterface + companion registration, companion loop core/outer/e-ink refresh steps, Wi-Fi retry timeout override)
 
 - **Multiplexer (`src/core/multi_serial_interface.blood`)**: production translation of

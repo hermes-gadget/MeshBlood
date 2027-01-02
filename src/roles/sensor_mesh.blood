@@ -736,6 +736,7 @@ pub struct SensorMesh<F: meshblood.core.FileStore + SensorFileOps + Discard, B: 
     pub last_snr: f32,
     pub identity_dir: str,
     pub default_flood_scope_name: str,
+    pub advert_on_boot: bool,
     pub app: P,
     pub pending_sends: Vec<SensorSend>,
     pub pending_ops: Vec<u8>,
@@ -835,6 +836,7 @@ pub fn SensorMesh.new_with_options<F: meshblood.core.FileStore + SensorFileOps, 
         last_snr: 0.0f32,
         identity_dir: identity_dir.clone(),
         default_flood_scope_name: default_flood_scope_name.clone(),
+        advert_on_boot: true,   // platformio.ini: ENABLE_ADVERT_ON_BOOT=1
         app: app,
         pending_sends: [],
         pending_ops: [],
@@ -948,6 +950,11 @@ pub fn SensorMesh.begin<F: meshblood.core.FileStore + SensorFileOps, B: SensorBo
     SensorMesh.update_flood_advert_timer(mut r)
     let adc: f32 = r.prefs.power.adc_multiplier
     let _ = r.board.set_adc_multiplier(adc)
+
+    // main.cpp setup: enqueue once after preferences and periodic timers are ready.
+    if r.advert_on_boot {
+        SensorMesh.send_self_advertisement(mut r, 16000i32, false)
+    }
 }
 
 // applyGpsPrefs() is ENV_INCLUDE_GPS-gated (sensors.setSettingValue / GpsPrefs.apply) and

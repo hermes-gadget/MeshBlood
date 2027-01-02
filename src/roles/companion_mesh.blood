@@ -216,11 +216,14 @@ pub struct CompanionFeatures {
     pub nrf52_platform: bool,
     pub eink_refresh_loop: bool,
     pub display_class: bool,
-    // ENABLE_WIFI_INTERFACE && RP2040_PLATFORM && !ENABLE_USB_INTERFACE.
-    pub rescue_dual_interface: bool,
     pub private_key_import: bool, // ENABLE_PRIVATE_KEY_IMPORT
     pub private_key_export: bool, // ENABLE_PRIVATE_KEY_EXPORT
     pub has_esp_mdns: bool // upstream HAS_ESP_MDNS already includes ENABLE_WIFI_INTERFACE
+}
+
+// MyMesh.cpp: headless RP2040 WiFi builds leave USB serial free for rescue.
+pub fn companion_rescue_dual_interface(f: CompanionFeatures) -> bool {
+    f.wifi_interface && f.wifi_rp2040 && !f.usb_interface
 }
 
 pub struct CompanionBleSetup {
@@ -352,7 +355,7 @@ pub fn CompanionMesh.new<F: meshblood.core.FileStore + CompanionFileOps, Q: mesh
         store: store, fs: fs, serial: serial, listener: listener, listen: true, platform: platform,
         prefs: companion_default_prefs(),
         features: CompanionFeatures {
-            pin_buzzer: false, wifi_interface: false, wifi_rp2040: false, display_class: false, rescue_dual_interface: false,
+            pin_buzzer: false, wifi_interface: false, wifi_rp2040: false, display_class: false,
             usb_interface: false, ethernet_interface: false, hardware_serial: false,
             has_external_watchdog: false, nrf52_platform: false, eink_refresh_loop: false,
             private_key_import: true, private_key_export: true, has_esp_mdns: false
@@ -2556,7 +2559,7 @@ priv fn companion_rescue_file_command<F: CompanionFileOps, P: CompanionPlatform>
 // One checkCLIRescueCmd pass, not one dispatch per CR. The 79th stored
 // byte is echoed, then replaced by CR, leaving 78 command bytes plus NUL.
 pub fn CompanionNode.poll_rescue<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, input: [u8]) -> CompanionRescuePoll {
-    if !n.host.role.chat.app.rescue && !n.host.role.chat.app.features.rescue_dual_interface {
+    if !n.host.role.chat.app.rescue && !companion_rescue_dual_interface(n.host.role.chat.app.features) {
         return CompanionRescuePoll { consumed: 0u64, command: Option.None }
     }
     let len: u64 = companion_zlen(n.host.role.chat.app.rescue_line)

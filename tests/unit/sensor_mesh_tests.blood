@@ -1335,6 +1335,47 @@ test "sensor: setperm, get acl, io, erase, region commands and custom commands" 
     assert(m2 == "12|**Magic now done**")
 }
 
+test "sensor: begin schedules one zero-hop boot advert after 16000 ms" {
+    let rig = sm_rig()
+    assert(rig.role.advert_on_boot)
+    meshblood.core.SensorMesh.begin(mut rig.role)
+    assert(rig.role.pending_sends.len() == 1u64)
+    let s: meshblood.core.SensorSend = rig.role.pending_sends[0u64]
+    assert(s.kind == meshblood.core.SensorSendKind.Advert)
+    assert(s.delay_millis == 16000u32 && !s.flood)
+    meshblood.core.SensorMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.pending_sends.len() == 0u64)
+    assert(rig.role.mgr.out_packets.len() == 1u64)
+    assert(rig.role.mgr.out_sched[0u64] == 17000u64)   // clock starts at 1000
+    assert(rig.role.mgr.out_packets[0u64].payload_type() == meshblood.core.PAYLOAD_TYPE_ADVERT)
+    assert(rig.role.mgr.out_packets[0u64].route_type() == meshblood.core.ROUTE_TYPE_DIRECT)
+    assert(rig.role.mgr.out_packets[0u64].path_len == 0u16)
+    rig.role.clock.now = 16999u64
+    let _ = meshblood.core.SensorMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
+    meshblood.core.SensorMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    rig.role.clock.now = 17001u64
+    let _ = meshblood.core.SensorMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
+    meshblood.core.SensorMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.pending_sends.len() == 0u64)
+    assert(rig.role.mgr.out_packets.len() == 1u64)
+}
+
+test "sensor: disabled boot advert leaves both queues empty" {
+    let rig = sm_rig()
+    rig.role.advert_on_boot = false
+    meshblood.core.SensorMesh.begin(mut rig.role)
+    assert(rig.role.pending_sends.len() == 0u64)
+    assert(rig.role.mgr.out_packets.len() == 0u64)
+    rig.role.clock.now = 16999u64
+    let _ = meshblood.core.SensorMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
+    meshblood.core.SensorMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    rig.role.clock.now = 17001u64
+    let _ = meshblood.core.SensorMesh.r#loop(mut rig.role, mut rig.mesh, mut rig.d)
+    meshblood.core.SensorMesh.flush(mut rig.role, mut rig.mesh, mut rig.d)
+    assert(rig.role.pending_sends.len() == 0u64)
+    assert(rig.role.mgr.out_packets.len() == 0u64)
+}
+
 test "sensor: prefs and identity persist across begin" {
     let rig = sm_rig()
     let r: str = meshblood.core.SensorMesh.handle_command(mut rig.role, mut rig.mesh, mut rig.d, 0u32, "set name SensorX")

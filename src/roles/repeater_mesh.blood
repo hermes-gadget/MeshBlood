@@ -28,8 +28,8 @@
 //
 // RepeaterConsole owns the local CLI policy from main.cpp and nRF52 EthernetCLI.h.
 // The board driver calls poll_serial with currently available bytes (retire only the
-// returned prefix), then board housekeeping, then poll_ethernet, before RepeaterHost.r#loop.
-// Pass the host's role and mesh fields plus the sibling Dispatcher; the console calls the
+// returned prefix), then RepeaterHost.app_step handles board housekeeping, Ethernet,
+// button, mesh, peripherals and idle sleep. The console calls the
 // role's flushing handle_command. UART/Ethernet initialization, W5100S/SPI/DHCP task,
 // board/filesystem setup, GPS, physical bridges and LR2021 binding stay platform work.
 //
@@ -648,6 +648,15 @@ pub struct RepeaterMesh<F: meshblood.core.FileStore + RepeaterFileOps, B: Repeat
     pub radio_driver: D,
     pub bridge: X,
     pub bridge_kind: u8,
+    // Effective simple_repeater build options and main.cpp loop state.
+    pub advert_on_boot: bool,
+    pub display_class: bool,
+    pub ethernet_interface: bool,
+    pub has_external_watchdog: bool,
+    pub nrf52_platform: bool,
+    pub user_button: bool, // PIN_USER_BTN on SenseCAP Solar; display owns it otherwise
+    pub user_btn_down_at: u32,
+    pub powersaving_firstsleep_secs: u32,
     pub fs: F,
     pub cli: meshblood.core.CommonCli,
     pub prefs: meshblood.core.CliNodePrefs,
@@ -787,6 +796,14 @@ pub fn RepeaterMesh.new_with_bridge<F: meshblood.core.FileStore + RepeaterFileOp
         radio_driver: radio_driver,
         bridge: bridge,
         bridge_kind: bridge_kind,
+        advert_on_boot: true,
+        display_class: false,
+        ethernet_interface: false,
+        has_external_watchdog: false,
+        nrf52_platform: false,
+        user_button: false,
+        user_btn_down_at: 0u32,
+        powersaving_firstsleep_secs: 120u32,
         fs: fs,
         cli: meshblood.core.CommonCli.new(),
         prefs: p,
@@ -959,6 +976,8 @@ pub fn RepeaterMesh.begin<F: meshblood.core.FileStore + RepeaterFileOps, B: Repe
     RepeaterMesh.update_flood_advert_timer(mut r)
     let adc: f32 = r.prefs.power.adc_multiplier
     let _ = r.board.set_adc_multiplier(adc)
+    // setup(), ENABLE_ADVERT_ON_BOOT=1 in the base platformio environment.
+    if r.advert_on_boot { RepeaterMesh.send_self_advertisement(mut r, 16000i32, false) }
 }
 
 // applyGpsPrefs() is ENV_INCLUDE_GPS-gated and a SensorManager binding (M5); omitted.
@@ -3872,4 +3891,59 @@ pub fn RepeaterConsole.poll_ethernet<F: meshblood.core.FileStore + RepeaterFileO
     }
     c.ethernet_command[0u64] = 0u8
     true
+}
+
+// simple_repeater/main.cpp: the platform adapter also exposes the dispatcher
+// radio and Ethernet client, used sequentially, never through aliased borrows.
+pub trait RepeaterAppPlatform {
+    fn board_loop(mut p: Self);
+    fn button_pressed(mut p: Self) -> bool; // active LOW
+    fn power_off(mut p: Self);
+    fn sensors_loop(mut p: Self);
+    fn ui_loop(mut p: Self);
+    fn rtc_tick(mut p: Self);
+    fn watchdog_loop(mut p: Self);
+    fn board_sleep(mut p: Self, seconds: u32);
+}
+
+pub const REPEATER_USER_BTN_HOLD_OFF_MILLIS: u32 = 1500u32
+
+// At M5, set console.ethernet_enabled from role.ethernet_interface before
+// RepeaterConsole.poll_serial and call that serial poll BEFORE each app_step.
+// Keep the same console across polls so partial Ethernet lines survive.
+pub fn RepeaterHost.app_step<F: meshblood.core.FileStore + RepeaterFileOps, B: RepeaterBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RepeaterSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RepeaterRadioDriver + meshblood.core.RadioDriverStats, X: RepeaterBridge, T: meshblood.core.MeshTables + RepeaterTables, P: RepeaterAppPlatform + RoleConsoleEthernet + meshblood.core.Radio, O: RoleConsoleSerial>(
+    mut h: RepeaterHost<F, B, S, K, G, C, M, A, D, X, T>, mut d: meshblood.core.Dispatcher,
+    mut platform: P, mut console: RepeaterConsole, mut serial: O) {    platform.board_loop()
+    console.ethernet_enabled = h.role.ethernet_interface
+    if h.role.ethernet_interface {
+        let _ = RepeaterConsole.poll_ethernet(mut console, mut h.role, mut h.mesh, mut d, mut serial, mut platform)
+    }
+    if h.role.user_button && !h.role.display_class {
+        if platform.button_pressed() {
+            let now: u32 = h.role.clock.get_millis().to_u32()
+            if h.role.user_btn_down_at == 0u32 {
+                h.role.user_btn_down_at = now
+            } else if now.wrapping_sub(h.role.user_btn_down_at) >= REPEATER_USER_BTN_HOLD_OFF_MILLIS {
+                let message = std.bytes.of_str("Powering off...\r\n")
+                serial.console_write(message.view_of())
+                platform.power_off()
+                return // Hardware never returns; stop the pass for mocks too.
+            }
+        } else {
+            h.role.user_btn_down_at = 0u32
+        }
+    }
+    RepeaterHost.r#loop(mut h, mut d, mut platform)
+    platform.sensors_loop()
+    if h.role.display_class { platform.ui_loop() }
+    platform.rtc_tick()
+    if h.role.has_external_watchdog { platform.watchdog_loop() }
+    if h.role.prefs.power.powersaving_enabled != 0u8 && !RepeaterMesh.has_pending_work(h.role) {
+        if h.role.nrf52_platform {
+            platform.board_sleep(0u32)
+        } else {
+            let deadline = h.role.powersaving_firstsleep_secs.wrapping_mul(1000u32)
+            if d.millis_has_now_passed(mut h, deadline.to_u64()) { platform.board_sleep(30u32) }
+        }
+    }
 }

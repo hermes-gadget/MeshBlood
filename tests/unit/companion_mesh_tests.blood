@@ -105,11 +105,11 @@ impl meshblood.core.CompanionFileOps for CompanionTestFs {
 }
 
 priv struct CompanionTestSerial {
-    online: bool, tx: Vec<Vec<u8>>, rx: Vec<u8>, trace: str,
+    online: bool, tx: Vec<Vec<u8>>, rx: Vec<u8>, pending_rx: Vec<u8>, trace: str,
     prefix: str, name: str, pin: u32, port: u16
 }
 priv fn comp_serial() -> CompanionTestSerial {
-    CompanionTestSerial { online: true, tx: [], rx: [], trace: "", prefix: "", name: "", pin: 0u32, port: 0u16 }
+    CompanionTestSerial { online: true, tx: [], rx: [], pending_rx: [], trace: "", prefix: "", name: "", pin: 0u32, port: 0u16 }
 }
 priv fn comp_links() -> meshblood.core.CompanionLinkEndpoints<CompanionTestSerial> {
     meshblood.core.CompanionLinkEndpoints {
@@ -134,7 +134,14 @@ impl meshblood.core.BaseSerialInterface for CompanionTestSerial {
     fn disable(mut s: Self) { s.online = false }
     fn is_enabled(s: Self) -> bool { s.online }
     fn is_connected(s: Self) -> bool { s.online }
-    fn r#loop(mut s: Self) { s.trace.push("loop;") }
+    fn r#loop(mut s: Self) {
+        s.trace.push("loop;")
+        // An unread frame keeps its slot until the next receive poll.
+        if s.rx.is_empty() && !s.pending_rx.is_empty() {
+            let empty: Vec<u8> = []
+            s.rx = std.mem.replace(mut s.pending_rx, move empty)
+        }
+    }
     fn is_write_busy(s: Self) -> bool { false }
     fn write_frame(mut s: Self, src: [u8], len: u64) -> u64 {
         s.trace.push("write;")
@@ -207,7 +214,7 @@ impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
     fn manufacturer(p: Self) -> str { "Synthetic" }
     fn max_tx_power(p: Self) -> i8 { 20i8 }
     fn get_epoch(mut p: Self) -> u32 {
-        p.trace.push("mesh;")
+        p.trace.push("epoch;")
         p.now
     }
     fn sensors_loop(mut p: Self) { p.trace.push("sensors;") }
@@ -816,6 +823,25 @@ test "companion: a rescue poll dispatches only once for two CR-terminated inputs
     assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("get name\r  > NONAME\r\n"))
 }
 
+test "companion: headless rescue truth table for WiFi RP2040 and USB" {
+    let n = comp_fixture()
+    let input = std.bytes.of_str("board\r")
+    for mask in 0u64..8u64 {
+        n.host.role.chat.app.features.wifi_interface = (mask & 1u64) != 0u64
+        n.host.role.chat.app.features.wifi_rp2040 = (mask & 2u64) != 0u64
+        n.host.role.chat.app.features.usb_interface = (mask & 4u64) != 0u64
+        let expected: bool = mask == 3u64
+        assert meshblood.core.companion_rescue_dual_interface(n.host.role.chat.app.features) == expected
+        let poll = n.poll_rescue(input.view_of())
+        if expected {
+            assert poll.consumed == input.len()
+            assert (poll.command ?? "") == "board"
+        } else {
+            assert poll.consumed == 0u64 && poll.command.is_none()
+        }
+    }
+}
+
 test "companion: dual-interface pass handles both inputs but rescue suspends framing" {
     let n = comp_fixture()
     let board = std.bytes.of_str("board\r\n")
@@ -825,7 +851,8 @@ test "companion: dual-interface pass handles both inputs but rescue suspends fra
     assert n.host.role.chat.app.serial.tx.len() == 1u64
     assert n.host.role.chat.app.platform.console.len() == 0u64
 
-    n.host.role.chat.app.features.rescue_dual_interface = true
+    n.host.role.chat.app.features.wifi_rp2040 = true
+    n.host.role.chat.app.features.usb_interface = false
     n.host.role.chat.app.serial.rx = [meshblood.core.CMD_DEVICE_QUERY, 3u8]
     let dual = n.r#loop(board.view_of())
     assert dual.consumed == board.len()
@@ -1685,6 +1712,63 @@ test "companion: fifth transport reports failure and starts the first four" {
     for i in 0u64..4u64 { assert n.host.role.chat.app.serial.entries[i].instance.online }
 }
 
+test "companion: interface loop releases a frame for the next core pass" {
+    let n = comp_multi_fixture()
+    n.host.role.chat.app.features.usb_interface = true
+    assert meshblood.core.companion_begin_multi(mut n, "Demo", comp_links())
+    assert n.host.role.chat.app.serial.entries.len() == 1u64
+    n.host.role.chat.app.serial.entries[0u64].instance.pending_rx = [meshblood.core.CMD_DEVICE_QUERY, 14u8]
+    let _ = n.core_step([])
+    assert n.host.role.chat.app.app_target_ver == 0u8
+    assert n.host.role.chat.app.serial.entries[0u64].instance.tx.is_empty()
+    assert n.host.role.chat.app.serial.entries[0u64].instance.pending_rx.is_empty()
+    assert n.host.role.chat.app.serial.entries[0u64].instance.rx.len() == 2u64
+    // The frame proves receive precedes interface service. Separate traces count
+    // both loops but cannot establish serial vs sensors order across mocks.
+    assert n.host.role.chat.app.serial.entries[0u64].instance.trace == "read;loop;"
+    assert n.host.role.chat.app.platform.trace == "epoch;sensors;"
+
+    let _ = n.core_step([])
+    assert n.host.role.chat.app.app_target_ver == 14u8
+    assert n.host.role.chat.app.serial.entries[0u64].instance.rx.is_empty()
+    assert n.host.role.chat.app.serial.entries[0u64].instance.tx.len() == 1u64
+    assert n.host.role.chat.app.serial.entries[0u64].instance.tx[0u64][0u64] == meshblood.core.RESP_CODE_DEVICE_INFO
+    assert n.host.role.chat.app.serial.entries[0u64].instance.trace == "read;loop;read;write;loop;"
+    // The second pass syncs once at entry and again in handle_cmd_frame.
+    assert n.host.role.chat.app.platform.trace == "epoch;sensors;epoch;epoch;sensors;"
+}
+
+test "companion: queued future outbound suppresses nRF52 sleep until drained" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.nrf52_platform = true
+    n.begin("Demo")
+    let _ = n.app_step([])
+    assert n.host.role.chat.app.platform.trace == "epoch;sensors;rtc;board;sleep:0;"
+
+    // The fixture clock stays at 1000 ms, so dispatch cannot take this packet.
+    let .Some(packet) = n.host.role.pkt_alloc() else {
+        assert false
+        return
+    }
+    n.host.role.pkt_queue_outbound(move packet, 0u8, 5000u64)
+    assert n.host.role.pkt_outbound_count(1000u64) == 0i64
+    n.host.role.chat.app.platform.trace = ""
+    let _ = n.app_step([])
+    assert n.host.role.pkt_outbound_count(4294967295u64) == 1i64
+    assert n.host.role.chat.app.dirty_contacts_expiry == 0u32
+    assert n.host.role.chat.app.platform.trace == "epoch;sensors;rtc;board;"
+
+    let .Some(drained) = n.host.role.pkt_next_outbound(5000u64) else {
+        assert false
+        return
+    }
+    n.host.role.pkt_free(move drained)
+    assert n.host.role.pkt_outbound_count(4294967295u64) == 0i64
+    n.host.role.chat.app.platform.trace = ""
+    let _ = n.app_step([])
+    assert n.host.role.chat.app.platform.trace == "epoch;sensors;rtc;board;sleep:0;"
+}
+
 test "companion: outer service order, pending work sleep gate and RP2040 timeout override" {
     let n = comp_fixture()
     n.host.role.chat.app.features.display_class = true
@@ -1698,12 +1782,12 @@ test "companion: outer service order, pending work sleep gate and RP2040 timeout
     n.host.role.chat.app.platform.wifi_ms = 40000u32
     let _ = n.app_step([])
     assert n.host.role.chat.app.serial.trace == "read;loop;"
-    assert n.host.role.chat.app.platform.trace == "mesh;sensors;ui;rtc;board;watchdog;sleep:0;poll;retry;"
+    assert n.host.role.chat.app.platform.trace == "epoch;sensors;ui;rtc;board;watchdog;sleep:0;poll;retry;"
     assert n.host.role.chat.app.platform.wifi_timeout_ms == 725u32
     n.host.role.chat.app.dirty_contacts_expiry = 5000u32
     n.host.role.chat.app.platform.trace = ""
     let _ = n.r#loop([])
-    assert n.host.role.chat.app.platform.trace == "mesh;sensors;ui;rtc;board;watchdog;poll;"
+    assert n.host.role.chat.app.platform.trace == "epoch;sensors;ui;rtc;board;watchdog;poll;"
 }
 
 test "companion: rescue still services interfaces and sensors without framed receive" {
@@ -1714,7 +1798,7 @@ test "companion: rescue still services interfaces and sensors without framed rec
     assert (poll.command ?? "") == "board"
     assert n.host.role.chat.app.serial.trace == "loop;"
     assert n.host.role.chat.app.serial.rx.len() == 2u64
-    assert n.host.role.chat.app.platform.trace == "mesh;sensors;rtc;board;"
+    assert n.host.role.chat.app.platform.trace == "epoch;sensors;rtc;board;"
 }
 
 test "companion: e-ink hook requires the display build, successful begin and refresh flag" {
@@ -1751,9 +1835,9 @@ test "companion: nested busy callback suppressed and refresh runs only core even
     } })
     assert nested && !n.host.role.chat.app.eink_refresh_active
     assert n.host.role.chat.app.serial.trace == "read;loop;"
-    assert n.host.role.chat.app.platform.trace == "mesh;sensors;"
+    assert n.host.role.chat.app.platform.trace == "epoch;sensors;"
     let _ = n.refresh_step([])
     assert n.host.role.chat.app.serial.trace == "read;loop;read;loop;"
-    assert n.host.role.chat.app.platform.trace == "mesh;sensors;mesh;sensors;"
+    assert n.host.role.chat.app.platform.trace == "epoch;sensors;epoch;sensors;"
     assert n.host.role.chat.app.platform.wifi_ops == "join;"
 }

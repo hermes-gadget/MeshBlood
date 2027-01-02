@@ -622,6 +622,7 @@ pub struct SecureChatRole<G: meshblood.core.Rng + Discard, C: meshblood.core.Mil
     pub chat: meshblood.core.BaseChatMesh<G, C, M, A, SecureChatMesh<F, K, Q>>,
     // IdentityStore dir: "/identity" on RP2040/ESP32, "" on NRF52. M5 picks the value.
     pub identity_dir: str,
+    pub advert_on_boot: bool,
     // ChannelDetails* _public returned by addChannel("Public", ...)
     pub public_idx: i64
 }
@@ -636,7 +637,12 @@ pub fn SecureChatRole.new_with_options<G: meshblood.core.Rng, C: meshblood.core.
     move id: meshblood.core.LocalIdentity, move rng: G, move clock: C, move mgr: M, move airtime: A,
     move app: SecureChatMesh<F, K, Q>, identity_dir: str) -> SecureChatRole<G, C, M, A, F, K, Q> {
     let chat = meshblood.core.BaseChatMesh.new(move id, move rng, move clock, move mgr, move airtime, move app)
-    SecureChatRole { chat: chat, identity_dir: identity_dir.clone(), public_idx: -1i64 }
+    SecureChatRole {
+        chat: chat,
+        identity_dir: identity_dir.clone(),
+        advert_on_boot: true,   // platformio.ini: ENABLE_ADVERT_ON_BOOT=1
+        public_idx: -1i64
+    }
 }
 
 // MyMesh::getFreqPref / getTxPowerPref (main.cpp 297-298).
@@ -1429,6 +1435,10 @@ pub fn SecureChatNode.begin<G: meshblood.core.Rng, C: meshblood.core.Millisecond
     let id: meshblood.core.LocalIdentity = n.host.role.chat.self_id.clone()
     n.host.mesh.self_id = id
     SecureChatNode.sync(mut n)
+    // main.cpp setup: the advert must use the identity loaded by begin.
+    if n.host.role.advert_on_boot {
+        SecureChatRole.send_self_advert(mut n.host.role, mut n.host.mesh, mut n.d, 1200u32)
+    }
 }
 
 pub fn SecureChatNode.sync<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore, K: SecureChatClock, Q: SecureChatConsole, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(

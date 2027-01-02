@@ -1,0 +1,28 @@
+# M4 review 16 fixes — full host validation, uncached (BLOOD_NO_VERDICT_CACHE=1)
+# date: 2027-01-02T03:58:38Z
+# tested tree commit: 50c4e47ff1d649f71a5d7d38d532627fae695026
+# tested tree object: 98ebc95f0340860950a564701b745af6fdd363ef
+# worktree state at run: M parity-manifest.json
+# compiler: blood 0.0.29 (store vintage #2fd8df65)  binary sha256 7a49cc47c4b08f3a7a0d497f702d7f3536d64f4c045f3f2abab7417ad911a6a4
+# compiler source (Blood-ESP32): a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b
+# upstream MeshCore pin: 0ec908371c9e3e6c9244edff323990cfcf794a88
+# provenance note: this tested source/test tree commit precedes the PR's later commits, which change only parity-manifest.json, docs/PARITY.md and this log — never source or tests.
+# review 16 scope: (B1) all secondary rescue ls/cat/rm/write operations gated on secondary_available; absent secondary returns without calling secondary methods or mutating; fixtures enforce mount state and count secondary accesses; two-volume rescue tests mount ExtraFS explicitly; absent-secondary tests prove zero secondary access/mutation. (B2) outward migration stages then atomically publishes via required CompanionFileOps.publish_secondary (no-clobber); failed copy/publication keeps primary reads/saves authoritative so ordinary saves cannot create competing secondary table; published or pre-existing secondary tables win; stale primary removed as upstream; recovery markers best-effort if primary unwritable; reverse identity/prefs: successful primary copy then remove secondary, unresolved stale secondary blocks identity imports, saved JSON preferences outrank legacy /new_prefs; tests failed outward migration→ordinary save→restart retry with latest data, failed source-removal retry, failed reverse-source removal→identity import→restart preserved, preferences precedence, no-clobber/single-volume. (B3) packed adv_blob migration writes only complete copied legacy records at most 20×180=3,600 bytes (no zero padding); missing file preallocated full capacity before migration (successful preallocation wins); put scans actual extent and overwrites matching 7-byte key or oldest timestamp without growing short files; get/read bounds actual extent; tests 20-record migration 3,600 bytes, next insert evicts oldest of twenty size unchanged, shorter images, preallocation-first. Non-blocking: oversized contacts image direct-load tested on mounted secondary; fixture per-volume storage used/total values and selected-volume reporting asserted; sensor startup/loop tests linked to main.cpp row; sensor/KISS symbol ownership cleaned; repeater/room main.cpp destinations trimmed; room note count 45; contract CompanionFileOps required methods, historical draft superseded, MAX_GROUP_CHANNELS attribution corrected, /contacts filename.
+
+## TEST
+$ cd /home/ben/projects/MeshBlood && BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb test tests/unit/ tests/golden/
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+ok listed=0 picked=679 executed=679 passed=679 failed=0 skipped=0 refused=0
+
+## CHECK
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb check src/core/*.blood src/routing/*.blood src/roles/*.blood
+ok: check
+
+## LINT
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb lint src/roles/companion_data_store.blood src/roles/companion_mesh.blood tests/unit/companion_mesh_tests.blood
+ok: 0 lint findings
+
+## LEDGER
+$ cd /home/ben/projects/MeshBlood && python3 tools/check_ledger.py --tree-root /home/ben/meshblood-work/meshcore-upstream
+ledger check ok: 988 entries, 128411 lines, statuses {'inventoried': 934, 'host verified': 54}

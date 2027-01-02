@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.0.67 — 2027-01-02 (M5 slice 2: SX1262 radio bring-up, continuous RX, noise floor)
+
+- **SX1262 driver** (`src/platform/sx1262.blood`, `src/platform/device_abi.blood`,
+  `firmware/heltec_v4_companion/main/main.c`): Heltec V4 GPIO/SPI primitives in the C shim; the
+  Blood driver runs the RadioLib-equivalent bring-up on the board — FEM power/type detect
+  (KCT8103L on V4.3), reset + standby retry, DIO3 TCXO 1.8 V, calibrate, DC-DC regulator,
+  private sync word 0x1424, 140 mA OCP, DIO2 RF switch, 915 MHz / BW 250 kHz / SF10 / CR 4/5
+  (auto LDRO), CRC on, RX boosted gain + 0x8B5 RX patch, continuous RX. Transmit stays refused
+  (`DeviceRadio.start_send_raw` false; lab allowlist empty).
+- **DeviceRadio wrapper state** (`src/platform/device_radio.blood`): receive buffer, per-packet
+  RSSI/SNR from GetPacketStatus, IRQ classification (RX_DONE / CRC / header error / preamble /
+  header valid), 64-sample noise-floor average (SAMPLING_THRESHOLD 14, clamp -120), packet
+  score and LoRa airtime from the RadioLib formulas, reset-AGC request. All trait methods stay
+  pure; `device_radio_begin`/`device_radio_pump` run the hardware side in the firmware shell.
+- **Firmware shell** (`src/platform/firmware.blood`): radio bring-up before `CompanionNode.begin`,
+  per-pass pump, boot diagnostics (`MB:RADIO ...`, `MB:RX-READY ...`), banner "(RX on, TX off)".
+- **Contact table reservation** (`src/core/base_chat_mesh.blood`): `reset_contacts` reserves the
+  full slot count before pushing — the 358-slot Vec no longer doubles through 512 (peak ~2.1x
+  the table) on the 319 KiB heap, which had started to trap out of memory once the SPI driver
+  ate ~10 KiB of DRAM.
+- **Tests**: `tests/unit/sx1262_tests.blood` — 21 tests (frequency word, bandwidth/coding-rate/
+  LDRO/preamble/sync-word encoders, packet status decode, packet score, airtime, noise-floor
+  sampling, recv_raw/truncation, TX refusal). Whole unit suite 744/744 passed
+  (`BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-m5h2 /tmp/blood-m5h2 test tests/unit`).
+- **Board evidence** `docs/evidence/m5-radio-bringup.log`: app 2,110,016 bytes, MD5
+  `8e677d1b325c01317e3a175ff25ebce6`; `MB:RADIO OK fem=kct8103l sf=10 bw=250000 cr=5
+  freq=915000000 errs=0 ptype=1 ver=SX1261 V`; `MB:RX-READY in_rx=1 noise=-93 raw=190`;
+  CMD_DEVICE_QUERY still answered over USB. No over-the-air receive is claimed (RF transmit
+  refused, allowlist empty); `firmware/heltec_v4_companion/README.md` updated to slice 2.
+
 ## 0.0.66 — 2027-01-02 (M5 slice 1 WIP; pin Blood-ESP32 1c8f0842b)
 
 - Pinned Blood-ESP32 `1c8f0842b`: tag-3 heap alignment fix (PR #15) — ESP-IDF `malloc` is only

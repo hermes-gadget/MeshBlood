@@ -19,5 +19,11 @@ extern service DeviceAbi {
     fn fs_remove(@ptr path: [u8], path_len: u32) -> i32 = "mb_fs_remove";
     fn fs_clear() -> i32 = "mb_fs_clear";
     fn battery_mv() -> u32 = "mb_battery_mv";
+    fn gpio_mode(pin: u32, mode: u32) -> i32 = "mb_gpio_mode";
+    fn gpio_write(pin: u32, level: u32) = "mb_gpio_write";
+    fn gpio_read(pin: u32) -> i32 = "mb_gpio_read";
+    fn delay_us(us: u32) = "mb_delay_us";
+    fn spi_init(sclk: u32, mosi: u32, miso: u32, cs: u32, hz: u32) -> i32 = "mb_spi_init";
+    fn spi_xfer(@ptr tx: [u8], @ptr rx: [u8], len: u32) -> i32 = "mb_spi_xfer";
     fn reboot() = "mb_reboot"
 }

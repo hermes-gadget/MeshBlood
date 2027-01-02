@@ -395,10 +395,16 @@ pub fn BaseChatMesh.new_with_channel_capacity<G: Rng, C: MillisecondClock, M: Pa
 }
 
 // void BaseChatMesh::resetContacts(): 40 fresh ContactInfo values, num_contacts = 8.
+// The contact table is a heap Vec here (upstream a static array), so reserve the
+// final slot count first: pushing up to 358 slots without the reservation
+// doubles capacity through 512 and needs ~2.1x the table size at the last grow
+// (an embedded heap that cannot hold both blocks traps out of memory).
 pub fn BaseChatMesh.reset_contacts<G: Rng, C: MillisecondClock, M: PacketManager, A: AirtimeEstimator, P: ChatMeshApp>(mut m: BaseChatMesh<G, C, M, A, P>) {
     m.contacts.truncate(0u64)
+    let need: u64 = MAX_ANON_CONTACTS + m.max_contacts
+    m.contacts.reserve(need)
     let i: u64 = 0u64
-    while i < MAX_ANON_CONTACTS + m.max_contacts {
+    while i < need {
         m.contacts.push(ContactInfo.new())
         i += 1u64
     }

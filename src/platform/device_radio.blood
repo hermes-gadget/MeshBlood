@@ -1,40 +1,214 @@
 namespace meshblood.platform;
 
-// First-boot Heltec V4 radio binding: RF transmit is disabled. The SX1262
-// register/SPI driver follows in the radio slice; until then every transmit
-// request is refused and no GPIO or SPI line is driven.
-pub struct DeviceRadio { pub seed: u32 }
-pub fn DeviceRadio.new() -> DeviceRadio { DeviceRadio { seed: 1u32 } }
+// Heltec V4 SX1262 radio binding for the firmware shell.
+//
+// Trait methods are pure (Blood forbids extern service calls in `impl`): they
+// read and write the DeviceRadio fields the shell fills. `device_radio_begin`
+// and `device_radio_pump` are shell-only functions (needs DeviceAbi) that run
+// the SX1262 driver in sx1262.blood and mirror the MeshCore RadioLibWrapper
+// state machine on the observable fields (receive buffer, RSSI/SNR, noise
+// floor sampling, RX mode).
+//
+// Transmit stays refused: RF is disabled by default and the lab allowlist
+// (docs/legacy-rf-test-policy.md) is empty, so `start_send_raw` returns false
+// without touching the chip's TX path.
+
+/// MeshCore NUM_NOISE_FLOOR_SAMPLES and SAMPLING_THRESHOLD.
+pub const DEVICE_RADIO_NOISE_FLOOR_SAMPLES: u32 = 64u32;
+pub const DEVICE_RADIO_SAMPLING_THRESHOLD: i64 = 14i64;
+
+pub struct DeviceRadio {
+    /// Last received raw packet (filled by device_radio_pump from the chip).
+    pub rx: [u8; 257],
+    pub rx_len: i64,
+    pub rx_ready: bool,
+    pub last_rssi: f32,
+    pub last_snr: f32,
+    pub ready: bool,
+    pub in_rx: bool,
+    pub receiving: bool,
+    pub noise_floor: i64,
+    pub floor_threshold: i64,
+    pub floor_samples: u32,
+    pub floor_sum: i64,
+    pub cad_enabled: bool,
+    pub agc_reset_requested: bool,
+    pub tx_refused: u32,
+    /// Radio parameters applied by the last bring-up (for the wrapper maths).
+    pub sf: u8,
+    pub bw_hz: u32,
+    pub cr: u8,
+    pub preamble: u16,
+    pub ldro: bool,
+    pub crc_on: bool
+}
+
+pub fn DeviceRadio.new() -> DeviceRadio {
+    DeviceRadio {
+        rx: [0u8; 257], rx_len: 0i64, rx_ready: false, last_rssi: 0.0f32,
+        last_snr: 0.0f32, ready: false, in_rx: false, receiving: false,
+        noise_floor: 0i64, floor_threshold: 0i64, floor_samples: 0u32,
+        floor_sum: 0i64, cad_enabled: false, agc_reset_requested: false,
+        tx_refused: 0u32, sf: 10u8, bw_hz: 250000u32, cr: 5u8, preamble: 16u16,
+        ldro: false, crc_on: true
+    }
+}
 
 impl meshblood.core.Radio for DeviceRadio {
-    fn begin(mut r: Self) {}
-    fn recv_raw(mut r: Self, mut bytes: [u8], sz: i64) -> i64 { let _ = bytes
-        let _ = sz
-        0i64 }
-    fn get_est_airtime_for(r: Self, len_bytes: i64) -> u32 {
-        if len_bytes <= 0i64 { 0u32 } else { len_bytes.to_u32() * 8u32 }
+    fn begin(mut r: Self) {
+        // RadioLibWrapper::begin: clear the noise-floor sampling state.
+        r.noise_floor = 0i64
+        r.floor_threshold = 0i64
+        r.cad_enabled = false
+        r.floor_samples = 0u32
+        r.floor_sum = 0i64
     }
-    fn packet_score(r: Self, snr: f32, packet_len: i64) -> f32 { let _ = snr
-        let _ = packet_len
-        0.0f32 }
-    fn start_send_raw(mut r: Self, bytes: [u8], len: i64) -> bool { let _ = bytes
+    fn recv_raw(mut r: Self, mut bytes: [u8], sz: i64) -> i64 {
+        if !r.rx_ready { return 0i64 }
+        r.rx_ready = false
+        let len: i64 = r.rx_len
+        let cap: i64 = if sz < bytes.len().to_i64() { sz } else { bytes.len().to_i64() }
+        let take: i64 = if len < cap { len } else { cap }
+        let i: i64 = 0i64
+        while i < take {
+            bytes[i.to_u64()] = r.rx[i.to_u64()]
+            i += 1i64
+        }
+        if take < len { take } else { len }
+    }
+    fn get_est_airtime_for(r: Self, len_bytes: i64) -> u32 {
+        if len_bytes <= 0i64 { return 0u32 }
+        sx1262_airtime_ms(r.sf, r.bw_hz, r.cr, r.preamble, r.crc_on, if r.ldro { 1u8 } else { 0u8 }, len_bytes.to_u32())
+    }
+    fn packet_score(r: Self, snr: f32, packet_len: i64) -> f32 {
+        sx1262_packet_score(snr, r.sf, packet_len)
+    }
+    fn start_send_raw(mut r: Self, bytes: [u8], len: i64) -> bool {
+        // RF transmit refused: lab policy default, empty allowlist.
+        let _ = bytes
         let _ = len
-        false }
+        r.tx_refused += 1u32
+        false
+    }
     fn is_send_complete(mut r: Self) -> bool { true }
     fn on_send_finished(mut r: Self) {}
-    fn r#loop(mut r: Self) {}
-    fn get_noise_floor(r: Self) -> i64 { -100i64 }
-    fn trigger_noise_floor_calibrate(mut r: Self, threshold: i64) { let _ = threshold }
-    fn set_cad_enabled(mut r: Self, enable: bool) { let _ = enable }
-    fn reset_agc(mut r: Self) {}
-    fn is_in_recv_mode(r: Self) -> bool { true }
-    fn is_receiving(mut r: Self) -> bool { false }
-    fn get_last_rssi(r: Self) -> f32 { -100.0f32 }
-    fn get_last_snr(r: Self) -> f32 { 0.0f32 }
+    fn r#loop(mut r: Self) {
+        // Noise-floor sampling needs the chip's instantaneous RSSI, so the
+        // firmware shell's device_radio_pump does it each pass.
+        let _ = r
+    }
+    fn get_noise_floor(r: Self) -> i64 { r.noise_floor }
+    fn trigger_noise_floor_calibrate(mut r: Self, threshold: i64) {
+        r.floor_threshold = threshold
+        if r.floor_samples >= DEVICE_RADIO_NOISE_FLOOR_SAMPLES {
+            r.floor_samples = 0u32
+            r.floor_sum = 0i64
+        }
+    }
+    fn set_cad_enabled(mut r: Self, enable: bool) { r.cad_enabled = enable }
+    fn reset_agc(mut r: Self) {
+        // RadioLibWrapper::resetAGC: skip mid-receive, else warm-sleep reset
+        // and restart noise-floor sampling from scratch.
+        if r.rx_ready || r.receiving { return }
+        r.agc_reset_requested = true
+        r.noise_floor = 0i64
+        r.floor_samples = 0u32
+        r.floor_sum = 0i64
+    }
+    fn is_in_recv_mode(r: Self) -> bool { r.in_rx }
+    fn is_receiving(mut r: Self) -> bool { r.receiving }
+    fn get_last_rssi(r: Self) -> f32 { r.last_rssi }
+    fn get_last_snr(r: Self) -> f32 { r.last_snr }
 }
 
 impl meshblood.core.AirtimeEstimator for DeviceRadio {
-    fn get_est_airtime_for(s: Self, len: i64) -> u32 {
-        if len <= 0i64 { 0u32 } else { len.to_u32() * 8u32 }
+    fn get_est_airtime_for(r: Self, len: i64) -> u32 {
+        if len <= 0i64 { 0u32 } else { sx1262_airtime_ms(r.sf, r.bw_hz, r.cr, r.preamble, r.crc_on, if r.ldro { 1u8 } else { 0u8 }, len.to_u32()) }
     }
+}
+
+/// RadioLibWrapper::loop noise-floor sample (one pass).
+pub fn device_radio_noise_sample(mut r: DeviceRadio, rssi: i64) {
+    if r.floor_samples < DEVICE_RADIO_NOISE_FLOOR_SAMPLES {
+        if !r.receiving && rssi < r.noise_floor + DEVICE_RADIO_SAMPLING_THRESHOLD {
+            r.floor_samples += 1u32
+            r.floor_sum += rssi
+        }
+    } else if r.floor_sum != 0i64 {
+        let nf: i64 = r.floor_sum / DEVICE_RADIO_NOISE_FLOOR_SAMPLES.to_i64()
+        r.noise_floor = if nf < -120i64 { -120i64 } else { nf }
+        r.floor_sum = 0i64
+    }
+}
+
+/// Bring the SX1262 up and enter continuous receive. Shell-only.
+pub fn device_radio_begin(mut hw: Sx1262) -> bool needs { DeviceAbi } {
+    if !sx1262_begin(mut hw) { return false }
+    sx1262_start_receive(mut hw)
+}
+
+/// Poll the chip's IRQ status and move received packets and radio state into
+/// the DeviceRadio the role sees. Shell-only; called once per firmware loop.
+pub fn device_radio_pump(mut hw: Sx1262, mut r: DeviceRadio) needs { DeviceAbi } {
+    if !hw.ok { return }
+    r.ready = true
+    r.sf = hw.sf
+    r.bw_hz = hw.bw_hz
+    r.cr = hw.cr
+    r.preamble = hw.preamble
+    r.ldro = hw.ldro != 0u8
+    r.crc_on = hw.crc_on
+
+    if r.agc_reset_requested {
+        r.agc_reset_requested = false
+        if sx1262_reset_agc(mut hw) { let _ = sx1262_start_receive(mut hw) }
+    }
+
+    let irq: u16 = sx1262_get_irq(mut hw)
+    if (irq & SX1262_IRQ_RX_DONE) != 0u16 {
+        let stat: [u8; 2] = [0u8; 2]
+        r.receiving = false
+        if sx1262_get_rx_buffer_status(mut hw, mut stat) {
+            let plen: u32 = stat[0].to_u32()
+            let offset: u8 = stat[1]
+            let bad_crc: bool = (irq & SX1262_IRQ_CRC_ERR) != 0u16
+            let bad_hdr: bool = (irq & SX1262_IRQ_HEADER_ERR) != 0u16 && (irq & SX1262_IRQ_HEADER_VALID) == 0u16
+            if plen > 0u32 && !bad_crc && !bad_hdr {
+                let pstat: u32 = sx1262_get_packet_status(mut hw)
+                r.last_rssi = sx1262_rssi_from_status(pstat)
+                r.last_snr = sx1262_snr_from_status(pstat)
+                let take: u32 = if plen > 257u32 { 257u32 } else { plen }
+                if sx1262_read_buffer(mut hw, offset, mut r.rx, take) {
+                    r.rx_len = take.to_i64()
+                    r.rx_ready = true
+                }
+            }
+        }
+        let _ = sx1262_clear_irq(mut hw, 65535u16)
+        // Continuous RX keeps the chip listening after a payload.
+        hw.in_rx = true
+    } else if (irq & (SX1262_IRQ_HEADER_ERR | SX1262_IRQ_CRC_ERR)) != 0u16 {
+        r.receiving = false
+        let _ = sx1262_clear_irq(mut hw, SX1262_IRQ_HEADER_ERR | SX1262_IRQ_CRC_ERR | SX1262_IRQ_SYNC_WORD_VALID | SX1262_IRQ_HEADER_VALID | SX1262_IRQ_PREAMBLE_DETECTED)
+    } else if (irq & (SX1262_IRQ_PREAMBLE_DETECTED | SX1262_IRQ_HEADER_VALID)) != 0u16 {
+        r.receiving = true
+    } else {
+        r.receiving = false
+    }
+    r.in_rx = hw.in_rx
+
+    // Noise-floor sampling: only while listening and not mid-packet.
+    if !r.receiving && !r.rx_ready {
+        let raw: u8 = sx1262_get_rssi_inst(mut hw)
+        if raw != 0u8 {
+            let rssi_f: f32 = -0.5f32 * raw.to_f32()
+            device_radio_noise_sample(mut r, rssi_f.to_i64())
+        }
+    }
+}
+
+/// Boot diagnostic: read the SX1262 family version-string register (RadioLib
+/// findChip reads 16 bytes at 0x0320; the SX1262 answers "SX1262").
+pub fn device_radio_read_version(mut hw: Sx1262, mut out: [u8]) -> bool needs { DeviceAbi } {
+    sx1262_read_register(mut hw, SX1262_REG_VERSION_STRING, mut out, 8u32)
 }

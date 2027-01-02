@@ -1,0 +1,49 @@
+M5 Heltec V4 radio bring-up — SX1262 init, continuous RX, noise-floor sampling (RF transmit refused)
+Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (V4.3 OLED — FEM detected as KCT8103L;
+ESP32-S3 rev v0.2; /dev/ttyACM0 on hermes-portable). RF transmit disabled in firmware.
+
+Provenance:
+  MeshBlood: branch m5-heltec-companion-wip at 980ad0b + radio slice working tree
+  Blood-ESP32 compiler: main 1c8f0842b (pin), built /tmp/blood-m5h2; std store /tmp/stdstore-m5h2
+  staticlib: BLOOD_STD_STORE=/tmp/stdstore-m5h2 \
+    BLOOD_CC=/home/ben/.espressif/tools/esp-clang/esp-21.1.3_20260408/esp-clang/bin/clang \
+    /tmp/blood-m5h2 build --target esp32s3 --opt s --emit staticlib \
+      -o firmware/heltec_v4_companion/main/libmeshblood.a
+  IDF: ESP-IDF v6.1.1, IDF_TOOLCHAIN=clang, idf.py build
+  app: meshblood_companion.bin 2,110,016 bytes, MD5 8e677d1b325c01317e3a175ff25ebce6
+  flash: hermes-portable esptool --no-stub write_flash 0x10000 meshblood_companion.bin
+    (bootloader/partition-table unchanged from docs/evidence/m5-usb-device-info.log)
+
+Boot capture (serial 115200 on /dev/ttyACM0 after a DTR/RTS reset):
+MeshBlood Heltec V4 companion boot (RX on, TX off)
+MB:RADIO OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 errs=0 ptype=1 ver=SX1261 V
+MB:RX-READY in_rx=1 noise=-93 raw=190
+
+Decoded diagnostic fields:
+  fem=kct8103l   FEM type read from GPIO2 after power-up (CSD high = V4.3 KCT8103L); RX mode:
+                 CSD high, CTX high (LNA bypass, upstream LoRaFEMControl lna_enabled=false)
+  sf=10 bw=250000 cr=5 freq=915000000   LoRa modulation applied (SetModulationParams/SetPacketParams/
+                 SetRfFrequency): 915 MHz, 250 kHz, SF10, CR 4/5 (code 1), LDRO off
+  errs=0         GetDeviceErrors after bring-up
+  ptype=1        GetPacketType: LoRa (SX1262 answers SX1261 in the version register — RadioLib
+                 RADIOLIB_SX1262_CHIP_TYPE is "SX1261" for that reason)
+  ver=SX1261 V   ReadRegister(0x0320) version string (8 bytes)
+  in_rx=1        continuous RX entered (SetRx 0xFFFFFF)
+  noise=-93      RadioLibWrapper noise-floor average: 64 accepted GetRssiInst samples, clamped >= -120
+  raw=190        GetRssiInst at the marker: RSSI = -0.5 * 190 = -95 dBm
+
+USB companion check after the radio init (proto_probe.py on hermes-portable; DTR/RTS reset first):
+  CMD_DEVICE_QUERY (frame 3c 02 00 16 01) ->
+  3e 52 00 | 0d 0e af 28 | 00 00 00 00 | "3 Dec 2026" (12, padded) |
+  "Heltec V4 OLED" (40, padded) | "v1.19.0" (20, padded) | 00 00
+  = RESP_CODE_DEVICE_INFO 0x0d, firmware code 0x0e, capacity 175, channels 40,
+  date "3 Dec 2026", manufacturer "Heltec V4 OLED", firmware version "v1.19.0".
+  (The companion still answers while the radio is in continuous RX.)
+
+Host tests: tests/unit 744/744 passed (723 existing + 21 new sx1262 protocol/
+DeviceRadio state tests; command in CHANGELOG 0.0.67).
+
+Not covered by this evidence: no over-the-air packet has been received or decoded
+yet — RF transmit is refused (lab allowlist empty, docs/legacy-rf-test-policy.md)
+and no authorised peer signal is available. The IRQ -> ReadBuffer -> recv_raw
+path is covered only by the host state tests and the driver's static review.

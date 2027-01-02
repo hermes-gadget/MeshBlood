@@ -1,0 +1,245 @@
+// Unit tests for the Heltec V4 SX1262 radio constants, protocol encoders and
+// the pure DeviceRadio wrapper state. Hardware paths (sx1262_begin and friends)
+// are DeviceAbi-only and are covered by the board evidence log.
+namespace meshblood.tests;
+
+// ── frequency / modulation encodings ────────────────────────────────────────
+
+test "sx1262: 915 MHz SetRfFrequency word is 0x39300000" {
+    assert meshblood.platform.sx1262_rf_frequency(915000000u32) == 959447040u32
+    assert 959447040u32 == 0x39300000u32
+}
+
+test "sx1262: 869.525 MHz SetRfFrequency word" {
+    assert meshblood.platform.sx1262_rf_frequency(869525000u32) == 911763046u32
+}
+
+test "sx1262: LoRa bandwidth codes match the RadioLib SX126x table" {
+    assert meshblood.platform.sx1262_bw_code(7800u32) == 0x00u8
+    assert meshblood.platform.sx1262_bw_code(10400u32) == 0x08u8
+    assert meshblood.platform.sx1262_bw_code(15600u32) == 0x01u8
+    assert meshblood.platform.sx1262_bw_code(20800u32) == 0x09u8
+    assert meshblood.platform.sx1262_bw_code(31250u32) == 0x02u8
+    assert meshblood.platform.sx1262_bw_code(41700u32) == 0x0Au8
+    assert meshblood.platform.sx1262_bw_code(62500u32) == 0x03u8
+    assert meshblood.platform.sx1262_bw_code(125000u32) == 0x04u8
+    assert meshblood.platform.sx1262_bw_code(250000u32) == 0x05u8
+    assert meshblood.platform.sx1262_bw_code(500000u32) == 0x06u8
+    assert meshblood.platform.sx1262_bw_code(200000u32) == 0xFFu8
+}
+
+test "sx1262: coding-rate field is CR denominator minus four" {
+    assert meshblood.platform.sx1262_cr_code(4u8) == 1u8
+    assert meshblood.platform.sx1262_cr_code(5u8) == 1u8
+    assert meshblood.platform.sx1262_cr_code(6u8) == 2u8
+    assert meshblood.platform.sx1262_cr_code(7u8) == 3u8
+    assert meshblood.platform.sx1262_cr_code(8u8) == 4u8
+}
+
+test "sx1262: auto-LDRO turns on at a 16 ms symbol" {
+    // 2^SF / BW: SF10/250k = 4096 us, SF11/125k = 16384 us, SF10/125k = 8192 us
+    assert meshblood.platform.sx1262_ldro(10u8, 250000u32) == 0u8
+    assert meshblood.platform.sx1262_ldro(10u8, 500000u32) == 0u8
+    assert meshblood.platform.sx1262_ldro(10u8, 125000u32) == 0u8
+    assert meshblood.platform.sx1262_ldro(11u8, 125000u32) == 1u8
+    assert meshblood.platform.sx1262_ldro(12u8, 125000u32) == 1u8
+    assert meshblood.platform.sx1262_ldro(11u8, 250000u32) == 0u8
+}
+
+test "sx1262: preamble symbols follow preambleLengthForSF" {
+    assert meshblood.platform.sx1262_preamble_symbols(7u8) == 32u16
+    assert meshblood.platform.sx1262_preamble_symbols(8u8) == 32u16
+    assert meshblood.platform.sx1262_preamble_symbols(9u8) == 16u16
+    assert meshblood.platform.sx1262_preamble_symbols(10u8) == 16u16
+    assert meshblood.platform.sx1262_preamble_symbols(12u8) == 16u16
+}
+
+test "sx1262: private sync word 0x12 with control 0x44 writes 0x14 0x24" {
+    let (hi, lo): (u8, u8) = meshblood.platform.sx1262_sync_word_pair(0x12u8, 0x44u8)
+    assert hi == 0x14u8
+    assert lo == 0x24u8
+    let (hi2, lo2): (u8, u8) = meshblood.platform.sx1262_sync_word_pair(0x34u8, 0x44u8)
+    assert hi2 == 0x34u8
+    assert lo2 == 0x44u8
+}
+
+// ── packet status decode (RadioLib getRSSI/getSNR) ──────────────────────────
+
+test "sx1262: packet status RSSI is -0.5 dBm per count" {
+    let st: u32 = (0xB4u32 << 16u32) | (0xF6u32 << 8u32)
+    assert meshblood.platform.sx1262_rssi_from_status(st) == -90.0f32
+    assert meshblood.platform.sx1262_snr_from_status(st) == -2.5f32
+}
+
+test "sx1262: packet status SNR is a signed quarter-dB byte" {
+    let pos: u32 = (0u32 << 16u32) | (40u32 << 8u32)
+    assert meshblood.platform.sx1262_snr_from_status(pos) == 10.0f32
+    let neg1: u32 = 255u32 << 8u32
+    assert meshblood.platform.sx1262_snr_from_status(neg1) == -0.25f32
+    let zero: u32 = 0u32
+    assert meshblood.platform.sx1262_rssi_from_status(zero) == 0.0f32
+}
+
+// ── RadioLibWrapper::packetScoreInt ─────────────────────────────────────────
+
+test "sx1262: packet score below the SF threshold is zero" {
+    assert meshblood.platform.sx1262_packet_score(-15.5f32, 10u8, 0i64) == 0.0f32
+    assert meshblood.platform.sx1262_packet_score(-20.5f32, 12u8, 0i64) == 0.0f32
+    assert meshblood.platform.sx1262_packet_score(0.0f32, 6u8, 0i64) == 0.0f32
+}
+
+test "sx1262: packet score scales with SNR and shrinks with packet length" {
+    // SF10 threshold -15: (-10 - -15)/10 = 0.5, length 0 -> 0.5
+    assert meshblood.platform.sx1262_packet_score(-10.0f32, 10u8, 0i64) == 0.5f32
+    // length 128 -> collision penalty 0.5 -> 0.25
+    assert meshblood.platform.sx1262_packet_score(-10.0f32, 10u8, 128i64) == 0.25f32
+    // SF8 threshold -10, snr 0 -> 1.0 capped from 1.0 * 1.0
+    assert meshblood.platform.sx1262_packet_score(0.0f32, 8u8, 0i64) == 1.0f32
+    // sf12 threshold -20, snr 0 -> 2.0 * 1.0 capped to 1.0
+    assert meshblood.platform.sx1262_packet_score(0.0f32, 12u8, 0i64) == 1.0f32
+    // negative length penalty clamps at zero
+    assert meshblood.platform.sx1262_packet_score(-15.0f32, 10u8, 300i64) >= 0.0f32
+}
+
+// ── LoRa time on air (RadioLib calculateTimeOnAir arithmetic) ───────────────
+
+test "sx1262: airtime for 44 bytes at SF10 BW250 CR4/5 is 300 ms" {
+    assert meshblood.platform.sx1262_airtime_ms(10u8, 250000u32, 5u8, 16u16, true, 0u8, 44u32) == 300u32
+}
+
+test "sx1262: airtime for the 255-byte maximum packet at SF10 BW250 is 1180 ms" {
+    assert meshblood.platform.sx1262_airtime_ms(10u8, 250000u32, 5u8, 16u16, true, 0u8, 255u32) == 1180u32
+}
+
+test "sx1262: airtime for SF8 BW62.5 preamble 32 at 100 bytes is 713 ms" {
+    assert meshblood.platform.sx1262_airtime_ms(8u8, 62500u32, 5u8, 32u16, true, 0u8, 100u32) == 713u32
+}
+
+test "sx1262: airtime with LDRO on (SF11 BW125) at 50 bytes is 1445 ms" {
+    assert meshblood.platform.sx1262_airtime_ms(11u8, 125000u32, 5u8, 16u16, true, 1u8, 50u32) == 1445u32
+    // LDRO off at the same settings is shorter
+    assert meshblood.platform.sx1262_airtime_ms(11u8, 125000u32, 5u8, 16u16, true, 0u8, 50u32) < 1445u32
+}
+
+test "sx1262: airtime without CRC is shorter when 16 CRC bits cross a symbol block" {
+    // 45 bytes at SF10 BW250: with CRC 364 bits -> 10 blocks, without 348 -> 9.
+    let with_crc: u32 = meshblood.platform.sx1262_airtime_ms(10u8, 250000u32, 5u8, 16u16, true, 0u8, 45u32)
+    let no_crc: u32 = meshblood.platform.sx1262_airtime_ms(10u8, 250000u32, 5u8, 16u16, false, 0u8, 45u32)
+    assert no_crc < with_crc
+    // 44 bytes fits both in 9 blocks, so the airtime is equal.
+    let same_crc: u32 = meshblood.platform.sx1262_airtime_ms(10u8, 250000u32, 5u8, 16u16, true, 0u8, 44u32)
+    let same_no: u32 = meshblood.platform.sx1262_airtime_ms(10u8, 250000u32, 5u8, 16u16, false, 0u8, 44u32)
+    assert same_crc == same_no
+}
+
+// ── DeviceRadio trait state (pure) ──────────────────────────────────────────
+
+priv fn radio_recv<R: meshblood.core.Radio>(mut r: R, mut bytes: [u8], sz: i64) -> i64 {
+    r.recv_raw(mut bytes, sz)
+}
+
+priv fn radio_send<R: meshblood.core.Radio>(mut r: R, bytes: [u8], len: i64) -> bool {
+    r.start_send_raw(bytes, len)
+}
+
+priv fn radio_airtime<R: meshblood.core.Radio>(r: R, len: i64) -> u32 {
+    r.get_est_airtime_for(len)
+}
+
+priv fn radio_floor<R: meshblood.core.Radio>(r: R) -> i64 {
+    r.get_noise_floor()
+}
+
+priv fn radio_calib<R: meshblood.core.Radio>(mut r: R, threshold: i64) {
+    r.trigger_noise_floor_calibrate(threshold)
+}
+
+priv fn radio_reset_agc<R: meshblood.core.Radio>(mut r: R) {
+    r.reset_agc()
+}
+
+test "device radio: recv_raw copies the pending packet, truncates and clears" {
+    let r: meshblood.platform.DeviceRadio = meshblood.platform.DeviceRadio.new()
+    r.rx[0u64] = 1u8
+    r.rx[1u64] = 2u8
+    r.rx[2u64] = 3u8
+    r.rx_len = 3i64
+    r.rx_ready = true
+    let buf: [u8; 16] = [0u8; 16]
+    let n: i64 = radio_recv(mut r, mut buf, 16i64)
+    assert n == 3i64
+    assert buf[0u64] == 1u8 && buf[1u64] == 2u8 && buf[2u64] == 3u8
+    let again: i64 = radio_recv(mut r, mut buf, 16i64)
+    assert again == 0i64
+
+    // A smaller destination truncates and consumes the packet.
+    r.rx_len = 5i64
+    r.rx_ready = true
+    let small: [u8; 2] = [0u8; 2]
+    let m: i64 = radio_recv(mut r, mut small, 2i64)
+    assert m == 2i64
+    assert small[0u64] == 1u8
+}
+
+test "device radio: start_send_raw refuses transmit and counts the refusal" {
+    let r: meshblood.platform.DeviceRadio = meshblood.platform.DeviceRadio.new()
+    let payload: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+    assert !radio_send(mut r, payload, 4i64)
+    assert r.tx_refused == 1u32
+    assert !radio_send(mut r, payload, 4i64)
+    assert r.tx_refused == 2u32
+}
+
+test "device radio: airtime uses the configured LoRa parameters" {
+    let r: meshblood.platform.DeviceRadio = meshblood.platform.DeviceRadio.new()
+    assert radio_airtime(r, 44i64) == 300u32
+    assert radio_airtime(r, 0i64) == 0u32
+}
+
+test "device radio: noise-floor sampling averages 64 samples and clamps at -120" {
+    let r: meshblood.platform.DeviceRadio = meshblood.platform.DeviceRadio.new()
+    // 64 samples at -100 dBm, noise_floor starts at 0 so each is below 0 + 14
+    let i: u32 = 0u32
+    while i < 64u32 {
+        meshblood.platform.device_radio_noise_sample(mut r, -100i64)
+        i += 1u32
+    }
+    assert r.floor_samples == 64u32
+    assert radio_floor(r) == 0i64
+    // next pass computes the average
+    meshblood.platform.device_radio_noise_sample(mut r, -100i64)
+    assert radio_floor(r) == -100i64
+
+    // trigger resets the sampling round once 64 samples are held
+    radio_calib(mut r, 12i64)
+    assert r.floor_samples == 0u32
+    assert r.floor_sum == 0i64
+
+    // samples above noise_floor + 14 are not accepted
+    meshblood.platform.device_radio_noise_sample(mut r, 50i64)
+    assert r.floor_samples == 0u32
+
+    // clamping: 64 samples of -130 average to -130 then clamp to -120
+    r.noise_floor = 0i64
+    r.floor_samples = 0u32
+    r.floor_sum = 0i64
+    let j: u32 = 0u32
+    while j < 64u32 {
+        meshblood.platform.device_radio_noise_sample(mut r, -130i64)
+        j += 1u32
+    }
+    meshblood.platform.device_radio_noise_sample(mut r, -130i64)
+    assert radio_floor(r) == -120i64
+}
+
+test "device radio: reset_agc requests a hardware reset and clears the floor" {
+    let r: meshblood.platform.DeviceRadio = meshblood.platform.DeviceRadio.new()
+    r.noise_floor = -95i64
+    r.floor_samples = 64u32
+    r.floor_sum = -6080i64
+    radio_reset_agc(mut r)
+    assert r.agc_reset_requested
+    assert r.noise_floor == 0i64
+    assert r.floor_samples == 0u32
+    assert r.floor_sum == 0i64
+}

@@ -10,7 +10,10 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_random.h"
+#include "esp_rom_sys.h"
 #include "driver/usb_serial_jtag.h"
+#include "driver/gpio.h"
+#include "driver/spi_master.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -167,6 +170,72 @@ uint32_t mb_battery_mv(void)
 void mb_reboot(void)
 {
     esp_restart();
+}
+
+// --- Board-level GPIO / SPI primitives (SX1262 driver in Blood) ---
+// No radio protocol here: the shim only moves bytes and sets pin levels.
+
+static spi_device_handle_t s_spi = NULL;
+static bool s_spi_ready = false;
+
+int32_t mb_gpio_mode(uint32_t pin, uint32_t mode)
+{
+    if (pin > 48u) return -1;
+    gpio_config_t cfg = { 0 };
+    cfg.pin_bit_mask = (1ULL << pin);
+    cfg.mode = (mode == 1u) ? GPIO_MODE_OUTPUT : GPIO_MODE_INPUT;
+    cfg.pull_up_en = (mode == 2u) ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE;
+    cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    cfg.intr_type = GPIO_INTR_DISABLE;
+    return (gpio_config(&cfg) == ESP_OK) ? 0 : -1;
+}
+
+void mb_gpio_write(uint32_t pin, uint32_t level)
+{
+    if (pin <= 48u) gpio_set_level((gpio_num_t)pin, level ? 1 : 0);
+}
+
+int32_t mb_gpio_read(uint32_t pin)
+{
+    if (pin > 48u) return -1;
+    return (int32_t)gpio_get_level((gpio_num_t)pin);
+}
+
+void mb_delay_us(uint32_t us)
+{
+    esp_rom_delay_us(us);
+}
+
+int32_t mb_spi_init(uint32_t sclk, uint32_t mosi, uint32_t miso, uint32_t cs, uint32_t hz)
+{
+    if (s_spi_ready) return 0;
+    spi_bus_config_t bus = { 0 };
+    bus.mosi_io_num = (int)mosi;
+    bus.miso_io_num = (int)miso;
+    bus.sclk_io_num = (int)sclk;
+    bus.quadwp_io_num = -1;
+    bus.quadhd_io_num = -1;
+    bus.max_transfer_sz = 320;
+    if (spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_DISABLED) != ESP_OK) return -1;
+    spi_device_interface_config_t dev = { 0 };
+    dev.clock_speed_hz = (int)hz;
+    dev.mode = 0;
+    dev.spics_io_num = (int)cs;
+    dev.queue_size = 1;
+    if (spi_bus_add_device(SPI2_HOST, &dev, &s_spi) != ESP_OK) return -1;
+    s_spi_ready = true;
+    return 0;
+}
+
+int32_t mb_spi_xfer(const uint8_t *tx, uint8_t *rx, uint32_t len)
+{
+    if (!s_spi_ready || tx == NULL || rx == NULL || len == 0u || len > 320u) return -1;
+    spi_transaction_t t = { 0 };
+    t.length = (size_t)len * 8u;
+    t.tx_buffer = tx;
+    t.rx_buffer = rx;
+    if (spi_device_polling_transmit(s_spi, &t) != ESP_OK) return -1;
+    return (int32_t)len;
 }
 
 void app_main(void)

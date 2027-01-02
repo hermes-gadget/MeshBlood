@@ -1,0 +1,760 @@
+namespace meshblood.platform;
+
+// SX1262 driver for the Heltec WiFi LoRa 32 V4 (SPI bus + Heltec FEM control).
+// Register protocol follows the Semtech SX1261/2 command set with the same
+// opcodes, parameters and defaults RadioLib's SX126x module uses for the
+// MeshCore Heltec V4 build (upstream variants/heltec_v4 + CustomSX1262).
+// The C shim only moves bytes and levels pins (DeviceAbi gpio/spi/delay); all
+// register sequencing and radio state live here in Blood.
+//
+// Slice scope: board bring-up and the receive path (RX continuous, IRQ
+// polling, packet read, per-packet RSSI/SNR, noise-floor sampling). Transmit
+// is refused by DeviceRadio until a verified lawful legacy profile is
+// allowlisted (docs/legacy-rf-test-policy.md).
+
+// --- Heltec V4 pins (upstream variants/heltec_v4/platformio.ini) ---
+pub const SX1262_PIN_NSS: u32 = 8u32;
+pub const SX1262_PIN_SCLK: u32 = 9u32;
+pub const SX1262_PIN_MOSI: u32 = 10u32;
+pub const SX1262_PIN_MISO: u32 = 11u32;
+pub const SX1262_PIN_RESET: u32 = 12u32;
+pub const SX1262_PIN_BUSY: u32 = 13u32;
+pub const SX1262_PIN_DIO1: u32 = 14u32;
+pub const SX1262_PIN_PA_POWER: u32 = 7u32;
+pub const SX1262_PIN_FEM_CSD: u32 = 2u32;
+pub const SX1262_PIN_GC1109_TX_EN: u32 = 46u32;
+pub const SX1262_PIN_KCT8103L_CTX: u32 = 5u32;
+pub const SX1262_PIN_VEXT: u32 = 36u32;
+pub const SX1262_PIN_ADC_CTRL: u32 = 37u32;
+
+// --- SX1261/2 opcodes ---
+pub const SX1262_CMD_NOP: u8 = 0x00;
+pub const SX1262_CMD_CLEAR_DEVICE_ERRORS: u8 = 0x07;
+pub const SX1262_CMD_SET_DIO_IRQ_PARAMS: u8 = 0x08;
+pub const SX1262_CMD_CLEAR_IRQ_STATUS: u8 = 0x02;
+pub const SX1262_CMD_WRITE_REGISTER: u8 = 0x0D;
+pub const SX1262_CMD_READ_REGISTER: u8 = 0x1D;
+pub const SX1262_CMD_WRITE_BUFFER: u8 = 0x0E;
+pub const SX1262_CMD_READ_BUFFER: u8 = 0x1E;
+pub const SX1262_CMD_GET_PACKET_TYPE: u8 = 0x11;
+pub const SX1262_CMD_GET_IRQ_STATUS: u8 = 0x12;
+pub const SX1262_CMD_GET_RX_BUFFER_STATUS: u8 = 0x13;
+pub const SX1262_CMD_GET_PACKET_STATUS: u8 = 0x14;
+pub const SX1262_CMD_GET_RSSI_INST: u8 = 0x15;
+pub const SX1262_CMD_GET_DEVICE_ERRORS: u8 = 0x17;
+pub const SX1262_CMD_GET_STATUS: u8 = 0xC0;
+pub const SX1262_CMD_SET_STANDBY: u8 = 0x80;
+pub const SX1262_CMD_SET_SLEEP: u8 = 0x84;
+pub const SX1262_CMD_SET_RX: u8 = 0x82;
+pub const SX1262_CMD_SET_FS: u8 = 0xC1;
+pub const SX1262_CMD_SET_CAD: u8 = 0xC5;
+pub const SX1262_CMD_SET_CAD_PARAMS: u8 = 0x88;
+pub const SX1262_CMD_SET_REGULATOR_MODE: u8 = 0x96;
+pub const SX1262_CMD_CALIBRATE: u8 = 0x89;
+pub const SX1262_CMD_CALIBRATE_IMAGE: u8 = 0x98;
+pub const SX1262_CMD_SET_PA_CONFIG: u8 = 0x95;
+pub const SX1262_CMD_SET_RX_TX_FALLBACK_MODE: u8 = 0x93;
+pub const SX1262_CMD_SET_DIO2_AS_RF_SWITCH_CTRL: u8 = 0x9D;
+pub const SX1262_CMD_SET_DIO3_AS_TCXO_CTRL: u8 = 0x97;
+pub const SX1262_CMD_SET_RF_FREQUENCY: u8 = 0x86;
+pub const SX1262_CMD_SET_PACKET_TYPE: u8 = 0x8A;
+pub const SX1262_CMD_SET_TX_PARAMS: u8 = 0x8E;
+pub const SX1262_CMD_SET_MODULATION_PARAMS: u8 = 0x8B;
+pub const SX1262_CMD_SET_PACKET_PARAMS: u8 = 0x8C;
+pub const SX1262_CMD_SET_BUFFER_BASE_ADDRESS: u8 = 0x8F;
+pub const SX1262_CMD_SET_LORA_SYMB_NUM_TIMEOUT: u8 = 0xA0;
+
+// --- IRQ bits (SX1261/2 datasheet 13.3.2) ---
+pub const SX1262_IRQ_TX_DONE: u16 = 0x0001;
+pub const SX1262_IRQ_RX_DONE: u16 = 0x0002;
+pub const SX1262_IRQ_PREAMBLE_DETECTED: u16 = 0x0004;
+pub const SX1262_IRQ_SYNC_WORD_VALID: u16 = 0x0008;
+pub const SX1262_IRQ_HEADER_VALID: u16 = 0x0010;
+pub const SX1262_IRQ_HEADER_ERR: u16 = 0x0020;
+pub const SX1262_IRQ_CRC_ERR: u16 = 0x0040;
+pub const SX1262_IRQ_CAD_DONE: u16 = 0x0080;
+pub const SX1262_IRQ_CAD_DETECTED: u16 = 0x0100;
+pub const SX1262_IRQ_TIMEOUT: u16 = 0x0200;
+
+// MeshCore CustomSX1262::startReceive: RadioLib RX default flags
+// (RX_DONE | TIMEOUT | CRC_ERR | HEADER_VALID | HEADER_ERR) | PREAMBLE_DETECTED.
+pub const SX1262_IRQ_RX_FLAGS: u16 = 0x0276;
+// RadioLib RADIOLIB_IRQ_RX_DEFAULT_MASK: RX_DONE on DIO1.
+pub const SX1262_IRQ_RX_MASK: u16 = 0x0002;
+
+// --- SX1261/2 registers ---
+pub const SX1262_REG_VERSION_STRING: u16 = 0x0320;
+pub const SX1262_REG_LORA_SYNC_TIMEOUT: u16 = 0x0706;
+pub const SX1262_REG_LORA_SYNC_WORD_MSB: u16 = 0x0740;
+pub const SX1262_REG_RX_GAIN_PATCH: u16 = 0x08B5;
+pub const SX1262_REG_RX_GAIN: u16 = 0x08AC;
+pub const SX1262_REG_OCP_CONFIGURATION: u16 = 0x08E7;
+
+pub const SX1262_RX_GAIN_BOOSTED: u8 = 0x96;
+pub const SX1262_RX_GAIN_POWER_SAVING: u8 = 0x94;
+pub const SX1262_TCXO_DIO3_CODE_1V8: u8 = 0x02;
+
+// --- LoRa bandwidth codes (RadioLib SX126x mapping, Hz -> code) ---
+pub const SX1262_BW_7_8: u8 = 0x00;
+pub const SX1262_BW_10_4: u8 = 0x08;
+pub const SX1262_BW_15_6: u8 = 0x01;
+pub const SX1262_BW_20_8: u8 = 0x09;
+pub const SX1262_BW_31_25: u8 = 0x02;
+pub const SX1262_BW_41_7: u8 = 0x0A;
+pub const SX1262_BW_62_5: u8 = 0x03;
+pub const SX1262_BW_125_0: u8 = 0x04;
+pub const SX1262_BW_250_0: u8 = 0x05;
+pub const SX1262_BW_500_0: u8 = 0x06;
+
+/// Heltec V4 SX1262 driver state. Configuration is applied by [[sx1262_begin]];
+/// the receive path is polled through the command helpers below.
+@derive(Copy)
+pub struct Sx1262 {
+    pub ok: bool,
+    /// Last failed bring-up step (0 = none): see sx1262_begin.
+    pub stage: u8,
+    pub sf: u8,
+    pub bw_hz: u32,
+    pub cr: u8,
+    pub freq_hz: u32,
+    pub preamble: u16,
+    pub crc_on: bool,
+    pub ldro: u8,
+    pub rx_boosted: bool,
+    pub fem_kct: bool,
+    pub in_rx: bool
+}
+
+pub fn Sx1262.new() -> Sx1262 {
+    Sx1262 {
+        ok: false, stage: 0u8, sf: 10u8, bw_hz: 250000u32, cr: 5u8, freq_hz: 915000000u32,
+        preamble: 16u16, crc_on: true, ldro: 0u8, rx_boosted: true, fem_kct: false,
+        in_rx: false
+    }
+}
+
+// --- pure protocol encoders (host-tested) ---
+
+/// SetRfFrequency argument: f * 2^25 / 32 MHz (RadioLib setFrequencyRaw).
+pub fn sx1262_rf_frequency(freq_hz: u32) -> u32 {
+    let f: u64 = freq_hz.to_u64()
+    ((f << 25u64) / 32000000u64).to_u32()
+}
+
+/// LoRa bandwidth register code for a bandwidth in Hz; 0xFF when unknown.
+pub fn sx1262_bw_code(bw_hz: u32) -> u8 {
+    if bw_hz == 7800u32 { SX1262_BW_7_8 }
+    else if bw_hz == 10400u32 { SX1262_BW_10_4 }
+    else if bw_hz == 15600u32 { SX1262_BW_15_6 }
+    else if bw_hz == 20800u32 { SX1262_BW_20_8 }
+    else if bw_hz == 31250u32 { SX1262_BW_31_25 }
+    else if bw_hz == 41700u32 { SX1262_BW_41_7 }
+    else if bw_hz == 62500u32 { SX1262_BW_62_5 }
+    else if bw_hz == 125000u32 { SX1262_BW_125_0 }
+    else if bw_hz == 250000u32 { SX1262_BW_250_0 }
+    else if bw_hz == 500000u32 { SX1262_BW_500_0 }
+    else { 0xFFu8 }
+}
+
+/// LoRa coding-rate field for the upstream CR denominator (4/5..4/8 -> 1..4).
+pub fn sx1262_cr_code(cr: u8) -> u8 {
+    if cr < 5u8 { 1u8 } else if cr > 8u8 { 4u8 } else { cr - 4u8 }
+}
+
+/// RadioLib auto-LDRO: on when one symbol lasts 16 ms or more.
+pub fn sx1262_ldro(sf: u8, bw_hz: u32) -> u8 {
+    if bw_hz == 0u32 { return 0u8 }
+    let sym_us: u64 = (1000000u64 << sf.to_u64()) / bw_hz.to_u64()
+    if sym_us >= 16000u64 { 1u8 } else { 0u8 }
+}
+
+/// LoRa preamble symbols for an SF (MeshCore preambleLengthForSF).
+pub fn sx1262_preamble_symbols(sf: u8) -> u16 {
+    if sf <= 8u8 { 32u16 } else { 16u16 }
+}
+
+/// Sync-word register pair for one sync byte and control byte (RadioLib
+/// setSyncWord): {0x14, 0x24} for the private word 0x12 with 0x44.
+pub fn sx1262_sync_word_pair(sync_word: u8, control: u8) -> (u8, u8) {
+    let hi: u8 = (sync_word & 240u8) | ((control & 240u8) >> 4u8)
+    let lo: u8 = ((sync_word & 15u8) << 4u8) | (control & 15u8)
+    (hi, lo)
+}
+
+/// Packet-status decode (RadioLib getRSSI/getSNR): RSSI is the top byte,
+/// SNR the middle byte as a signed quarter-dB.
+pub fn sx1262_rssi_from_status(status: u32) -> f32 {
+    let raw: u32 = (status >> 16u32) & 255u32
+    -0.5f32 * raw.to_f32()
+}
+
+pub fn sx1262_snr_from_status(status: u32) -> f32 {
+    let raw: u32 = (status >> 8u32) & 255u32
+    if raw < 128u32 {
+        raw.to_f32() * 0.25f32
+    } else {
+        (raw.to_i32() - 256i32).to_f32() * 0.25f32
+    }
+}
+
+/// RadioLibWrapper::packetScoreInt (upstream src/helpers/radiolib/RadioLibWrappers.cpp).
+pub fn sx1262_packet_score(snr: f32, sf: u8, packet_len: i64) -> f32 {
+    if sf < 7u8 { return 0.0f32 }
+    if sf > 12u8 { return 0.0f32 }
+    let idx: u64 = (sf - 7u8).to_u64()
+    let threshold: f32 = if idx == 0u64 { -7.5f32 }
+        else if idx == 1u64 { -10.0f32 }
+        else if idx == 2u64 { -12.5f32 }
+        else if idx == 3u64 { -15.0f32 }
+        else if idx == 4u64 { -17.5f32 }
+        else { -20.0f32 }
+    if snr < threshold { return 0.0f32 }
+    let success_rate: f32 = (snr - threshold) / 10.0f32
+    let collision_penalty: f32 = 1.0f32 - (packet_len.to_f32() / 256.0f32)
+    let score: f32 = success_rate * collision_penalty
+    if score < 0.0f32 { return 0.0f32 }
+    if score > 1.0f32 { return 1.0f32 }
+    score
+}
+
+/// LoRa time on air in milliseconds (Semtech SX1276/78 datasheet 4.1.1.7
+/// formula, the same payload-symbol arithmetic RadioLib's getTimeOnAir uses).
+pub fn sx1262_airtime_ms(
+    sf: u8, bw_hz: u32, cr: u8, preamble: u16, crc_on: bool, ldro: u8, payload_len: u32,
+) -> u32 {
+    if bw_hz == 0u32 { return 0u32 }
+    let bw: u64 = bw_hz.to_u64()
+    let tsym_us: u64 = (1000000u64 << sf.to_u64()) / bw
+    let de: u64 = if ldro != 0u8 { 1u64 } else { 0u64 }
+    let crc: i64 = if crc_on { 1i64 } else { 0i64 }
+    let sf64: i64 = sf.to_i64()
+    let pl: i64 = payload_len.to_i64()
+    let num: i64 = 8i64 * pl - 4i64 * sf64 + 28i64 + 16i64 * crc
+    let den: i64 = 4i64 * (sf64 - 2i64 * de.to_i64())
+    let blocks: i64 = if num > 0i64 && den > 0i64 { (num + den - 1i64) / den } else { 0i64 }
+    let cr_mult: i64 = cr.to_i64()
+    let payload_symbols: i64 = 8i64 + blocks * cr_mult
+    // preamble + 4.25 symbols, scaled by 100 to stay integral
+    let preamble_x100: u64 = preamble.to_u64() * 100u64 + 425u64
+    let total_us: u64 = (preamble_x100 * tsym_us + payload_symbols.to_u64() * tsym_us * 100u64) / 100u64
+    (total_us / 1000u64).to_u32()
+}
+
+// --- DeviceAbi-backed byte transactions (firmware only) ---
+
+/// RadioLib SPIparseStatus: command timeout (0b0110), invalid (0b1000) and
+/// failed (0b1010) are errors; 0x00/0xFF mean the chip did not answer.
+priv fn sx1262_status_ok(st: u8) -> bool {
+    if st == 0u8 || st == 255u8 { return false }
+    let c: u8 = st & 14u8
+    c != 6u8 && c != 8u8 && c != 10u8
+}
+
+/// Wait for BUSY low (RadioLib waitForBusy); 30 ms cap.
+pub fn sx1262_wait_busy(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    let spins: u32 = 0u32
+    while DeviceAbi.gpio_read(SX1262_PIN_BUSY) == 1i32 {
+        if spins >= 3000u32 {
+            s.ok = false
+            s.stage = 1u8
+            return false
+        }
+        DeviceAbi.delay_us(10u32)
+        spins += 1u32
+    }
+    true
+}
+
+priv fn sx1262_tx_frame(mut s: Sx1262, mut tx: [u8], len: u32) -> bool needs { DeviceAbi } {
+    if len == 0u32 || len > 16u32 { s.ok = false; return false }
+    if !sx1262_wait_busy(mut s) { return false }
+    let rx: [u8; 16] = [0u8; 16]
+    if DeviceAbi.spi_xfer(tx, rx, len) < 0i32 {
+        s.ok = false
+        s.stage = 1u8
+        return false
+    }
+    sx1262_status_ok(rx[0])
+}
+
+priv fn sx1262_rx_frame(mut s: Sx1262, mut tx: [u8], len: u32, skip: u32, mut out: [u8], olen: u32) -> bool needs { DeviceAbi } {
+    if len == 0u32 || len > 16u32 || skip + olen > len { s.ok = false; return false }
+    if !sx1262_wait_busy(mut s) { return false }
+    let rx: [u8; 16] = [0u8; 16]
+    if DeviceAbi.spi_xfer(tx, rx, len) < 0i32 {
+        s.ok = false
+        s.stage = 1u8
+        return false
+    }
+    let i: u32 = 0u32
+    while i < olen {
+        out[i.to_u64()] = rx[(skip + i).to_u64()]
+        i += 1u32
+    }
+    sx1262_status_ok(rx[0])
+}
+
+// --- commands ---
+
+priv fn sx1262_set_standby_rc(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    let tx: [u8; 2] = [0u8; 2]
+    tx[0] = SX1262_CMD_SET_STANDBY
+    tx[1] = 0u8
+    sx1262_tx_frame(mut s, mut tx, 2u32)
+}
+
+pub fn sx1262_set_sleep_warm(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    let tx: [u8; 2] = [0u8; 2]
+    tx[0] = SX1262_CMD_SET_SLEEP
+    tx[1] = 4u8
+    let ok: bool = sx1262_tx_frame(mut s, mut tx, 2u32)
+    DeviceAbi.delay_ms(1u32)
+    ok
+}
+
+priv fn sx1262_set_packet_type_lora(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    let tx: [u8; 2] = [0u8; 2]
+    tx[0] = SX1262_CMD_SET_PACKET_TYPE
+    tx[1] = 1u8
+    sx1262_tx_frame(mut s, mut tx, 2u32)
+}
+
+pub fn sx1262_get_packet_type(mut s: Sx1262) -> u8 needs { DeviceAbi } {
+    // Read command layout: [cmd][status][data...] (RadioLib stream reads).
+    let tx: [u8; 3] = [0u8; 3]
+    let out: [u8; 1] = [0u8; 1]
+    tx[0] = SX1262_CMD_GET_PACKET_TYPE
+    if sx1262_rx_frame(mut s, mut tx, 3u32, 2u32, mut out, 1u32) { out[0] } else { 255u8 }
+}
+
+priv fn sx1262_set_rx_tx_fallback_rc(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    let tx: [u8; 2] = [0u8; 2]
+    tx[0] = SX1262_CMD_SET_RX_TX_FALLBACK_MODE
+    tx[1] = 0x20u8
+    sx1262_tx_frame(mut s, mut tx, 2u32)
+}
+
+priv fn sx1262_set_regulator_dcdc(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    let tx: [u8; 2] = [0u8; 2]
+    tx[0] = SX1262_CMD_SET_REGULATOR_MODE
+    tx[1] = 1u8
+    sx1262_tx_frame(mut s, mut tx, 2u32)
+}
+
+priv fn sx1262_calibrate_all(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    let tx: [u8; 2] = [0u8; 2]
+    tx[0] = SX1262_CMD_CALIBRATE
+    tx[1] = 0x7Fu8
+    sx1262_tx_frame(mut s, mut tx, 2u32)
+}
+
+pub fn sx1262_calibrate_image(mut s: Sx1262, freq_hz: u32) -> bool needs { DeviceAbi } {
+    let b0: u8 = 0u8
+    let b1: u8 = 0u8
+    if freq_hz >= 902000000u32 && freq_hz <= 928000000u32 { b0 = 0xE1u8; b1 = 0xE9u8 }
+    else if freq_hz >= 863000000u32 && freq_hz <= 870000000u32 { b0 = 0xD7u8; b1 = 0xDBu8 }
+    else if freq_hz >= 779000000u32 && freq_hz <= 787000000u32 { b0 = 0xC1u8; b1 = 0xC5u8 }
+    else if freq_hz >= 470000000u32 && freq_hz <= 510000000u32 { b0 = 0x75u8; b1 = 0x81u8 }
+    else if freq_hz >= 430000000u32 && freq_hz <= 440000000u32 { b0 = 0x6Bu8; b1 = 0x6Fu8 }
+    else { return false }
+    let tx: [u8; 3] = [0u8; 3]
+    tx[0] = SX1262_CMD_CALIBRATE_IMAGE
+    tx[1] = b0
+    tx[2] = b1
+    sx1262_tx_frame(mut s, mut tx, 3u32)
+}
+
+pub fn sx1262_set_buffer_base(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    let tx: [u8; 3] = [0u8; 3]
+    tx[0] = SX1262_CMD_SET_BUFFER_BASE_ADDRESS
+    tx[1] = 0u8
+    tx[2] = 0u8
+    sx1262_tx_frame(mut s, mut tx, 3u32)
+}
+
+pub fn sx1262_set_dio2_rf_switch(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    let tx: [u8; 2] = [0u8; 2]
+    tx[0] = SX1262_CMD_SET_DIO2_AS_RF_SWITCH_CTRL
+    tx[1] = 1u8
+    sx1262_tx_frame(mut s, mut tx, 2u32)
+}
+
+/// DIO3 TCXO at 1.8 V with the 5000 us RadioLib default startup delay
+/// (delay value 320 x 15.625 us).
+priv fn sx1262_set_tcxo_1v8(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    let tx: [u8; 5] = [0u8; 5]
+    tx[0] = SX1262_CMD_SET_DIO3_AS_TCXO_CTRL
+    tx[1] = SX1262_TCXO_DIO3_CODE_1V8
+    tx[2] = 0u8
+    tx[3] = 1u8
+    tx[4] = 64u8
+    sx1262_tx_frame(mut s, mut tx, 5u32)
+}
+
+pub fn sx1262_set_dio_irq_params(mut s: Sx1262, mask: u16, dio1: u16) -> bool needs { DeviceAbi } {
+    let tx: [u8; 9] = [0u8; 9]
+    tx[0] = SX1262_CMD_SET_DIO_IRQ_PARAMS
+    tx[1] = (mask >> 8u16).to_u8()
+    tx[2] = (mask & 255u16).to_u8()
+    tx[3] = (dio1 >> 8u16).to_u8()
+    tx[4] = (dio1 & 255u16).to_u8()
+    tx[5] = 0u8
+    tx[6] = 0u8
+    tx[7] = 0u8
+    tx[8] = 0u8
+    sx1262_tx_frame(mut s, mut tx, 9u32)
+}
+
+pub fn sx1262_clear_irq(mut s: Sx1262, mask: u16) -> bool needs { DeviceAbi } {
+    let tx: [u8; 3] = [0u8; 3]
+    tx[0] = SX1262_CMD_CLEAR_IRQ_STATUS
+    tx[1] = (mask >> 8u16).to_u8()
+    tx[2] = (mask & 255u16).to_u8()
+    sx1262_tx_frame(mut s, mut tx, 3u32)
+}
+
+pub fn sx1262_get_irq(mut s: Sx1262) -> u16 needs { DeviceAbi } {
+    let tx: [u8; 4] = [0u8; 4]
+    let out: [u8; 2] = [0u8; 2]
+    tx[0] = SX1262_CMD_GET_IRQ_STATUS
+    if sx1262_rx_frame(mut s, mut tx, 4u32, 2u32, mut out, 2u32) {
+        (out[0].to_u16() << 8u16) | out[1].to_u16()
+    } else { 0u16 }
+}
+
+pub fn sx1262_set_rf_frequency(mut s: Sx1262, frf: u32) -> bool needs { DeviceAbi } {
+    let tx: [u8; 5] = [0u8; 5]
+    tx[0] = SX1262_CMD_SET_RF_FREQUENCY
+    tx[1] = ((frf >> 24u32) & 255u32).to_u8()
+    tx[2] = ((frf >> 16u32) & 255u32).to_u8()
+    tx[3] = ((frf >> 8u32) & 255u32).to_u8()
+    tx[4] = (frf & 255u32).to_u8()
+    sx1262_tx_frame(mut s, mut tx, 5u32)
+}
+
+pub fn sx1262_set_frequency(mut s: Sx1262, freq_hz: u32) -> bool needs { DeviceAbi } {
+    if !sx1262_calibrate_image(mut s, freq_hz) { s.ok = false; s.stage = 20u8; return false }
+    if !sx1262_set_rf_frequency(mut s, sx1262_rf_frequency(freq_hz)) { return false }
+    s.freq_hz = freq_hz
+    true
+}
+
+pub fn sx1262_set_modulation(mut s: Sx1262, sf: u8, bw_hz: u32, cr: u8) -> bool needs { DeviceAbi } {
+    let bw_code: u8 = sx1262_bw_code(bw_hz)
+    if bw_code == 255u8 { s.ok = false; s.stage = 21u8; return false }
+    let ldro: u8 = sx1262_ldro(sf, bw_hz)
+    let tx: [u8; 5] = [0u8; 5]
+    tx[0] = SX1262_CMD_SET_MODULATION_PARAMS
+    tx[1] = sf
+    tx[2] = bw_code
+    tx[3] = sx1262_cr_code(cr)
+    tx[4] = ldro
+    let ok: bool = sx1262_tx_frame(mut s, mut tx, 5u32)
+    if ok {
+        s.sf = sf
+        s.bw_hz = bw_hz
+        s.cr = cr
+        s.ldro = ldro
+    }
+    ok
+}
+
+pub fn sx1262_set_packet_params(mut s: Sx1262, preamble: u16, crc_on: bool, payload_len: u8) -> bool needs { DeviceAbi } {
+    let tx: [u8; 7] = [0u8; 7]
+    tx[0] = SX1262_CMD_SET_PACKET_PARAMS
+    tx[1] = (preamble >> 8u16).to_u8()
+    tx[2] = (preamble & 255u16).to_u8()
+    tx[3] = 0u8   // explicit header
+    tx[4] = payload_len
+    tx[5] = if crc_on { 1u8 } else { 0u8 }
+    tx[6] = 0u8  // standard IQ (MeshCore never inverts)
+    let ok: bool = sx1262_tx_frame(mut s, mut tx, 7u32)
+    if ok { s.preamble = preamble; s.crc_on = crc_on }
+    ok
+}
+
+pub fn sx1262_write_register(mut s: Sx1262, addr: u16, d0: u8, d1: u8, n: u32) -> bool needs { DeviceAbi } {
+    if n == 0u32 || n > 2u32 { return false }
+    let tx: [u8; 5] = [0u8; 5]
+    tx[0] = SX1262_CMD_WRITE_REGISTER
+    tx[1] = (addr >> 8u16).to_u8()
+    tx[2] = (addr & 255u16).to_u8()
+    tx[3] = d0
+    tx[4] = d1
+    sx1262_tx_frame(mut s, mut tx, 3u32 + n)
+}
+
+pub fn sx1262_read_register(mut s: Sx1262, addr: u16, mut out: [u8], n: u32) -> bool needs { DeviceAbi } {
+    if n == 0u32 || n > 12u32 || out.len() < n.to_u64() { return false }
+    let tx: [u8; 16] = [0u8; 16]
+    tx[0] = SX1262_CMD_READ_REGISTER
+    tx[1] = (addr >> 8u16).to_u8()
+    tx[2] = (addr & 255u16).to_u8()
+    sx1262_rx_frame(mut s, mut tx, 4u32 + n, 4u32, mut out, n)
+}
+
+pub fn sx1262_set_sync_word(mut s: Sx1262, sync_word: u8, control: u8) -> bool needs { DeviceAbi } {
+    let (hi, lo): (u8, u8) = sx1262_sync_word_pair(sync_word, control)
+    sx1262_write_register(mut s, SX1262_REG_LORA_SYNC_WORD_MSB, hi, lo, 2u32)
+}
+
+pub fn sx1262_set_current_limit(mut s: Sx1262, ma: u32) -> bool needs { DeviceAbi } {
+    // OCP register in 2.5 mA steps (RadioLib setCurrentLimit: 60/2.5 = 24).
+    let raw: u32 = (ma * 2u32) / 5u32
+    sx1262_write_register(mut s, SX1262_REG_OCP_CONFIGURATION, raw.to_u8(), 0u8, 1u32)
+}
+
+pub fn sx1262_set_rx_boosted_gain(mut s: Sx1262, boosted: bool) -> bool needs { DeviceAbi } {
+    let val: u8 = if boosted { SX1262_RX_GAIN_BOOSTED } else { SX1262_RX_GAIN_POWER_SAVING }
+    let ok: bool = sx1262_write_register(mut s, SX1262_REG_RX_GAIN, val, 0u8, 1u32)
+    if ok { s.rx_boosted = boosted }
+    ok
+}
+
+/// Heltec V4 SX126X_REGISTER_PATCH: set bit 0 of register 0x08B5.
+pub fn sx1262_patch_rx_gain(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    let cur: [u8; 1] = [0u8; 1]
+    if !sx1262_read_register(mut s, SX1262_REG_RX_GAIN_PATCH, mut cur, 1u32) { return false }
+    let v: u8 = cur[0] | 1u8
+    sx1262_write_register(mut s, SX1262_REG_RX_GAIN_PATCH, v, 0u8, 1u32)
+}
+
+pub fn sx1262_set_cad_params(mut s: Sx1262, sf: u8) -> bool needs { DeviceAbi } {
+    let tx: [u8; 8] = [0u8; 8]
+    tx[0] = SX1262_CMD_SET_CAD_PARAMS
+    tx[1] = 3u8           // CAD on 8 symbols (RadioLib config() default)
+    tx[2] = sf + 13u8
+    tx[3] = 10u8          // RADIOLIB_SX126X_CAD_PARAM_DET_MIN
+    tx[4] = 0u8           // CAD_GOTO_STDBY
+    tx[5] = 0u8
+    tx[6] = 0u8
+    tx[7] = 0u8
+    sx1262_tx_frame(mut s, mut tx, 8u32)
+}
+
+pub fn sx1262_set_lora_symb_timeout(mut s: Sx1262, symb_num: u8) -> bool needs { DeviceAbi } {
+    let mant: u32 = if symb_num > 248u8 { 248u32 } else { symb_num.to_u32() } >> 1u32
+    let exp: u32 = 0u32
+    let m: u32 = mant
+    while m > 31u32 {
+        m = (m + 3u32) >> 2u32
+        exp += 1u32
+    }
+    let reg: u8 = (m << (2u32 * exp + 1u32)).to_u8()
+    let tx: [u8; 2] = [0u8; 2]
+    tx[0] = SX1262_CMD_SET_LORA_SYMB_NUM_TIMEOUT
+    tx[1] = reg
+    if !sx1262_tx_frame(mut s, mut tx, 2u32) { return false }
+    if symb_num != 0u8 {
+        let reg2: u8 = (exp + (m << 3u32)).to_u8()
+        return sx1262_write_register(mut s, SX1262_REG_LORA_SYNC_TIMEOUT, reg2, 0u8, 1u32)
+    }
+    true
+}
+
+pub fn sx1262_get_status(mut s: Sx1262) -> u8 needs { DeviceAbi } {
+    // GetStatus is the one read whose data byte is the status byte itself
+    // (RadioLib reads it with the status field width set to 0).
+    let tx: [u8; 2] = [0u8; 2]
+    let out: [u8; 1] = [0u8; 1]
+    tx[0] = SX1262_CMD_GET_STATUS
+    if sx1262_rx_frame(mut s, mut tx, 2u32, 1u32, mut out, 1u32) { out[0] } else { 0u8 }
+}
+
+pub fn sx1262_get_device_errors(mut s: Sx1262) -> u16 needs { DeviceAbi } {
+    let tx: [u8; 4] = [0u8; 4]
+    let out: [u8; 2] = [0u8; 2]
+    tx[0] = SX1262_CMD_GET_DEVICE_ERRORS
+    if sx1262_rx_frame(mut s, mut tx, 4u32, 2u32, mut out, 2u32) {
+        (out[0].to_u16() << 8u16) | out[1].to_u16()
+    } else { 0u16 }
+}
+
+pub fn sx1262_clear_device_errors(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    let tx: [u8; 3] = [0u8; 3]
+    tx[0] = SX1262_CMD_CLEAR_DEVICE_ERRORS
+    sx1262_tx_frame(mut s, mut tx, 3u32)
+}
+
+pub fn sx1262_get_rssi_inst(mut s: Sx1262) -> u8 needs { DeviceAbi } {
+    let tx: [u8; 3] = [0u8; 3]
+    let out: [u8; 1] = [0u8; 1]
+    tx[0] = SX1262_CMD_GET_RSSI_INST
+    if sx1262_rx_frame(mut s, mut tx, 3u32, 2u32, mut out, 1u32) { out[0] } else { 0u8 }
+}
+
+pub fn sx1262_get_packet_status(mut s: Sx1262) -> u32 needs { DeviceAbi } {
+    let tx: [u8; 5] = [0u8; 5]
+    let out: [u8; 3] = [0u8; 3]
+    tx[0] = SX1262_CMD_GET_PACKET_STATUS
+    if sx1262_rx_frame(mut s, mut tx, 5u32, 2u32, mut out, 3u32) {
+        (out[0].to_u32() << 16u32) | (out[1].to_u32() << 8u32) | out[2].to_u32()
+    } else { 0u32 }
+}
+
+pub fn sx1262_get_rx_buffer_status(mut s: Sx1262, mut out: [u8]) -> bool needs { DeviceAbi } {
+    let tx: [u8; 4] = [0u8; 4]
+    tx[0] = SX1262_CMD_GET_RX_BUFFER_STATUS
+    sx1262_rx_frame(mut s, mut tx, 4u32, 2u32, mut out, 2u32)
+}
+
+pub fn sx1262_read_buffer(mut s: Sx1262, offset: u8, mut out: [u8], n: u32) -> bool needs { DeviceAbi } {
+    if n == 0u32 || n > 255u32 || out.len() < n.to_u64() { return false }
+    let tx: [u8; 260] = [0u8; 260]
+    let rx: [u8; 260] = [0u8; 260]
+    tx[0] = SX1262_CMD_READ_BUFFER
+    tx[1] = offset
+    let total: u32 = n + 3u32
+    if !sx1262_wait_busy(mut s) { return false }
+    if DeviceAbi.spi_xfer(tx, rx, total) < 0i32 {
+        s.ok = false
+        s.stage = 1u8
+        return false
+    }
+    let i: u32 = 0u32
+    while i < n {
+        out[i.to_u64()] = rx[(i + 3u32).to_u64()]
+        i += 1u32
+    }
+    sx1262_status_ok(rx[0])
+}
+
+pub fn sx1262_set_rx_continuous(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    let tx: [u8; 4] = [0u8; 4]
+    tx[0] = SX1262_CMD_SET_RX
+    tx[1] = 255u8
+    tx[2] = 255u8
+    tx[3] = 255u8
+    let ok: bool = sx1262_tx_frame(mut s, mut tx, 4u32)
+    if ok { s.in_rx = true }
+    ok
+}
+
+// --- board + bring-up ---
+
+/// Heltec V4 board-level radio setup: peripheral power, FEM power + type
+/// detection (KCT8103L on V4.3 reads CSD high; GC1109 low), FEM RX mode,
+/// reset/BUSY pins and the SPI bus. Mirrors HeltecV4Board::begin and
+/// LoRaFEMControl::init + setRxModeEnable.
+pub fn sx1262_board_init(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    // Battery divider off, peripheral (VEXT) rail on (HeltecV4Board::begin).
+    let _ = DeviceAbi.gpio_mode(SX1262_PIN_ADC_CTRL, 1u32)
+    DeviceAbi.gpio_write(SX1262_PIN_ADC_CTRL, 0u32)
+    let _ = DeviceAbi.gpio_mode(SX1262_PIN_VEXT, 1u32)
+    DeviceAbi.gpio_write(SX1262_PIN_VEXT, 1u32)
+
+    // FEM LDO power on, then 1 ms before FEM type detection.
+    let _ = DeviceAbi.gpio_mode(SX1262_PIN_PA_POWER, 1u32)
+    DeviceAbi.gpio_write(SX1262_PIN_PA_POWER, 1u32)
+    DeviceAbi.delay_ms(1u32)
+
+    // GPIO2 shared: GC1109 CSD has an external pull-down, KCT8103L CSD an
+    // external pull-up after power-on (LoRaFEMControl::init).
+    let _ = DeviceAbi.gpio_mode(SX1262_PIN_FEM_CSD, 0u32)
+    DeviceAbi.delay_ms(1u32)
+    if DeviceAbi.gpio_read(SX1262_PIN_FEM_CSD) == 1i32 {
+        s.fem_kct = true
+        let _ = DeviceAbi.gpio_mode(SX1262_PIN_FEM_CSD, 1u32)
+        DeviceAbi.gpio_write(SX1262_PIN_FEM_CSD, 1u32)
+        let _ = DeviceAbi.gpio_mode(SX1262_PIN_KCT8103L_CTX, 1u32)
+        DeviceAbi.gpio_write(SX1262_PIN_KCT8103L_CTX, 1u32) // LNA bypass (lna_enabled = false)
+    } else {
+        s.fem_kct = false
+        let _ = DeviceAbi.gpio_mode(SX1262_PIN_FEM_CSD, 1u32)
+        DeviceAbi.gpio_write(SX1262_PIN_FEM_CSD, 1u32)     // PA_EN high
+        let _ = DeviceAbi.gpio_mode(SX1262_PIN_GC1109_TX_EN, 1u32)
+        DeviceAbi.gpio_write(SX1262_PIN_GC1109_TX_EN, 0u32) // RX: bypass / TX off
+    }
+
+    let _ = DeviceAbi.gpio_mode(SX1262_PIN_RESET, 1u32)
+    DeviceAbi.gpio_write(SX1262_PIN_RESET, 1u32)
+    let _ = DeviceAbi.gpio_mode(SX1262_PIN_BUSY, 0u32)
+    let _ = DeviceAbi.gpio_mode(SX1262_PIN_DIO1, 0u32)
+
+    if DeviceAbi.spi_init(SX1262_PIN_SCLK, SX1262_PIN_MOSI, SX1262_PIN_MISO, SX1262_PIN_NSS, 2000000u32) < 0i32 {
+        s.ok = false
+        s.stage = 10u8
+        return false
+    }
+    true
+}
+
+/// Full SX1262 bring-up for the Heltec V4 test configuration (915 MHz,
+/// 250 kHz, SF10, CR4/5, private sync word, CRC on, RX boosted gain).
+/// Returns false with `s.stage` naming the failed step.
+pub fn sx1262_begin(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    s.ok = true
+    s.stage = 0u8
+    if !sx1262_board_init(mut s) { s.ok = false; if s.stage == 0u8 { s.stage = 10u8 }; return false }
+
+    // NRESET pulse (RadioLib reset).
+    DeviceAbi.gpio_write(SX1262_PIN_RESET, 0u32)
+    DeviceAbi.delay_ms(1u32)
+    DeviceAbi.gpio_write(SX1262_PIN_RESET, 1u32)
+    DeviceAbi.delay_ms(2u32)
+
+    // The chip may refuse the first commands after reset (RadioLib retries
+    // standby for up to 1 s).
+    let stby: bool = false
+    let retry: u32 = 0u32
+    while retry < 100u32 {
+        if sx1262_set_standby_rc(mut s) { stby = true; break }
+        DeviceAbi.delay_ms(10u32)
+        retry += 1u32
+    }
+    if !stby { s.ok = false; s.stage = 11u8; return false }
+
+    // TCXO 1.8 V on DIO3 after clearing a stale XOSC start error.
+    let _ = sx1262_set_standby_rc(mut s)
+    let errs: u16 = sx1262_get_device_errors(mut s)
+    if (errs & 0x0020u16) != 0u16 { let _ = sx1262_clear_device_errors(mut s) }
+    if !sx1262_set_tcxo_1v8(mut s) { s.ok = false; s.stage = 12u8; return false }
+
+    // RadioLib config(): buffer base, modem, fallback, CAD defaults, IRQ off,
+    // calibrate all blocks, regulator.
+    if !sx1262_set_buffer_base(mut s) { s.ok = false; s.stage = 13u8; return false }
+    if !sx1262_set_packet_type_lora(mut s) { s.ok = false; s.stage = 13u8; return false }
+    if !sx1262_set_rx_tx_fallback_rc(mut s) { s.ok = false; s.stage = 13u8; return false }
+    if !sx1262_set_cad_params(mut s, s.sf) { s.ok = false; s.stage = 13u8; return false }
+    if !sx1262_clear_irq(mut s, 65535u16) { s.ok = false; s.stage = 13u8; return false }
+    if !sx1262_set_dio_irq_params(mut s, 0u16, 0u16) { s.ok = false; s.stage = 13u8; return false }
+    if !sx1262_calibrate_all(mut s) { s.ok = false; s.stage = 14u8; return false }
+    DeviceAbi.delay_ms(5u32)
+    if !sx1262_wait_busy(mut s) { s.ok = false; s.stage = 14u8; return false }
+    if !sx1262_set_regulator_dcdc(mut s) { s.ok = false; s.stage = 15u8; return false }
+
+    // LoRa link settings (MeshCore CustomSX1262::std_init + wrapper setParams).
+    if !sx1262_set_sync_word(mut s, 0x12u8, 0x44u8) { s.ok = false; s.stage = 16u8; return false }
+    if !sx1262_set_current_limit(mut s, 140u32) { s.ok = false; s.stage = 16u8; return false }
+    if !sx1262_set_dio2_rf_switch(mut s) { s.ok = false; s.stage = 16u8; return false }
+    if !sx1262_set_frequency(mut s, s.freq_hz) { s.ok = false; if s.stage == 0u8 { s.stage = 17u8 }; return false }
+    if !sx1262_set_modulation(mut s, s.sf, s.bw_hz, s.cr) { s.ok = false; if s.stage == 0u8 { s.stage = 18u8 }; return false }
+    if !sx1262_set_packet_params(mut s, sx1262_preamble_symbols(s.sf), true, 255u8) { s.ok = false; s.stage = 18u8; return false }
+    if !sx1262_set_rx_boosted_gain(mut s, s.rx_boosted) { s.ok = false; s.stage = 19u8; return false }
+    if !sx1262_patch_rx_gain(mut s) { s.ok = false; s.stage = 19u8; return false }
+    true
+}
+
+/// Start continuous receive with the MeshCore RX IRQ map (CustomSX1262::startReceive).
+pub fn sx1262_start_receive(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    if !sx1262_set_standby_rc(mut s) { return false }
+    if !sx1262_set_dio_irq_params(mut s, SX1262_IRQ_RX_FLAGS, SX1262_IRQ_RX_MASK) { return false }
+    if !sx1262_set_buffer_base(mut s) { return false }
+    if !sx1262_clear_irq(mut s, 65535u16) { return false }
+    if !sx1262_set_packet_params(mut s, sx1262_preamble_symbols(s.sf), s.crc_on, 255u8) { return false }
+    if !sx1262_set_lora_symb_timeout(mut s, 0u8) { return false }
+    sx1262_set_rx_continuous(mut s)
+}
+
+/// Reset the receiver analog front end (MeshCore sx126xResetAGC).
+pub fn sx1262_reset_agc(mut s: Sx1262) -> bool needs { DeviceAbi } {
+    if !sx1262_set_sleep_warm(mut s) { return false }
+    if !sx1262_set_standby_rc(mut s) { return false }
+    if !sx1262_calibrate_all(mut s) { return false }
+    DeviceAbi.delay_ms(5u32)
+    if !sx1262_wait_busy(mut s) { return false }
+    if !sx1262_calibrate_image(mut s, s.freq_hz) { return false }
+    if !sx1262_set_dio2_rf_switch(mut s) { return false }
+    if !sx1262_set_rx_boosted_gain(mut s, s.rx_boosted) { return false }
+    sx1262_patch_rx_gain(mut s)
+}

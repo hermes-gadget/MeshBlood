@@ -1,0 +1,28 @@
+# M4 review 8 fixes — full host validation, uncached (BLOOD_NO_VERDICT_CACHE=1)
+# date: 2027-01-02T02:23:18Z
+# tested tree commit: b82be674e38f799fe9ea8d81e6ba30ef46f57dce
+# tested tree object: 7b19db928d4d5d4dbd3995a56dc2443fa9d7470b
+# worktree clean at run: yes
+# compiler: blood 0.0.29 (store vintage #2fd8df65)  binary sha256 7a49cc47c4b08f3a7a0d497f702d7f3536d64f4c045f3f2abab7417ad911a6a4
+# compiler source (Blood-ESP32): a50bcc8e6e3685474cfc1a17a38cfe1538bc4e7b
+# upstream MeshCore pin: 0ec908371c9e3e6c9244edff323990cfcf794a88
+# provenance note: this tested source/test tree commit precedes the PR's later commits, which change only parity-manifest.json, docs/PARITY.md, this log and gate header provenance/PR-number wording — never source or tests.
+# review 8 scope: (B1) GPS startup preference application under ENV_INCLUDE_GPS (default off) — companion companion_apply_gps_prefs once per node at start_interface (writes legacy gps_interval only when setting present and interval > 0, then common_gps_apply; single-link GPS builds defer display hook until start_interface); repeater/room/sensor end of begin writes legacy interval whenever sensor exposes it including zero then common_gps_apply with guard flag; mock-sensor tests cover enabled/disabled, ordered writes/apply, zero/nonzero, missing setting, GPS absent, single-link deferral. (B2) companion mDNS eligibility derived companion_has_esp_mdns = wifi_interface && esp_mdns (has_esp_mdns removed as independent flag) with four-combination truth table and startup-boundary plan test. Non-blocking: stale rescue_dual_interface/bare-begin advert/secure-chat setup-recipe contract refs rewritten; CHANGELOG duplicate 0.0.46 heading removed; welcome LF console normalization vs Arduino println CRLF documented; production StaticPoolPacketManager boot-advert wrap test (RTC 1000, millis 0xFFFFF000, deadline 0x00002E80, no early dispatch pre-wrap, dispatch at 0x00002E81); provenance wording includes gate paragraph change; manifest CompanionBuild naming corrected.
+
+## TEST
+$ cd /home/ben/projects/MeshBlood && BLOOD_NO_VERDICT_CACHE=1 BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb test tests/unit/ tests/golden/
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+blood: warning: shared object cache lease unavailable for /home/ben/.cache/blood/objs; using local store
+ok listed=0 picked=599 executed=599 passed=599 failed=0 skipped=0 refused=0
+
+## CHECK
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb check src/core/*.blood src/routing/*.blood src/roles/*.blood
+ok: check
+
+## LINT
+$ cd /home/ben/projects/MeshBlood && BLOOD_STD_STORE=/tmp/stdstore-cb /tmp/blood-cb lint src/roles/companion_mesh.blood src/roles/repeater_mesh.blood src/roles/room_mesh.blood src/roles/sensor_mesh.blood tests/unit/companion_mesh_tests.blood tests/unit/repeater_mesh_tests.blood tests/unit/room_mesh_tests.blood tests/unit/sensor_mesh_tests.blood
+ok: 0 lint findings
+
+## LEDGER
+$ cd /home/ben/projects/MeshBlood && python3 tools/check_ledger.py --tree-root /home/ben/meshblood-work/meshcore-upstream
+ledger check ok: 988 entries, 128411 lines, statuses {'inventoried': 934, 'host verified': 54}

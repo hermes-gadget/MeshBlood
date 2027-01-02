@@ -159,6 +159,7 @@ priv struct CompanionTestPlatform {
     dynamic_prefs_tx: i8,
     dynamic_prefs_calls: u32,
     console: std.bytes.Bytes,
+    wifi_online: bool,
     reboots: u32
 }
 impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
@@ -185,6 +186,8 @@ impl meshblood.core.CompanionPlatform for CompanionTestPlatform {
         true
     }
     fn get_adc_multiplier(p: Self) -> f32 { p.adc_effective }
+    fn wifi_connected(p: Self) -> bool { p.wifi_online }
+    fn wifi_ip(p: Self) -> str { if p.wifi_online { "192.0.2.42" } else { "" } }
     fn cli_variant(mut p: Self, command: str, sender_timestamp: u32, mut prefs: meshblood.core.NodePrefs) -> Option<str> {
         // A board handler wins over the rescue builtin regardless of its reply text.
         if command == "ls UserData/handled" { return Option.Some("Unknown command") }
@@ -265,7 +268,7 @@ priv fn comp_fixture() -> meshblood.core.CompanionNode<MockRng, MockClock, meshb
     let platform = CompanionTestPlatform {
         now: 100u32, lat: 0.0f64, lon: 0.0f64, tx: 0i8, permissions: 0u8,
         adc_default: 2.5f32, adc_effective: 2.5f32, dynamic_prefs: "", dynamic_prefs_tx: 0i8,
-        dynamic_prefs_calls: 0u32, console: std.bytes.Bytes.new(), reboots: 0u32
+        dynamic_prefs_calls: 0u32, console: std.bytes.Bytes.new(), wifi_online: false, reboots: 0u32
     }
     let store = meshblood.core.CompanionDataStore.new("/identity", 0u64)
     let app = meshblood.core.CompanionMesh.new(move store, move fs, move serial, move listener, move platform)
@@ -350,7 +353,7 @@ test "companion: channels2 restores a 16-byte PSK and recomputes its hash" {
 test "companion: v14 device query runs through the serial poll" {
     let n = comp_fixture()
     n.host.role.chat.app.serial.rx = [meshblood.core.CMD_DEVICE_QUERY, 14u8]
-    n.r#loop()
+    let _ = n.r#loop([])
     let frame: [u8] = n.host.role.chat.app.serial.tx[0u64].view_of()
     assert frame.len() == 82u64
     assert comp_eq(frame[0u64..4u64], [13u8, 14u8, 50u8, 4u8])
@@ -498,7 +501,7 @@ test "companion: direct radio message queues a v3 frame and sends multipart ACK 
     // reuse a fixture key without creating production identities.
     comp_load_radio(mut n.radio, packet)
     n.host.role.pkt_free(move packet)
-    n.r#loop()
+    let _ = n.r#loop([])
     assert n.host.role.chat.app.offline_queue.len() == 1u64
     assert n.host.role.chat.app.listener.messages == 1u64
     assert n.host.role.chat.app.serial.tx[0u64][0u64] == meshblood.core.PUSH_CODE_LOG_RX_DATA
@@ -631,46 +634,129 @@ test "companion: region wire name and scope key are retained independently" {
     assert n.host.role.chat.app.serial.tx[1u64][32u64] == 5u8
 }
 
-test "companion: rescue echoes raw input, ignores LF and dispatches on CR" {
+test "companion: rescue echoes a CRLF batch before its reply" {
     let n = comp_fixture()
-    n.feed_rescue(std.bytes.of_str("board\r"))
+    let board = std.bytes.of_str("board\r\n")
+    let off = n.poll_rescue(board.view_of())
+    assert off.consumed == 0u64 && off.command.is_none()
     assert n.host.role.chat.app.platform.console.len() == 0u64
     n.host.role.chat.app.enter_cli_rescue()
     assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("========= CLI Rescue =========\r\n"))
     n.host.role.chat.app.platform.console.clear()
-    n.feed_rescue(std.bytes.of_str("ge\nt name"))
-    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("ge\nt name"))
-    n.feed_rescue([13u8, 10u8])
-    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("ge\nt name\r  > NONAME\r\n\n"))
-    n.host.role.chat.app.platform.console.clear()
-    n.feed_rescue([255u8, 13u8])
+    let poll = n.poll_rescue(board.view_of())
+    assert poll.consumed == board.len()
+    assert (poll.command ?? "") == "board"
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("board\r\n  Synthetic\r\n"))
+}
+
+test "companion: rescue keeps a mid-line CR across polls and ignores LF" {
+    let n = comp_fixture()
+    n.host.role.chat.app.rescue = true
+    let first = std.bytes.of_str("board\rge\nt name")
+    let partial = n.poll_rescue(first.view_of())
+    assert partial.consumed == first.len() && partial.command.is_none()
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), first.view_of())
+    let complete = n.poll_rescue([13u8, 10u8])
+    assert complete.consumed == 2u64
+    assert (complete.command ?? "") == "board\rget name"
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("board\rge\nt name\r\n  Error: unknown command\r\n"))
+}
+
+test "companion: rescue preserves raw non-UTF-8 echo" {
+    let n = comp_fixture()
+    n.host.role.chat.app.rescue = true
+    let poll = n.poll_rescue([255u8, 13u8])
+    assert poll.consumed == 2u64
     let expected = std.bytes.Bytes.new()
     expected.push_bytes([255u8, 13u8])
     expected.push_str("  Error: unknown command\r\n")
     assert comp_eq(n.host.role.chat.app.platform.console.view_of(), expected.view_of())
 }
 
-test "companion: a full rescue buffer echoes but replaces its last byte and resets" {
+test "companion: full rescue poll echoes the overwritten byte and leaves the suffix unread" {
     let n = comp_fixture()
+    n.host.role.chat.app.rescue = true
+    let b = std.bytes.Bytes.new()
+    // 78 bytes of command, followed by a byte that must be echoed but overwritten by the forced CR.
+    for k in 0u64..73u64 { b.push_byte(32u8) }
+    b.push_str("boardXboard\r")
+    let input = b.view_of()
+    let full = n.r#loop(input)
+    let consumed: u64 = full.consumed
+    assert consumed == 79u64
+    let command: str = full.command ?? ""
+    assert command.len() == 78u64
+    let expected = std.bytes.Bytes.new()
+    expected.push_bytes(input[0u64..consumed])
+    expected.push_str("  Synthetic\r\n")
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), expected.view_of())
+    let next = n.r#loop(input[consumed..input.len()])
+    assert next.consumed == 6u64
+    assert (next.command ?? "") == "board"
+    expected.push_str("board\r  Synthetic\r\n")
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), expected.view_of())
+}
+
+test "companion: a rescue poll dispatches only once for two CR-terminated inputs" {
+    let n = comp_fixture()
+    n.host.role.chat.app.rescue = true
+    let short = std.bytes.of_str("board\rget name\r")
+    let combined = n.poll_rescue(short.view_of())
+    assert combined.consumed == short.len()
+    assert (combined.command ?? "") == "board\rget name"
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("board\rget name\r  Error: unknown command\r\n"))
+    assert n.poll_rescue([]).command.is_none()
+    n.host.role.chat.app.platform.console.clear()
+    // If the first CR fills the buffer, the second command is still unread for the next poll.
+    let batch = std.bytes.Bytes.new()
+    for k in 0u64..73u64 { batch.push_byte(32u8) }
+    batch.push_str("board\rget name\r")
+    let input = batch.view_of()
+    let first = n.poll_rescue(input)
+    assert first.consumed == 79u64
+    let expect_first = std.bytes.Bytes.new()
+    expect_first.push_bytes(input[0u64..first.consumed])
+    expect_first.push_str("  Synthetic\r\n")
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), expect_first.view_of())
+    n.host.role.chat.app.platform.console.clear()
+    let next = n.poll_rescue(input[first.consumed..input.len()])
+    assert (next.command ?? "") == "get name"
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("get name\r  > NONAME\r\n"))
+}
+
+test "companion: dual-interface pass handles both inputs but rescue suspends framing" {
+    let n = comp_fixture()
+    let board = std.bytes.of_str("board\r\n")
+    n.host.role.chat.app.features.wifi_interface = true
+    n.host.role.chat.app.serial.rx = [meshblood.core.CMD_DEVICE_QUERY, 3u8]
+    assert n.r#loop(board.view_of()).consumed == 0u64
+    assert n.host.role.chat.app.serial.tx.len() == 1u64
+    assert n.host.role.chat.app.platform.console.len() == 0u64
+
+    n.host.role.chat.app.features.rescue_dual_interface = true
+    n.host.role.chat.app.serial.rx = [meshblood.core.CMD_DEVICE_QUERY, 3u8]
+    let dual = n.r#loop(board.view_of())
+    assert dual.consumed == board.len()
+    assert (dual.command ?? "") == "board"
+    assert n.host.role.chat.app.serial.tx.len() == 2u64
+    assert n.host.role.chat.app.serial.tx[1u64][0u64] == meshblood.core.RESP_CODE_DEVICE_INFO
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("board\r\n  Synthetic\r\n"))
+
     n.host.role.chat.app.enter_cli_rescue()
     n.host.role.chat.app.platform.console.clear()
-    let b = std.bytes.Bytes.new()
-    // upstream cli_command[80]: 78 characters fill bytes 0..77; the next byte (78) is
-    // replaced by the end-of-line CR and dispatches the 78 stored characters.
-    for k in 0u64..73u64 { b.push_byte(32u8) }
-    b.push_str("board")
-    n.feed_rescue(b.view_of())
-    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), b.view_of())
-    n.feed_rescue(std.bytes.of_str("Xboard\r"))
-    b.push_str("X  Synthetic\r\nboard\r  Synthetic\r\n")
-    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), b.view_of())
+    n.host.role.chat.app.serial.rx = [meshblood.core.CMD_DEVICE_QUERY, 3u8]
+    assert n.r#loop(board.view_of()).consumed == board.len()
+    assert n.host.role.chat.app.serial.tx.len() == 2u64 && n.host.role.chat.app.serial.rx.len() == 2u64
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("board\r\n  Synthetic\r\n"))
 }
 
 test "companion: rescue prioritizes handled board commands over filesystem builtins" {
     let n = comp_fixture()
     n.host.role.chat.app.enter_cli_rescue()
     n.host.role.chat.app.platform.console.clear()
-    n.feed_rescue(std.bytes.of_str(" ls UserData/handled\rzz|board\rnot-a-command\r"))
+    let _ = n.poll_rescue(std.bytes.of_str(" ls UserData/handled\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("zz|board\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("not-a-command\r"))
     assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str(
         " ls UserData/handled\r  Unknown command\r\nzz|board\r  zz|Synthetic\r\nnot-a-command\r  Error: unknown command\r\n"))
 }
@@ -683,7 +769,10 @@ test "companion: rescue lists UserData and ExtraFS with pinned line formatting" 
     comp_fs_put(mut n.host.role.chat.app.fs.extra, "/data/shared", [1u8, 2u8, 3u8])
     n.host.role.chat.app.enter_cli_rescue()
     n.host.role.chat.app.platform.console.clear()
-    n.feed_rescue(std.bytes.of_str("ls UserData/data\rls ExtraFS/data\rls UserData/\rls /data\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("ls UserData/data\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("ls ExtraFS/data\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("ls UserData/\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("ls /data\r"))
     let expected: str = "ls UserData/data\rListing files in /data\n[dir]  UserData/data/nested\n[file] UserData/data/shared (2 bytes)\nls ExtraFS/data\rListing files in /data\n[dir]  ExtraFS/data/sub\n[file] ExtraFS/data/shared (3 bytes)\nls UserData/\rListing files in /\n[dir]  UserData//data\n[dir]  ExtraFS//data\nls /data\rListing files in /data\n[dir]  UserData/data/nested\n[file] UserData/data/shared (2 bytes)\n"
     assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str(expected))
 }
@@ -695,12 +784,21 @@ test "companion: rescue cats and removes files on both volumes independently" {
     comp_fs_put(mut n.host.role.chat.app.fs.extra, "/empty", [])
     n.host.role.chat.app.enter_cli_rescue()
     n.host.role.chat.app.platform.console.clear()
-    n.feed_rescue(std.bytes.of_str("cat UserData/shared\rcat ExtraFS/shared\rcat ExtraFS/empty\rcat ExtraFS/missing\rcat /shared\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("cat UserData/shared\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("cat ExtraFS/shared\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("cat ExtraFS/empty\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("cat ExtraFS/missing\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("cat /shared\r"))
     assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str(
         "cat UserData/shared\r00ABFF\ncat ExtraFS/shared\rDEAD\ncat ExtraFS/empty\r\ncat ExtraFS/missing\rcat /shared\rInvalid path provided, must start with UserData/ or ExtraFS/\r\n"))
     n.host.role.chat.app.platform.console.clear()
     // upstream rm accepts an unqualified path (primary volume) as well as the prefixes
-    n.feed_rescue(std.bytes.of_str("rm ExtraFS/shared\rrm ExtraFS/shared\rrm /shared\rrm /shared\rrm /\rrm \r"))
+    let _ = n.poll_rescue(std.bytes.of_str("rm ExtraFS/shared\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("rm ExtraFS/shared\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("rm /shared\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("rm /shared\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("rm /\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("rm \r"))
     assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str(
         "rm ExtraFS/shared\rFile removed\r\nrm ExtraFS/shared\rFailed to remove file\r\nrm /shared\rFile removed\r\nrm /shared\rFailed to remove file\r\nrm /\rInvalid path provided\r\nrm \rInvalid path provided\r\n"))
     assert !n.host.role.chat.app.fs.exists("/shared")
@@ -721,7 +819,7 @@ test "companion: rescue rebuild preserves live state but erase leaves both volum
     assert n.host.role.chat.app.handle_cli("set name Saved", 0u32) == "OK"
     n.host.role.chat.app.enter_cli_rescue()
     n.host.role.chat.app.platform.console.clear()
-    n.feed_rescue(std.bytes.of_str("rebuild\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("rebuild\r"))
     assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("rebuild\r  > erase and rebuild done\r\n"))
     let id = meshblood.core.LocalIdentity.new()
     assert n.host.role.chat.app.store.load_main_identity(mut n.host.role.chat.app.fs, mut id)
@@ -737,24 +835,197 @@ test "companion: rescue rebuild preserves live state but erase leaves both volum
     assert !n.host.role.chat.app.fs.exists("/old") && n.host.role.chat.app.fs.extra.len() == 0u64
     n.host.role.chat.app.platform.console.clear()
     n.host.role.chat.app.fs.format_ok = false
-    n.feed_rescue(std.bytes.of_str("erase\rrebuild\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("erase\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("rebuild\r"))
     assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("erase\r  Error: erase failed\r\nrebuild\r  Error: erase failed\r\n"))
     assert n.host.role.chat.app.fs.exists("/contacts3")
     n.host.role.chat.app.platform.console.clear()
     n.host.role.chat.app.fs.format_ok = true
     comp_fs_put(mut n.host.role.chat.app.fs.extra, "/old", [2u8])
-    n.feed_rescue(std.bytes.of_str("erase\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("erase\r"))
     assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("erase\r  > erase done\r\n"))
     assert n.host.role.chat.app.fs.files.len() == 0u64 && n.host.role.chat.app.fs.extra.len() == 0u64
 }
 
-test "companion: rescue reboot stops before consuming more bytes" {
+test "companion: rescue reboot only runs when it is the complete polled command" {
     let n = comp_fixture()
     n.host.role.chat.app.enter_cli_rescue()
     n.host.role.chat.app.platform.console.clear()
-    n.feed_rescue(std.bytes.of_str("reboot\rboard\r"))
+    let _ = n.poll_rescue(std.bytes.of_str("reboot\rboard\r"))
+    assert n.host.role.chat.app.platform.reboots == 0u32
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("reboot\rboard\r  Error: unknown command\r\n"))
+    n.host.role.chat.app.platform.console.clear()
+    let done = n.poll_rescue(std.bytes.of_str("reboot\r\n"))
+    assert (done.command ?? "") == "reboot"
     assert n.host.role.chat.app.platform.reboots == 1u32
-    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("reboot\r"))
+    assert comp_eq(n.host.role.chat.app.platform.console.view_of(), std.bytes.of_str("reboot\r\n"))
+}
+
+test "companion: optional CLI groups are disabled by default" {
+    let n = comp_fixture()
+    assert n.host.role.chat.app.handle_cli("get buzzer", 0u32) == "Unknown command"
+    assert n.host.role.chat.app.handle_cli("set buzzer off", 0u32) == "Unknown command"
+    assert n.host.role.chat.app.handle_cli("get wifi.status", 0u32) == "Unknown command"
+    assert n.host.role.chat.app.handle_cli("set wifi.ssid TestNetwork", 0u32) == "Unknown command"
+    assert n.host.role.chat.app.handle_cli("get ui.show_clock", 0u32) == "Unknown command"
+    assert n.host.role.chat.app.handle_cli("set ui.show_clock 1", 0u32) == "Unknown command"
+    assert !n.host.role.chat.app.fs.exists("/prefs.json")
+}
+
+test "companion: buzzer CLI replies and persists quiet mode when enabled" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.pin_buzzer = true
+    assert n.host.role.chat.app.handle_cli("get buzzer", 0u32) == "> on"
+    assert n.host.role.chat.app.handle_cli("set buzzer maybe", 0u32) == "Error: state must be on or off"
+    assert !n.host.role.chat.app.fs.exists("/prefs.json")
+    assert n.host.role.chat.app.handle_cli("set buzzer off", 0u32) == "OK"
+    assert n.host.role.chat.app.handle_cli("get buzzer", 0u32) == "> off"
+    let saved = meshblood.core.NodePrefs.new()
+    assert meshblood.core.CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut saved)
+    assert saved.companion.buzzer_quiet == 1u8
+    assert n.host.role.chat.app.handle_cli("set buzzer on", 0u32) == "OK"
+    assert n.host.role.chat.app.handle_cli("get buzzer", 0u32) == "> on"
+    assert meshblood.core.CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut saved)
+    assert saved.companion.buzzer_quiet == 0u8
+}
+
+test "companion: WiFi CLI truncates, persists and clears credentials" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.wifi_interface = true
+    assert n.host.role.chat.app.handle_cli("get wifi.ssid", 0u32) == "> (not set)"
+    assert n.host.role.chat.app.handle_cli("get wifi.pwd", 0u32) == "> "
+    let ssid: str = "123456789012345678901234567890AB"
+    let pwd: str = "0123456789012345678901234567890123456789012345678901234567890ab"
+    assert n.host.role.chat.app.handle_cli("set wifi.ssid ${ssid}DROP", 0u32) == "> wifi.ssid is now $ssid (set wifi.pwd too, then reboot)"
+    assert n.host.role.chat.app.handle_cli("set wifi.pwd ${pwd}DROP", 0u32) == "> wifi.pwd updated (reboot to apply)"
+    assert n.host.role.chat.app.handle_cli("get wifi.ssid", 0u32) == "> $ssid"
+    assert n.host.role.chat.app.handle_cli("get wifi.pwd", 0u32) == "> $pwd"
+    assert n.host.role.chat.app.prefs.wifi.wifi_ssid[32u64] == 0u8
+    assert n.host.role.chat.app.prefs.wifi.wifi_pwd[63u64] == 0u8
+    let saved = meshblood.core.NodePrefs.new()
+    assert meshblood.core.CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut saved)
+    assert saved.wifi.get_wifi_ssid() == ssid
+    assert comp_eq(saved.wifi.wifi_pwd[0u64..63u64], std.bytes.of_str(pwd))
+    assert n.host.role.chat.app.handle_cli("set wifi.clear ", 0u32) == "Unknown command"
+    assert n.host.role.chat.app.handle_cli("set wifi.clear", 0u32) == "> wifi config cleared (reboot to apply)"
+    assert n.host.role.chat.app.handle_cli("get wifi.ssid", 0u32) == "> (not set)"
+    assert n.host.role.chat.app.handle_cli("get wifi.pwd", 0u32) == "> "
+    let cleared = meshblood.core.NodePrefs.new()
+    assert meshblood.core.CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut cleared)
+    assert cleared.wifi.wifi_ssid[0u64] == 0u8 && cleared.wifi.wifi_pwd[0u64] == 0u8
+}
+
+test "companion: WiFi CLI uses atoi and reports platform status and IP" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.wifi_interface = true
+    assert n.host.role.chat.app.handle_cli("get wifi.enabled", 0u32) == "> 1"
+    assert n.host.role.chat.app.handle_cli("set wifi.enabled invalid", 0u32) == "> wifi.enabled is now 0 (reboot to apply)"
+    assert n.host.role.chat.app.handle_cli("get wifi.enabled", 0u32) == "> 0"
+    let saved = meshblood.core.NodePrefs.new()
+    assert meshblood.core.CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut saved)
+    assert saved.wifi.wifi_enabled == 0u8
+    assert n.host.role.chat.app.handle_cli("set wifi.enabled  -2suffix", 0u32) == "> wifi.enabled is now 1 (reboot to apply)"
+    assert n.host.role.chat.app.handle_cli("get wifi.enabled", 0u32) == "> 1"
+    assert meshblood.core.CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut saved)
+    assert saved.wifi.wifi_enabled == 1u8
+    assert n.host.role.chat.app.handle_cli("get wifi.status", 0u32) == "> disconnected"
+    assert n.host.role.chat.app.handle_cli("get wifi.ip", 0u32) == "> (not connected)"
+    n.host.role.chat.app.platform.wifi_online = true
+    assert n.host.role.chat.app.handle_cli("get wifi.status", 0u32) == "> connected"
+    assert n.host.role.chat.app.handle_cli("get wifi.ip", 0u32) == "> 192.0.2.42"
+}
+
+test "companion: display CLI reports and persists UI prefs" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.display_class = true
+    assert n.host.role.chat.app.handle_cli("set ui.show_clock  -9suffix", 0u32) == "> now 1"
+    assert n.host.role.chat.app.handle_cli("set ui.auto_off_delay25", 0u32) == "> now 25 seconds"
+    assert n.host.role.chat.app.handle_cli("set ui.backlight_on_keys 256", 0u32) == "> now 0"
+    assert n.host.role.chat.app.handle_cli("set ui.backlight_on_msgs 2", 0u32) == "> now 2"
+    assert n.host.role.chat.app.handle_cli("set ui.auto_off_blank 3", 0u32) == "> now 3"
+    assert n.host.role.chat.app.handle_cli("set ui.auto_off_keep_msgs 4", 0u32) == "> now 4"
+    assert n.host.role.chat.app.handle_cli("set ui.max_partial 5", 0u32) == "> now 5 (applied at next screen wakeup)"
+    assert n.host.role.chat.app.handle_cli("set ui.nd_name 6", 0u32) == "> ui.nd_name is now 6"
+    assert n.host.role.chat.app.handle_cli("get ui.show_clock", 0u32) == "> 1"
+    assert n.host.role.chat.app.handle_cli("get ui.auto_off_delay extra", 0u32) == "> 25 seconds"
+    assert n.host.role.chat.app.handle_cli("get ui.backlight_on_keys", 0u32) == "> 0"
+    assert n.host.role.chat.app.handle_cli("get ui.backlight_on_msgs", 0u32) == "> 2"
+    assert n.host.role.chat.app.handle_cli("get ui.auto_off_blank", 0u32) == "> 3"
+    assert n.host.role.chat.app.handle_cli("get ui.auto_off_keep_msgs", 0u32) == "> 4"
+    assert n.host.role.chat.app.handle_cli("get ui.max_partial", 0u32) == "> 5"
+    assert n.host.role.chat.app.handle_cli("get ui.nd_name", 0u32) == "> 6"
+    let saved = meshblood.core.NodePrefs.new()
+    assert meshblood.core.CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut saved)
+    assert saved.ui.ui_show_clock == 1u8 && saved.ui.ui_auto_off_delay == 25u32
+    assert saved.ui.ui_backlight_on_keys == 0u8 && saved.ui.ui_backlight_on_msgs == 2u8
+    assert saved.ui.ui_auto_off_blank == 3u8 && saved.ui.ui_auto_off_keep_msgs == 4u8
+    assert saved.ui.ui_max_partial == 5u8 && saved.ui.ui_nd_name == 6u8
+}
+
+test "companion: display backlight CLI distinguishes seconds, always on and disabled" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.display_class = true
+    assert n.host.role.chat.app.handle_cli("set ui.backlight_delay 0", 0u32) == "> now 0 seconds"
+    assert n.host.role.chat.app.handle_cli("get ui.backlight_delay", 0u32) == "> 0 seconds"
+    assert n.host.role.chat.app.handle_cli("set ui.backlight_delay -1", 0u32) == "> now always on (-1)"
+    assert n.host.role.chat.app.handle_cli("get ui.backlight_delay", 0u32) == "> always on (-1)"
+    assert n.host.role.chat.app.handle_cli("set ui.backlight_delay -2", 0u32) == "> now disabled (<-1)"
+    assert n.host.role.chat.app.handle_cli("get ui.backlight_delay", 0u32) == "> disabled (<-1)"
+    let saved = meshblood.core.NodePrefs.new()
+    assert meshblood.core.CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut saved)
+    assert saved.ui.ui_backlight_delay == -2i32
+}
+
+test "companion: display GPS action skips spaces and accepts the upstream prefixes" {
+    let n = comp_fixture()
+    n.host.role.chat.app.features.display_class = true
+    assert n.host.role.chat.app.handle_cli("set ui.gps_action   once-more", 0u32) == "> now once"
+    assert n.host.role.chat.app.handle_cli("get ui.gps_action", 0u32) == "> once"
+    assert n.host.role.chat.app.handle_cli("set ui.gps_action\tonce", 0u32) == "> now toggle"
+    assert n.host.role.chat.app.handle_cli("set ui.gps_action trigger-extra", 0u32) == "> now once"
+    assert n.host.role.chat.app.handle_cli("set ui.gps_action toggle", 0u32) == "> now toggle"
+    assert n.host.role.chat.app.handle_cli("get ui.gps_action", 0u32) == "> toggle"
+    assert n.host.role.chat.app.handle_cli("set ui.gps_action 10", 0u32) == "> now once"
+    let saved = meshblood.core.NodePrefs.new()
+    assert meshblood.core.CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut saved)
+    assert saved.ui.ui_gps_action == 1u8
+}
+
+test "companion: begin derives the build default flood scope on empty storage" {
+    let n = comp_fixture()
+    n.host.role.chat.app.default_flood_scope_name = "workshop"
+    n.begin("Synthetic")
+    let store = meshblood.core.TransportKeyStore.new()
+    let expected = store.get_auto_key_for(0u16, std.bytes.of_str("#workshop"))
+    assert comp_eq(n.host.role.chat.app.prefs.companion.default_scope_name[0u64..8u64], std.bytes.of_str("workshop"))
+    assert n.host.role.chat.app.prefs.companion.default_scope_name[8u64] == 0u8
+    assert comp_eq(n.host.role.chat.app.prefs.companion.default_scope_key, expected.key)
+    assert !n.host.role.chat.app.fs.exists("/prefs.json")
+}
+
+test "companion: begin loads a saved flood scope over the build default" {
+    let first = comp_fixture()
+    first.host.role.chat.app.default_flood_scope_name = "saved"
+    first.begin("Synthetic")
+    assert first.host.role.chat.app.handle_cli("set name Saved", 0u32) == "OK"
+    let image = first.host.role.chat.app.fs.read_whole_file("/prefs.json", false) ?? []
+    assert !image.is_empty()
+    let n = comp_fixture()
+    assert n.host.role.chat.app.fs.write_file("/prefs.json", image.view_of())
+    n.host.role.chat.app.default_flood_scope_name = "other-build"
+    n.begin("Synthetic")
+    let store = meshblood.core.TransportKeyStore.new()
+    let expected = store.get_auto_key_for(0u16, std.bytes.of_str("#saved"))
+    assert comp_eq(n.host.role.chat.app.prefs.companion.default_scope_name[0u64..5u64], std.bytes.of_str("saved"))
+    assert n.host.role.chat.app.prefs.companion.default_scope_name[5u64] == 0u8
+    assert comp_eq(n.host.role.chat.app.prefs.companion.default_scope_key, expected.key)
+}
+
+test "companion: begin leaves flood scope empty without a build default" {
+    let n = comp_fixture()
+    n.begin("Synthetic")
+    assert comp_eq(n.host.role.chat.app.prefs.companion.default_scope_name, [0u8; 31])
+    assert comp_eq(n.host.role.chat.app.prefs.companion.default_scope_key, [0u8; 16])
 }
 
 test "companion: secondary FS migration moves contacts out and legacy prefs back" {

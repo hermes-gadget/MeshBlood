@@ -1,7 +1,7 @@
 // MeshBlood translation of the upstream simple_room_server application role:
 // examples/simple_room_server/MyMesh.h and MyMesh.cpp at
 // 0ec908371c9e3e6c9244edff323990cfcf794a88 (read-only).
-// Contract: docs/contract-drafts/slice20.md.
+// Contract: docs/core-translation.md (slice 20 and controller updates).
 //
 // Upstream MyMesh is at once a mesh::Mesh subclass (the role hooks), the
 // CommonCLICallbacks implementation and the owner of the room's posts, ACL,
@@ -22,9 +22,12 @@
 //    identical value is computed in filter_recv_flood_packet for flood packets and
 //    cleared on entry to the direct-packet hooks.
 //
-// Arduino main.cpp (identity load, serial console, display/ethernet), the
-// physical filesystems and sensor initialisation are platform bindings or build-gated
-// regions. The role calls the board's dynamic prefs seam at begin.
+// RoomConsole owns the local CLI from main.cpp using the shared EthernetCLI.h policy.
+// The board driver calls poll_serial with currently available bytes (retire only the
+// returned prefix), then poll_ethernet, before the mesh loop. Pass role, mesh and Dispatcher
+// siblings; the console calls the role's flushing handle_command. UART/Ethernet setup,
+// W5100S/SPI/DHCP task, identity boot, display and sensor/filesystem bindings stay M5/M6.
+// The role calls the board's dynamic prefs seam at begin.
 //
 // The role uses SHA-256 for ACK hashes and pushes, and Mesh.create_* for signed
 // adverts, encrypted datagrams and transport scope codes; the M5 crypto
@@ -2802,4 +2805,97 @@ pub fn RoomMesh.set_tx_power<F: meshblood.core.FileStore + RoomFileOps, B: RoomB
 pub fn RoomMesh.set_rx_boosted_gain<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats>(
     mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, enable: bool) -> bool {
     r.radio_driver.set_rx_boosted_gain_mode(enable)
+}
+
+// ── main.cpp console driver ──────────────────────────────────────────────────
+
+// MAX_POST_TEXT_LEN + 1 in both upstream command buffers.
+pub struct RoomConsole {
+    priv command: [u8; 152],
+    priv ethernet_command: [u8; 152],
+    pub ethernet_enabled: bool,
+    // The platform listener must bind this same port when Ethernet is enabled.
+    pub ethernet_port: u16,
+}
+
+pub fn RoomConsole.new() -> RoomConsole {
+    RoomConsole {
+        command: [0u8; 152], ethernet_command: [0u8; 152],
+        ethernet_enabled: false, ethernet_port: 23u16,
+    }
+}
+
+// One serial pass over the currently available input. The caller retires only
+// the consumed prefix; echo is returned as bytes and can precede dispatch.
+pub fn RoomConsole.read(mut c: RoomConsole, input: [u8]) -> RoleConsoleRead {
+    let limit: u64 = c.command.len() - 1u64
+    let len: u64 = room_c_byte_len(c.command)
+    if len >= c.command.len() {
+        c.command[0u64] = 0u8
+        len = 0u64
+    }
+    let consumed: u64 = 0u64
+    let echo: Vec<u8> = []
+    while consumed < input.len() && len < limit {
+        let b: u8 = input[consumed]
+        consumed += 1u64
+        if b != 10u8 {
+            c.command[len] = b
+            len += 1u64
+            c.command[len] = 0u8
+        }
+        echo.push(b)
+    }
+    if len == limit {
+        c.command[limit - 1u64] = 13u8
+        c.command[limit] = 0u8
+    }
+    let command: Option<str> = Option.None
+    if len > 0u64 && c.command[len - 1u64] == 13u8 {
+        c.command[len - 1u64] = 0u8
+        command = role_console_command(c.command)
+        c.command[0u64] = 0u8
+    }
+    RoleConsoleRead { consumed: consumed, echo: echo, command: command }
+}
+
+priv fn RoomConsole.route_command<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables + RoomTables, E: RoleConsoleEthernet>(
+    c: RoomConsole, mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher,
+    eth: E, command: str) -> Vec<u8> {
+    if c.ethernet_enabled {
+        if role_console_ethernet_command(eth, c.ethernet_port, command) is .Some(reply) {
+            return role_console_reply_line(reply)
+        }
+    }
+    let reply: str = RoomMesh.handle_command(mut r, mut m, mut d, 0u32, command)
+    role_console_reply_line(reply)
+}
+
+// Write serial echo (including any pre-dispatch newline) before calling the role.
+// Ethernet is only borrowed here: eth.status never writes to the Ethernet client.
+pub fn RoomConsole.poll_serial<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables + RoomTables, E: RoleConsoleEthernet, O: RoleConsoleSerial>(
+    mut c: RoomConsole, mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher,
+    mut serial: O, eth: E, input: [u8]) -> u64 {
+    let frame = RoomConsole.read(mut c, input)
+    if frame.echo.len() > 0u64 { serial.console_write(frame.echo.view_of()) }
+    if frame.command is .Some(command) {
+        let line = RoomConsole.route_command(c, mut r, mut m, mut d, eth, command)
+        if line.len() > 0u64 { serial.console_write(line.view_of()) }
+    }
+    frame.consumed
+}
+
+// A true result means a line was framed; its reply (if any) went only to the client.
+pub fn RoomConsole.poll_ethernet<F: meshblood.core.FileStore + RoomFileOps, B: RoomBoard + meshblood.core.CliBoard + meshblood.core.StatsBoard, S: RoomSensors + meshblood.core.CliSensors, K: meshblood.core.RtcClock + meshblood.core.CliClock, G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager + meshblood.core.OutboundTotal, A: meshblood.core.AirtimeEstimator, D: RoomRadioDriver + meshblood.core.RadioDriverStats, T: meshblood.core.MeshTables + RoomTables, E: RoleConsoleEthernet, O: RoleConsoleSerial>(
+    mut c: RoomConsole, mut r: RoomMesh<F, B, S, K, G, C, M, A, D>, mut m: meshblood.core.Mesh<T>, mut d: meshblood.core.Dispatcher,
+    mut serial: O, mut eth: E) -> bool {
+    if !c.ethernet_enabled { return false }
+    role_console_ethernet_maintain(mut eth, mut serial, "MeshCore Room Server CLI")
+    if !role_console_ethernet_read(mut eth, mut c.ethernet_command) { return false }
+    if role_console_command(c.ethernet_command) is .Some(command) {
+        let line = RoomConsole.route_command(c, mut r, mut m, mut d, eth, command)
+        if line.len() > 0u64 { eth.client_write(line.view_of()) }
+    }
+    c.ethernet_command[0u64] = 0u8
+    true
 }

@@ -142,6 +142,8 @@ pub trait CompanionPlatform {
     fn adc_multiplier(mut p: Self, multiplier: f32) -> bool;
     // The effective board value (including its default), or 0 for unsupported.
     fn get_adc_multiplier(p: Self) -> f32;
+    fn wifi_connected(p: Self) -> bool;
+    fn wifi_ip(p: Self) -> str;
     fn cli_variant(mut p: Self, command: str, sender_timestamp: u32, mut prefs: meshblood.core.NodePrefs) -> Option<str>;
     fn reboot_device(mut p: Self);
     fn power_off_device(mut p: Self);
@@ -174,6 +176,23 @@ impl meshblood.core.RtcClock for CompanionEpoch {
     fn get_current_time(mut k: Self) -> u32 { k.now }
 }
 
+// Blood has no preprocessor; the platform selects the upstream build flags here.
+@derive(Copy)
+pub struct CompanionFeatures {
+    pub pin_buzzer: bool,
+    pub wifi_interface: bool,
+    pub display_class: bool,
+    // ENABLE_WIFI_INTERFACE && RP2040_PLATFORM && !ENABLE_USB_INTERFACE.
+    pub rescue_dual_interface: bool
+}
+
+pub struct CompanionRescuePoll {
+    // The consumed prefix was echoed; the caller retains anything beyond it.
+    pub consumed: u64,
+    // The line passed to dispatch, before app-command trimming or xx| handling.
+    pub command: Option<str>
+}
+
 pub struct CompanionMesh<F: meshblood.core.FileStore + CompanionFileOps + Discard, Q: meshblood.core.BaseSerialInterface + Discard, L: meshblood.core.MeshEventListener + Discard, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks + Discard> {
     pub store: CompanionDataStore,
     pub fs: F,
@@ -182,6 +201,9 @@ pub struct CompanionMesh<F: meshblood.core.FileStore + CompanionFileOps + Discar
     pub listen: bool,
     pub platform: P,
     pub prefs: meshblood.core.NodePrefs,
+    pub features: CompanionFeatures,
+    // DEFAULT_FLOOD_SCOPE_NAME; empty means the build supplies no default.
+    pub default_flood_scope_name: str,
     pub repeat_ranges: Vec<CompanionFrequencyRange>,
     pub app_target_ver: u8,
     pub active_ble_pin: u32,
@@ -203,7 +225,6 @@ pub struct CompanionMesh<F: meshblood.core.FileStore + CompanionFileOps + Discar
     pub iter_latest: u32,
     pub rescue: bool,
     pub rescue_line: [u8; 80],
-    rescue_len: u64,
     pub signing: bool,
     pub sign_data: Vec<u8>,
     // Staged only for a synchronous BaseChatMesh hook. Never a second roster.
@@ -242,7 +263,9 @@ pub fn companion_default_prefs() -> meshblood.core.NodePrefs {
 pub fn CompanionMesh.new<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(move store: CompanionDataStore, move fs: F, move serial: Q, move listener: L, move platform: P) -> CompanionMesh<F, Q, L, P> {
     CompanionMesh {
         store: store, fs: fs, serial: serial, listener: listener, listen: true, platform: platform,
-        prefs: companion_default_prefs(), repeat_ranges: [
+        prefs: companion_default_prefs(),
+        features: CompanionFeatures { pin_buzzer: false, wifi_interface: false, display_class: false, rescue_dual_interface: false },
+        default_flood_scope_name: "", repeat_ranges: [
             CompanionFrequencyRange { lo: 433000u32, hi: 433000u32 },
             CompanionFrequencyRange { lo: 869495u32, hi: 869495u32 },
             CompanionFrequencyRange { lo: 918000u32, hi: 918000u32 }
@@ -252,7 +275,7 @@ pub fn CompanionMesh.new<F: meshblood.core.FileStore + CompanionFileOps, Q: mesh
         pending_telemetry: 0u32, pending_discovery: 0u32, pending_req: 0u32,
         expected: [CompanionAck { tag: 0u32, sent_ms: 0u32, dst: meshblood.core.Identity.new() }; 8], next_ack: 0u64,
         advert_paths: [], iter_started: false, iter_next: 0u64, iter_since: 0u32, iter_latest: 0u32,
-        rescue: false, rescue_line: [0u8; 80], rescue_len: 0u64, signing: false, sign_data: [],
+        rescue: false, rescue_line: [0u8; 80], signing: false, sign_data: [],
         callback_contact: meshblood.core.ContactInfo.new(),
         callback_channel: meshblood.core.ChannelDetails.new(), callback_channel_idx: 255u8, ack_contact_idx: -1i64,
         ack_is_connection: false, activity: false, start_keep_alive: 0u16,
@@ -499,7 +522,6 @@ priv fn CompanionMesh.dispatch_cli<F: meshblood.core.FileStore + CompanionFileOp
         a.platform.power_off_device()
         return CompanionCliOutcome.Stop
     }
-    if cmd == "get name" { return CompanionCliOutcome.Reply("> ${companion_text(a.prefs.node_name)}") }
     if cmd.starts_with("set name ") {
         let name: str = cmd[9u64..cmd.len()]
         if !meshblood.core.AdvertDataParser.is_valid_name(name) { return CompanionCliOutcome.Reply("Error, bad chars") }
@@ -508,11 +530,30 @@ priv fn CompanionMesh.dispatch_cli<F: meshblood.core.FileStore + CompanionFileOp
         a.save_prefs()
         return CompanionCliOutcome.Reply("OK")
     }
-    if cmd == "board" { return CompanionCliOutcome.Reply(a.platform.manufacturer()) }
-    if cmd == "ver" { return CompanionCliOutcome.Reply("${COMPANION_FIRMWARE_VERSION} (Build: ${COMPANION_FIRMWARE_DATE})") }
-    if cmd == "get ble.name" {
-        if a.prefs.companion.ble_name[0u64] == 0u8 { return CompanionCliOutcome.Reply("> MeshCore-${companion_text(a.prefs.node_name)}") }
-        return CompanionCliOutcome.Reply("> ${companion_text(a.prefs.companion.ble_name)}")
+    if cmd == "get name" { return CompanionCliOutcome.Reply("> ${companion_text(a.prefs.node_name)}") }
+    if a.features.pin_buzzer {
+        if cmd == "get buzzer" {
+            return CompanionCliOutcome.Reply(if a.prefs.companion.buzzer_quiet != 0u8 { "> off" } else { "> on" })
+        }
+        if cmd.starts_with("set buzzer ") {
+            let value: str = cmd[11u64..cmd.len()]
+            if value != "on" && value != "off" { return CompanionCliOutcome.Reply("Error: state must be on or off") }
+            a.prefs.companion.buzzer_quiet = if value == "off" { 1u8 } else { 0u8 }
+            a.save_prefs()
+            return CompanionCliOutcome.Reply("OK")
+        }
+    }
+    if cmd.starts_with("set pin ") {
+        let pin: u32 = (std.num.parse_i64(cmd[8u64..cmd.len()]) ?? 0i64).to_u32()
+        a.prefs.companion.ble_pin = pin
+        a.save_prefs()
+        let digits: str = "$pin"
+        let b = std.bytes.Bytes.new()
+        b.push_str("> pin is now ")
+        let pad: u64 = std.num.min(digits.len(), 6u64)
+        for i in pad..6u64 { b.push_byte(48u8) }
+        b.push_str(digits)
+        return CompanionCliOutcome.Reply(b.to_str() ?? "")
     }
     if cmd == "set ble.name" {
         a.prefs.companion.ble_name = [0u8; 32]
@@ -527,23 +568,15 @@ priv fn CompanionMesh.dispatch_cli<F: meshblood.core.FileStore + CompanionFileOp
         a.save_prefs()
         return CompanionCliOutcome.Reply("> BLE name is now ${companion_text(a.prefs.companion.ble_name)} (reboot to apply)")
     }
-    if cmd.starts_with("set pin ") {
-        let pin: u32 = (std.num.parse_i64(cmd[8u64..cmd.len()]) ?? 0i64).to_u32()
-        a.prefs.companion.ble_pin = pin
-        a.save_prefs()
-        let digits: str = "$pin"
-        let b = std.bytes.Bytes.new()
-        b.push_str("> pin is now ")
-        let pad: u64 = std.num.min(digits.len(), 6u64)
-        for i in pad..6u64 { b.push_byte(48u8) }
-        b.push_str(digits)
-        return CompanionCliOutcome.Reply(b.to_str() ?? "")
+    if cmd == "get ble.name" {
+        if a.prefs.companion.ble_name[0u64] == 0u8 { return CompanionCliOutcome.Reply("> MeshCore-${companion_text(a.prefs.node_name)}") }
+        return CompanionCliOutcome.Reply("> ${companion_text(a.prefs.companion.ble_name)}")
     }
-    if cmd == "get adc.multiplier" {
-        let v: f32 = a.platform.get_adc_multiplier()
-        if v == 0.0f32 { return CompanionCliOutcome.Reply("Error: unsupported") }
-        return CompanionCliOutcome.Reply(companion_adc_reply("> ", v))
+    if a.features.wifi_interface && a.dispatch_wifi_cli(cmd) is .Some(reply) {
+        return CompanionCliOutcome.Reply(reply.clone())
     }
+    if cmd == "board" { return CompanionCliOutcome.Reply(a.platform.manufacturer()) }
+    if cmd == "ver" { return CompanionCliOutcome.Reply("${COMPANION_FIRMWARE_VERSION} (Build: ${COMPANION_FIRMWARE_DATE})") }
     if cmd.starts_with("set adc.multiplier ") {
         let v: f32 = (std.num.parse_f64(cmd[19u64..cmd.len()]) ?? 0.0f64).to_f32()
         if v < 0.0f32 || v > 10.0f32 { return CompanionCliOutcome.Reply("Error, must be from 0 to 10") }
@@ -553,6 +586,12 @@ priv fn CompanionMesh.dispatch_cli<F: meshblood.core.FileStore + CompanionFileOp
         if v == 0.0f32 { return CompanionCliOutcome.Reply("OK - using default board multiplier") }
         return CompanionCliOutcome.Reply(companion_adc_reply("OK - multiplier set to ", v))
     }
+    if cmd == "get adc.multiplier" {
+        let v: f32 = a.platform.get_adc_multiplier()
+        if v == 0.0f32 { return CompanionCliOutcome.Reply("Error: unsupported") }
+        return CompanionCliOutcome.Reply(companion_adc_reply("> ", v))
+    }
+    if cmd == "get tz.offset" { return CompanionCliOutcome.Reply(companion_timezone_reply(a.prefs.companion.tz_offset)) }
     if cmd.starts_with("set tz.offset ") {
         let v: f32 = (std.num.parse_f64(cmd[14u64..cmd.len()]) ?? 0.0f64).to_f32()
         if v < -12.0f32 || v > 14.0f32 { return CompanionCliOutcome.Reply("Error, must be from -12 to +14") }
@@ -560,8 +599,129 @@ priv fn CompanionMesh.dispatch_cli<F: meshblood.core.FileStore + CompanionFileOp
         a.save_prefs()
         return CompanionCliOutcome.Reply("OK")
     }
-    if cmd == "get tz.offset" { return CompanionCliOutcome.Reply(companion_timezone_reply(a.prefs.companion.tz_offset)) }
+    if a.features.display_class && a.dispatch_ui_cli(cmd) is .Some(reply) {
+        return CompanionCliOutcome.Reply(reply.clone())
+    }
     CompanionCliOutcome.Unhandled
+}
+
+priv fn CompanionMesh.dispatch_wifi_cli<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut a: CompanionMesh<F, Q, L, P>, cmd: str) -> Option<str> {
+    if cmd.starts_with("set wifi.ssid ") {
+        let value = std.bytes.of_str(cmd[14u64..cmd.len()])
+        companion_set_name(mut a.prefs.wifi.wifi_ssid, value.view_of())
+        a.save_prefs()
+        return Option.Some("> wifi.ssid is now ${companion_text(a.prefs.wifi.wifi_ssid)} (set wifi.pwd too, then reboot)")
+    }
+    if cmd.starts_with("set wifi.pwd ") {
+        let value = std.bytes.of_str(cmd[13u64..cmd.len()])
+        companion_set_name(mut a.prefs.wifi.wifi_pwd, value.view_of())
+        a.save_prefs()
+        return Option.Some("> wifi.pwd updated (reboot to apply)")
+    }
+    if cmd == "get wifi.pwd" { return Option.Some("> ${companion_text(a.prefs.wifi.wifi_pwd)}") }
+    if cmd == "set wifi.clear" {
+        a.prefs.wifi.wifi_ssid[0u64] = 0u8
+        a.prefs.wifi.wifi_pwd[0u64] = 0u8
+        a.save_prefs()
+        return Option.Some("> wifi config cleared (reboot to apply)")
+    }
+    if cmd == "get wifi.ssid" {
+        let ssid: str = a.prefs.wifi.get_wifi_ssid()
+        if ssid.is_empty() { return Option.Some("> (not set)") }
+        return Option.Some("> $ssid")
+    }
+    if cmd.starts_with("set wifi.enabled ") {
+        a.prefs.wifi.wifi_enabled = if cli_atoi(cmd[17u64..cmd.len()]) != 0i32 { 1u8 } else { 0u8 }
+        a.save_prefs()
+        return Option.Some("> wifi.enabled is now ${a.prefs.wifi.wifi_enabled} (reboot to apply)")
+    }
+    if cmd == "get wifi.enabled" { return Option.Some("> ${a.prefs.wifi.wifi_enabled}") }
+    if cmd == "get wifi.status" {
+        return Option.Some(if a.platform.wifi_connected() { "> connected" } else { "> disconnected" })
+    }
+    if cmd == "get wifi.ip" {
+        if a.platform.wifi_connected() { return Option.Some("> ${a.platform.wifi_ip()}") }
+        return Option.Some("> (not connected)")
+    }
+    Option.None
+}
+
+priv fn companion_backlight_text(delay: i32) -> str {
+    if delay >= 0i32 { return "$delay seconds" }
+    if delay == -1i32 { return "always on (-1)" }
+    "disabled (<-1)"
+}
+
+priv fn companion_gps_action_text(action: u8) -> str {
+    if action != 0u8 { "once" } else { "toggle" }
+}
+
+priv fn CompanionMesh.dispatch_ui_cli<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks>(mut a: CompanionMesh<F, Q, L, P>, cmd: str) -> Option<str> {
+    // Upstream compares these prefixes without requiring a separating space.
+    if cmd.starts_with("set ui.show_clock") {
+        a.prefs.ui.ui_show_clock = if cli_atoi(cmd[17u64..cmd.len()]) != 0i32 { 1u8 } else { 0u8 }
+        a.save_prefs()
+        return Option.Some("> now ${a.prefs.ui.ui_show_clock}")
+    }
+    if cmd.starts_with("set ui.auto_off_delay") {
+        a.prefs.ui.ui_auto_off_delay = cli_atoi(cmd[21u64..cmd.len()]).to_u32()
+        a.save_prefs()
+        return Option.Some("> now ${a.prefs.ui.ui_auto_off_delay.to_i32()} seconds")
+    }
+    if cmd.starts_with("set ui.backlight_delay") {
+        a.prefs.ui.ui_backlight_delay = cli_atoi(cmd[22u64..cmd.len()])
+        a.save_prefs()
+        return Option.Some("> now ${companion_backlight_text(a.prefs.ui.ui_backlight_delay)}")
+    }
+    if cmd.starts_with("set ui.backlight_on_keys") {
+        a.prefs.ui.ui_backlight_on_keys = cli_atoi(cmd[24u64..cmd.len()]).to_u8()
+        a.save_prefs()
+        return Option.Some("> now ${a.prefs.ui.ui_backlight_on_keys}")
+    }
+    if cmd.starts_with("set ui.backlight_on_msgs") {
+        a.prefs.ui.ui_backlight_on_msgs = cli_atoi(cmd[24u64..cmd.len()]).to_u8()
+        a.save_prefs()
+        return Option.Some("> now ${a.prefs.ui.ui_backlight_on_msgs}")
+    }
+    if cmd.starts_with("set ui.auto_off_blank") {
+        a.prefs.ui.ui_auto_off_blank = cli_atoi(cmd[21u64..cmd.len()]).to_u8()
+        a.save_prefs()
+        return Option.Some("> now ${a.prefs.ui.ui_auto_off_blank}")
+    }
+    if cmd.starts_with("set ui.auto_off_keep_msgs") {
+        a.prefs.ui.ui_auto_off_keep_msgs = cli_atoi(cmd[25u64..cmd.len()]).to_u8()
+        a.save_prefs()
+        return Option.Some("> now ${a.prefs.ui.ui_auto_off_keep_msgs}")
+    }
+    if cmd.starts_with("set ui.max_partial") {
+        a.prefs.ui.ui_max_partial = cli_atoi(cmd[18u64..cmd.len()]).to_u8()
+        a.save_prefs()
+        return Option.Some("> now ${a.prefs.ui.ui_max_partial} (applied at next screen wakeup)")
+    }
+    if cmd.starts_with("set ui.nd_name") {
+        a.prefs.ui.ui_nd_name = cli_atoi(cmd[14u64..cmd.len()]).to_u8()
+        a.save_prefs()
+        return Option.Some("> ui.nd_name is now ${a.prefs.ui.ui_nd_name}")
+    }
+    if cmd.starts_with("set ui.gps_action") {
+        let at: u64 = 17u64
+        while at < cmd.len() && cmd.byte(at) == 32u8 { at += 1u64 }
+        let value: str = cmd[at..cmd.len()]
+        a.prefs.ui.ui_gps_action = if value.starts_with("once") || value.starts_with("trigger") || value.starts_with("1") { 1u8 } else { 0u8 }
+        a.save_prefs()
+        return Option.Some("> now ${companion_gps_action_text(a.prefs.ui.ui_gps_action)}")
+    }
+    if cmd.starts_with("get ui.gps_action") { return Option.Some("> ${companion_gps_action_text(a.prefs.ui.ui_gps_action)}") }
+    if cmd.starts_with("get ui.show_clock") { return Option.Some("> ${a.prefs.ui.ui_show_clock}") }
+    if cmd.starts_with("get ui.auto_off_delay") { return Option.Some("> ${a.prefs.ui.ui_auto_off_delay.to_i32()} seconds") }
+    if cmd.starts_with("get ui.backlight_delay") { return Option.Some("> ${companion_backlight_text(a.prefs.ui.ui_backlight_delay)}") }
+    if cmd.starts_with("get ui.backlight_on_keys") { return Option.Some("> ${a.prefs.ui.ui_backlight_on_keys}") }
+    if cmd.starts_with("get ui.backlight_on_msgs") { return Option.Some("> ${a.prefs.ui.ui_backlight_on_msgs}") }
+    if cmd.starts_with("get ui.auto_off_blank") { return Option.Some("> ${a.prefs.ui.ui_auto_off_blank}") }
+    if cmd.starts_with("get ui.auto_off_keep_msgs") { return Option.Some("> ${a.prefs.ui.ui_auto_off_keep_msgs}") }
+    if cmd.starts_with("get ui.max_partial") { return Option.Some("> ${a.prefs.ui.ui_max_partial}") }
+    if cmd.starts_with("get ui.nd_name") { return Option.Some("> ${a.prefs.ui.ui_nd_name}") }
+    Option.None
 }
 
 impl<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks> meshblood.core.ChatMeshApp for CompanionMesh<F, Q, L, P> {
@@ -799,7 +959,6 @@ impl<F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSeria
     }
     fn enter_cli_rescue(mut a: Self) {
         a.rescue = true
-        a.rescue_len = 0u64
         a.rescue_line[0u64] = 0u8
         companion_rescue_text(mut a.platform, "========= CLI Rescue =========\r\n")
     }
@@ -1079,6 +1238,14 @@ pub fn CompanionNode.begin<G: meshblood.core.Rng, C: meshblood.core.MillisecondC
     n.host.mesh.self_id = id.clone()
     let name: str = if fallback_name.len() == 0u64 { meshblood.core.to_hex(id.pub_key[0u64..4u64]) } else { fallback_name.clone() }
     companion_set_name(mut n.host.role.chat.app.prefs.node_name, std.bytes.of_str(name))
+    let scope: str = n.host.role.chat.app.default_flood_scope_name.clone()
+    if !scope.is_empty() {
+        companion_set_name(mut n.host.role.chat.app.prefs.companion.default_scope_name, std.bytes.of_str(scope))
+        let keys = meshblood.core.TransportKeyStore.new()
+        let tag = std.bytes.of_str("#$scope")
+        let key = keys.get_auto_key_for(0u16, tag[0u64..companion_zlen(tag.view_of())])
+        n.host.role.chat.app.prefs.companion.default_scope_key = key.key
+    }
     let _ = CompanionDataStore.load_prefs(mut n.host.role.chat.app.fs, mut n.host.role.chat.app.prefs)
     let lat: f64 = n.host.role.chat.app.prefs.node_lat
     let lon: f64 = n.host.role.chat.app.prefs.node_lon
@@ -1114,7 +1281,9 @@ priv fn companion_sync<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock
     h.chat.app.rtc_now = epoch
 }
 
-pub fn CompanionNode.r#loop<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>) {
+// One pass of both interfaces. Pass the currently available rescue bytes once;
+// leave input[consumed..] unread for the next pass (including when rescue is off).
+pub fn CompanionNode.r#loop<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, rescue_input: [u8]) -> CompanionRescuePoll {
     companion_sync(mut n.host.role)
     n.host.role.chat.app.noise_floor = n.radio.get_noise_floor().to_i16()
     meshblood.core.Dispatcher.r#loop(mut n.d, mut n.host, mut n.radio)
@@ -1127,11 +1296,13 @@ pub fn CompanionNode.r#loop<G: meshblood.core.Rng, C: meshblood.core.Millisecond
         if len > 0u64 && len <= raw.len() { n.handle_cmd_frame(raw[0u64..len])
         } else if !n.host.role.chat.app.serial.is_write_busy() { n.advance_contacts() }
     }
+    let rescue_poll = n.poll_rescue(rescue_input)
     let expiry: u32 = n.host.role.chat.app.dirty_contacts_expiry
     if expiry != 0u32 && n.host.role.chat.app.now_ms.wrapping_sub(expiry).to_i32() > 0i32 {
         let _ = n.host.role.save_contacts()
         n.host.role.chat.app.dirty_contacts_expiry = 0u32
     }
+    rescue_poll
 }
 
 pub fn CompanionNode.has_pending_work<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>) -> bool {
@@ -2014,53 +2185,69 @@ priv fn companion_rescue_file_command<F: CompanionFileOps, P: CompanionPlatform>
     true
 }
 
-// The M5 console feeds raw characters here; framed commands are suspended
-// while in rescue. A full 160-byte buffer sacrifices byte 158 for the CR and
-// uses byte 159 for the NUL; the sacrificed input has already been echoed.
-pub fn CompanionNode.feed_rescue<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, bytes: [u8]) {
-    if !n.host.role.chat.app.rescue { return }
-    let last: u64 = n.host.role.chat.app.rescue_line.len() - 1u64
-    for c in bytes {
-        n.host.role.chat.app.platform.rescue_write([c])
-        if c == 10u8 { continue }
-        let pos: u64 = n.host.role.chat.app.rescue_len
-        let next: u64 = pos + 1u64
-        n.host.role.chat.app.rescue_line[pos] = if next == last { 13u8 } else { c }
-        n.host.role.chat.app.rescue_line[next] = 0u8
-        if n.host.role.chat.app.rescue_line[pos] != 13u8 {
-            n.host.role.chat.app.rescue_len = next
-            continue
-        }
-        n.host.role.chat.app.rescue_line[pos] = 0u8
-        let cmd: str = companion_text(n.host.role.chat.app.rescue_line[0u64..pos])
-        n.host.role.chat.app.rescue_len = 0u64
+// One checkCLIRescueCmd pass, not one dispatch per CR. The 79th stored
+// byte is echoed, then replaced by CR, leaving 78 command bytes plus NUL.
+pub fn CompanionNode.poll_rescue<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, input: [u8]) -> CompanionRescuePoll {
+    if !n.host.role.chat.app.rescue && !n.host.role.chat.app.features.rescue_dual_interface {
+        return CompanionRescuePoll { consumed: 0u64, command: Option.None }
+    }
+    let len: u64 = companion_zlen(n.host.role.chat.app.rescue_line)
+    let cap: u64 = n.host.role.chat.app.rescue_line.len()
+    if len >= cap {
         n.host.role.chat.app.rescue_line[0u64] = 0u8
-        let input = companion_cli_input(cmd)
-        match n.host.role.chat.app.dispatch_cli(input.command, 0u32) {
-            .Reply(reply) => {
-                companion_rescue_text(mut n.host.role.chat.app.platform, "  ${input.prefix}$reply\r\n")
-                continue
-            },
-            .Stop => { return },
-            .Unhandled => {}
+        len = 0u64
+    }
+    let consumed: u64 = 0u64
+    while consumed < input.len() && len < cap - 1u64 {
+        let c: u8 = input[consumed]
+        consumed += 1u64
+        if c != 10u8 {
+            n.host.role.chat.app.rescue_line[len] = c
+            len += 1u64
+            n.host.role.chat.app.rescue_line[len] = 0u8
         }
-        if cmd == "rebuild" || cmd == "erase" {
-            if !n.host.role.chat.app.fs.format_filesystem() {
-                companion_rescue_text(mut n.host.role.chat.app.platform, "  Error: erase failed\r\n")
-            } else if cmd == "rebuild" {
-                let id = n.host.role.chat.self_id.clone()
-                let dir: str = n.host.role.chat.app.store.identity_dir.clone()
-                if dir.starts_with("/") { let _ = n.host.role.chat.app.fs.mkdir(dir) }
-                let _ = n.host.role.chat.app.store.save_main_identity(mut n.host.role.chat.app.fs, id)
-                n.host.role.chat.app.save_prefs()
-                let _ = n.host.role.save_contacts()
-                let _ = n.host.role.save_channels()
-                companion_rescue_text(mut n.host.role.chat.app.platform, "  > erase and rebuild done\r\n")
-            } else {
-                companion_rescue_text(mut n.host.role.chat.app.platform, "  > erase done\r\n")
-            }
-        } else if !companion_rescue_file_command(mut n.host.role.chat.app.fs, mut n.host.role.chat.app.platform, cmd) {
-            companion_rescue_text(mut n.host.role.chat.app.platform, "  Error: unknown command\r\n")
+        n.host.role.chat.app.platform.rescue_write([c])
+    }
+    if len == cap - 1u64 {
+        n.host.role.chat.app.rescue_line[cap - 2u64] = 13u8
+        n.host.role.chat.app.rescue_line[cap - 1u64] = 0u8
+    }
+    if len > 0u64 && n.host.role.chat.app.rescue_line[len - 1u64] == 13u8 {
+        n.host.role.chat.app.rescue_line[len - 1u64] = 0u8
+        let cmd: str = companion_text(n.host.role.chat.app.rescue_line)
+        n.dispatch_rescue(cmd)
+        n.host.role.chat.app.rescue_line[0u64] = 0u8
+        return CompanionRescuePoll { consumed: consumed, command: Option.Some(cmd) }
+    }
+    CompanionRescuePoll { consumed: consumed, command: Option.None }
+}
+
+priv fn CompanionNode.dispatch_rescue<G: meshblood.core.Rng, C: meshblood.core.MillisecondClock, M: meshblood.core.PacketManager, A: meshblood.core.AirtimeEstimator, F: meshblood.core.FileStore + CompanionFileOps, Q: meshblood.core.BaseSerialInterface, L: meshblood.core.MeshEventListener, P: CompanionPlatform + meshblood.core.CliSensors + meshblood.core.CommonCliCallbacks, T: meshblood.core.MeshTables, R: meshblood.core.Radio>(mut n: CompanionNode<G, C, M, A, F, Q, L, P, T, R>, cmd: str) {
+    let input = companion_cli_input(cmd)
+    match n.host.role.chat.app.dispatch_cli(input.command, 0u32) {
+        .Reply(reply) => {
+            companion_rescue_text(mut n.host.role.chat.app.platform, "  ${input.prefix}$reply\r\n")
+            return
+        },
+        .Stop => { return },
+        .Unhandled => {}
+    }
+    if cmd == "rebuild" || cmd == "erase" {
+        if !n.host.role.chat.app.fs.format_filesystem() {
+            companion_rescue_text(mut n.host.role.chat.app.platform, "  Error: erase failed\r\n")
+        } else if cmd == "rebuild" {
+            let id = n.host.role.chat.self_id.clone()
+            let dir: str = n.host.role.chat.app.store.identity_dir.clone()
+            if dir.starts_with("/") { let _ = n.host.role.chat.app.fs.mkdir(dir) }
+            let _ = n.host.role.chat.app.store.save_main_identity(mut n.host.role.chat.app.fs, id)
+            n.host.role.chat.app.save_prefs()
+            let _ = n.host.role.save_contacts()
+            let _ = n.host.role.save_channels()
+            companion_rescue_text(mut n.host.role.chat.app.platform, "  > erase and rebuild done\r\n")
+        } else {
+            companion_rescue_text(mut n.host.role.chat.app.platform, "  > erase done\r\n")
         }
+    } else if !companion_rescue_file_command(mut n.host.role.chat.app.fs, mut n.host.role.chat.app.platform, cmd) {
+        companion_rescue_text(mut n.host.role.chat.app.platform, "  Error: unknown command\r\n")
     }
 }

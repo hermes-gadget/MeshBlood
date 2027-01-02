@@ -1,0 +1,138 @@
+// Host tests for the Heltec V4 companion BLE transport state machine:
+// src/platform/serial_ble.blood (SerialBleInterface queues, write spacing, link
+// bookkeeping). The NimBLE side is the firmware shim (mb_ble_*), exercised on hardware.
+namespace meshblood.tests;
+
+test "ble serial: new state and endpoint begin stores prefix, name and pin" {
+    let b: meshblood.platform.SerialBleInterface = meshblood.platform.SerialBleInterface.new()
+    assert !b.enabled && !b.connected && !b.old_connected && b.adv_restart_time == 0u32
+    assert b.send_q.len() == 0u64 && b.recv_q.len() == 0u64 && !b.setup_seen && !b.begun
+    meshblood.platform.SerialBleInterface.begin(mut b, meshblood.core.CompanionInterfaceSetup {
+        kind: meshblood.core.INTERFACE_BLUETOOTH, name_prefix: "MeshCore-", name: "MB-RPT", pin: 123456u32, tcp_port: 0u16
+    })
+    assert b.setup_seen && b.pin == 123456u32
+    assert b.prefix_len == 9u32 && b.name_len == 6u32
+    assert b.prefix_buf[0u64] == 77u8 && b.name_buf[0u64] == 77u8 && b.name_buf[5u64] == 84u8
+}
+
+test "ble serial: begin truncates over-long prefix and name to the buffer caps" {
+    let b: meshblood.platform.SerialBleInterface = meshblood.platform.SerialBleInterface.new()
+    let long_prefix: str = "MeshCore-012345678901234567890123456789012345"   // 45 chars
+    let long_name: str = "0123456789012345678901234567890123456789012345678901" // 52 chars
+    meshblood.platform.SerialBleInterface.begin(mut b, meshblood.core.CompanionInterfaceSetup {
+        kind: meshblood.core.INTERFACE_BLUETOOTH, name_prefix: long_prefix, name: long_name, pin: 1u32, tcp_port: 0u16
+    })
+    assert b.prefix_len == 40u32 && b.name_len == 48u32
+}
+
+test "ble serial: enable clears queues; write_frame only queues while connected with room" {
+    let b: meshblood.platform.SerialBleInterface = meshblood.platform.SerialBleInterface.new()
+    let f: [u8; 3] = [1u8, 2u8, 3u8]
+    assert meshblood.platform.SerialBleInterface.write_frame(mut b, f, 3u64) == 0u64   // not connected
+    meshblood.platform.SerialBleInterface.enable(mut b)
+    assert b.enabled && b.adv_restart_time == 0u32
+    let big: [u8; 177] = [0u8; 177]
+    b.connected = true
+    assert meshblood.platform.SerialBleInterface.write_frame(mut b, big, 177u64) == 0u64  // > MAX_FRAME_SIZE
+    assert meshblood.platform.SerialBleInterface.write_frame(mut b, f, 0u64) == 0u64      // empty
+    assert meshblood.platform.SerialBleInterface.write_frame(mut b, f, 3u64) == 3u64
+    assert meshblood.platform.SerialBleInterface.write_frame(mut b, f, 3u64) == 3u64
+    assert meshblood.platform.SerialBleInterface.write_frame(mut b, f, 3u64) == 3u64
+    assert meshblood.platform.SerialBleInterface.write_frame(mut b, f, 3u64) == 3u64
+    assert b.send_q.len() == 4u64
+    assert meshblood.platform.SerialBleInterface.write_frame(mut b, f, 3u64) == 0u64     // queue full
+    // disable() only flips the flag; the service tears the link down.
+    meshblood.platform.SerialBleInterface.disable(mut b)
+    assert !b.enabled && b.connected
+}
+
+test "ble serial: write spacing follows millis() < last_write + 60 with unsigned wrap" {
+    let b: meshblood.platform.SerialBleInterface = meshblood.platform.SerialBleInterface.new()
+    b.now_ms = 1000u32
+    b.last_write = 1000u32
+    assert meshblood.platform.SerialBleInterface.is_write_busy(b)
+    b.now_ms = 1059u32
+    assert meshblood.platform.SerialBleInterface.is_write_busy(b)
+    b.now_ms = 1060u32
+    assert !meshblood.platform.SerialBleInterface.is_write_busy(b)
+    // last_write near the wrap boundary: busy until the wrapped deadline passes.
+    b.last_write = 0xffff_fff0u32
+    b.now_ms = 10u32
+    assert meshblood.platform.SerialBleInterface.is_write_busy(b)   // 10 < 0x2c
+    b.now_ms = 0x2cu32
+    assert !meshblood.platform.SerialBleInterface.is_write_busy(b)
+}
+
+test "ble serial: tx_due flushes FIFO frames 60 ms apart and committed pops the head" {
+    let b: meshblood.platform.SerialBleInterface = meshblood.platform.SerialBleInterface.new()
+    let a: [u8; 3] = [10u8, 11u8, 12u8]
+    let c: [u8; 2] = [20u8, 21u8]
+    meshblood.platform.SerialBleInterface.enable(mut b)
+    b.connected = true
+    b.now_ms = 500u32
+    assert meshblood.platform.SerialBleInterface.write_frame(mut b, a, 3u64) == 3u64
+    assert meshblood.platform.SerialBleInterface.write_frame(mut b, c, 2u64) == 2u64
+    // first frame is due immediately (last_write 0, now 500)
+    let f0 = meshblood.platform.serial_ble_tx_due(b) ?? []
+    assert f0.len() == 3u64 && f0[0u64] == 10u8 && f0[2u64] == 12u8
+    meshblood.platform.serial_ble_tx_committed(mut b)
+    assert b.last_write == 500u32 && b.send_q.len() == 1u64
+    // second frame waits for the 60 ms interval
+    b.now_ms = 559u32
+    assert meshblood.platform.serial_ble_tx_due(b) is .None
+    b.now_ms = 560u32
+    let f1 = meshblood.platform.serial_ble_tx_due(b) ?? []
+    assert f1.len() == 2u64 && f1[0u64] == 20u8
+    meshblood.platform.serial_ble_tx_committed(mut b)
+    assert b.last_write == 560u32 && b.send_q.len() == 0u64
+    assert meshblood.platform.serial_ble_tx_due(b) is .None
+}
+
+test "ble serial: rx queue is 4 deep, drops overflow, and check_recv_frame pops FIFO" {
+    let b: meshblood.platform.SerialBleInterface = meshblood.platform.SerialBleInterface.new()
+    let one: [u8; 2] = [41u8, 42u8]
+    let two: [u8; 3] = [51u8, 52u8, 53u8]
+    meshblood.platform.serial_ble_rx_push(mut b, one, 0u64)             // ignored
+    let big: [u8; 177] = [0u8; 177]
+    meshblood.platform.serial_ble_rx_push(mut b, big, 177u64)           // > MAX_FRAME_SIZE: ignored
+    assert b.recv_q.len() == 0u64
+    meshblood.platform.serial_ble_rx_push(mut b, one, 2u64)
+    meshblood.platform.serial_ble_rx_push(mut b, two, 3u64)
+    meshblood.platform.serial_ble_rx_push(mut b, one, 2u64)
+    meshblood.platform.serial_ble_rx_push(mut b, two, 3u64)
+    meshblood.platform.serial_ble_rx_push(mut b, one, 2u64)             // 5th dropped
+    assert b.recv_q.len() == 4u64
+    let d: [u8; 176] = [0u8; 176]
+    assert meshblood.platform.SerialBleInterface.check_recv_frame(mut b, mut d) == 2u64
+    assert d[0u64] == 41u8 && d[1u64] == 42u8
+    assert meshblood.platform.SerialBleInterface.check_recv_frame(mut b, mut d) == 3u64
+    assert d[0u64] == 51u8 && d[2u64] == 53u8
+    assert meshblood.platform.SerialBleInterface.check_recv_frame(mut b, mut d) == 2u64
+    assert meshblood.platform.SerialBleInterface.check_recv_frame(mut b, mut d) == 3u64
+    assert meshblood.platform.SerialBleInterface.check_recv_frame(mut b, mut d) == 0u64
+}
+
+test "ble serial: connect cancels advert timer, disconnect clears queues and arms 1 s restart" {
+    let b: meshblood.platform.SerialBleInterface = meshblood.platform.SerialBleInterface.new()
+    let f: [u8; 2] = [7u8, 8u8]
+    meshblood.platform.SerialBleInterface.enable(mut b)
+    b.now_ms = 2000u32
+    meshblood.platform.serial_ble_conn_changed(mut b, true)
+    assert b.connected && b.old_connected && b.adv_restart_time == 0u32
+    assert meshblood.platform.SerialBleInterface.write_frame(mut b, f, 2u64) == 2u64
+    meshblood.platform.serial_ble_rx_push(mut b, f, 2u64)
+    // repeated true is a no-op
+    meshblood.platform.serial_ble_conn_changed(mut b, true)
+    assert b.connected && b.recv_q.len() == 1u64
+    b.now_ms = 2100u32
+    meshblood.platform.serial_ble_conn_changed(mut b, false)
+    assert !b.connected && !b.old_connected
+    assert b.send_q.len() == 0u64 && b.recv_q.len() == 0u64       // clearBuffers on disconnect
+    assert b.adv_restart_time == 3100u32
+    // reconnect before the timer: timer is cleared
+    b.now_ms = 2200u32
+    meshblood.platform.serial_ble_conn_changed(mut b, true)
+    assert b.adv_restart_time == 0u32
+    // the advertised reconnect is allowed to queue again while connected
+    assert meshblood.platform.SerialBleInterface.write_frame(mut b, f, 2u64) == 2u64
+}

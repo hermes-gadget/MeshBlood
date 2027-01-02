@@ -1,0 +1,17 @@
+namespace meshblood.platform;
+
+// Upstream helpers/esp32/SerialBLEInterface.{h,cpp}: the BLE UART-style frame transport
+// for the companion radio (heltec_v4_companion_radio_ble). Each BLE write is one frame
+// (<= MAX_FRAME_SIZE, no '<' header); each notify sends one frame payload. NimBLE
+// lives in the firmware shim (mb_ble_*); this file holds the Blood state machine plus
+// the shadow/live service that drives the shim (same pattern as SerialWifiInterface).
+extern service BleAbi {
+    fn ble_begin(@ptr prefix: [u8], prefix_len: u32, @ptr name: [u8], name_len: u32, pin: u32) -> i32 = "mb_ble_begin";
+    fn ble_start_adv() = "mb_ble_start_adv";
+    fn ble_stop_adv() = "mb_ble_stop_adv";
+    fn ble_disconnect() = "mb_ble_disconnect";
+    fn ble_connected() -> i32 = "mb_ble_connected";
+    fn ble_conn_count() -> i32 = "mb_ble_conn_count";
+    fn ble_notify(@ptr data: [u8], len: u32) -> i32 = "mb_ble_notify";
+    fn ble_take_recv(@ptr out: [u8], cap: u32) -> i32 = "mb_ble_take_recv"
+}

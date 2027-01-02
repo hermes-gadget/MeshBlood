@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.0.79 — 2027-01-02 (M5: companion BLE transport on Heltec V4)
+
+- New `src/platform/serial_ble.blood`: upstream `helpers/esp32/SerialBLEInterface`
+  state machine (4-deep TX/RX frame queues, 60 ms notify spacing, unsigned-wrap
+  `isWriteBusy`, connect/disconnect transitions with queue clear + 1 s advertising
+  restart, `enable`/`disable`, `CompanionSerialEndpoint.begin` storing prefix/name/pin)
+  + `serial_ble_service` shadow/live pass driving the NimBLE shim (`BleAbi` in
+  `device_ble_abi.blood`). Failed `mb_ble_begin` retries back off 5 s.
+- New `src/platform/companion_transport.blood`: `AllTransports` endpoint (kind selects
+  the live BLE or Wi-Fi endpoint in place) so one `MultiSerialInterface` can register
+  both upstream heltec_v4_companion_radio_ble transports.
+- New `src/platform/companion_ble_firmware.blood` (`meshblood_ble_firmware_run`) and
+  `firmware/heltec_v4_companion_ble/`: ESP-IDF v6.1.1 app with NimBLE peripheral
+  (MeshCore UART service 6E400001…, RX 0002 / TX 0003 encrypted+MITM authenticated,
+  LE SC + MITM + bonding, static passkey, NVS bonds, scan-response name, `@@MAC`
+  substitution, 4-deep write ring), ATT MTU preference 185, BLE feature flags per
+  upstream env; main task stack 64 KiB + NimBLE config trimmed to fit the controller.
+- `tests/unit/serial_ble_tests.blood` (+7): tests/unit 819/819 with compiler
+  /tmp/blood-m5h3 (`1c8f0842b` + PR #18). `blood check` ok.
+- Device evidence `docs/evidence/m5-companion-ble.log`: app 3,099,616 B MD5
+  f27a9c49829dc341ceeed3a57fd95564; boot `MB:BLE began=1 pin=123456 prefix=MeshCore-
+  name=MB-RPT`, `MB:BLE init rc=0 heap=42384 dma=34596`; bluetoothctl pair with
+  passkey 123456 → Paired/Bonded yes, device `ev=enc st=0` + `MB:BLE client connected`;
+  btmon ATT trace: CCCD subscribe, write 1601 → 82-byte DEVICE_INFO notify (13, 14,
+  175, 40, "3 Dec 2026", "Heltec V4.3 OLED", "v1.19.0", repeat_en 1, path_hash_mode 0),
+  write 05 → 5-byte CURR_TIME notify (09, 56 s).
+- `firmware/heltec_v4_companion_ble/README.md`, docs/platform-support.md: nine Heltec V4
+  shells evidenced; companion display UI, Wi-Fi mDNS, expansion-kit sensors and TFT/R8
+  variants remain marked untested. PIN is the static 123456 fallback until the
+  companion display UI binds (upstream dynamic-PIN rule needs a display).
+
 ## 0.0.78 — 2027-01-02 (Xtensa movemask fix landed; str.find workaround removed)
 
 - Blood-ESP32 PR #18 (fixes issue #17): `emit_lane_movemask` no longer forms a wide

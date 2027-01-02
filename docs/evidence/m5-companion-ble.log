@@ -1,0 +1,78 @@
+M5 Heltec V4 companion BLE transport — NimBLE peripheral + Blood SerialBleInterface
+Date: 2027-01-02 UTC. Board: Heltec WiFi LoRa 32 V4 (V4.3 OLED, KCT8103L FEM, ESP32-S3),
+/dev/ttyACM0 on hermes-portable; BLE central: the Pi's hci0 (BlueZ 5.82, bluetoothctl +
+btmon), bond at address 44:1B:F6:6A:D0:06.
+
+Provenance:
+  MeshBlood: branch m5-heltec-companion-wip + this slice's working tree (new
+    src/platform/serial_ble.blood, device_ble_abi.blood, companion_transport.blood,
+    companion_ble_firmware.blood, firmware/heltec_v4_companion_ble/, tests/unit/serial_ble_tests.blood;
+    serial_ble_service retry backoff; commits listed in CHANGELOG 0.0.79).
+  Compiler: /tmp/blood-m5h3 = Blood-ESP32 1c8f0842b + PR #18 (9a22c500a, Xtensa movemask fix);
+    std store /tmp/stdstore-m5h3 (host clang 18.1.3).
+  staticlib: BLOOD_STD_STORE=/tmp/stdstore-m5h3 BLOOD_CC=<esp-clang 21.1.3>/bin/clang
+    /tmp/blood-m5h3 build --target esp32s3 --opt s --emit staticlib \
+      -o firmware/heltec_v4_companion_ble/main/libmeshblood.a
+  IDF: ESP-IDF v6.1.1, IDF_TOOLCHAIN=clang, idf.py build (NimBLE: CONFIG_BT_ENABLED=y,
+    CONFIG_BT_NIMBLE_ENABLED=y, CONFIG_BT_NIMBLE_STATIC_PASSKEY=y, SM_SC, NVS_PERSIST,
+    GAP_DEVICE_NAME_MAX_LEN=48, ATT_PREFERRED_MTU=185, MAX_CONNECTIONS=1, no central/observer,
+    5.0 features off, BT_CTRL_BLE_MAX_ACT=2, MSYS 8/8, main task stack 65536).
+  app: meshblood_companion_ble.bin 3,099,616 bytes, MD5 f27a9c49829dc341ceeed3a57fd95564
+  (final build; the earlier build in this session was 3,099,648 B MD5 f607c89a434d19937b540f8a89f46e23
+  before a lint-advice clone() removal in the shell marker — same code path).
+
+Boot (serial 115200, final binary):
+  MB:RADIO OK fem=kct8103l sf=10 bw=250000 cr=5 freq=915000000 errs=0 ptype=1   (RX on, TX refused)
+  MB:BLE began=1 pin=123456 prefix=MeshCore- name=MB-RPT
+  MB:BATT raw=245 mv=4279
+  MB:BLE init rc=0 heap=42384 dma=34596
+  MB:RX-READY in_rx=1 noise=-89
+  NimBLE: GAP procedure initiated: advertise; disc_mode=2 ... (scan response name MeshCore-MB-RPT)
+
+Advertising (btmgmt find -l, hci0): device 44:1B:F6:6A:D0:06 type LE Public, AD flags 0x06
+eir_len 21 (flags + 128-bit service UUID), and a second report with name MeshCore-MB-RPT;
+bluetoothctl info also lists UUID Nordic UART Service 6e400001-b5a3-f393-e0a9-e50e24dcca9e.
+The BLE PIN is the static 123456 fallback because no display is bound yet (upstream:
+dynamic random PIN only when DISPLAY_CLASS is present; saved ble.pin wins).
+
+Pairing / link (bluetoothctl via a pty, script ble_probe2.py/ble_gatt_probe.py):
+  pair 44:1B:F6:6A:D0:06 -> "Request passkey" / "[agent] Enter passkey (number in 0-999999)"
+  -> PIN 123456 -> Paired: yes, Bonded: yes; device: MB:BLE ev=connect st=0,
+  MB:BLE ev=enc st=0, MB:BLE client connected (first attempt right after chip reset raced
+  the boot: retry connected; bond survives across reflashes in NVS).
+  connect -> "Connection successful"; handles: TX 0x0010 (CCCD 0x0011), RX 0x0013;
+  advertised service handle 0x000e.
+
+ATT exchange (btmon btsnoop decode, final binary, via HCI handle 64):
+  Write Request  handle 0x0011 (CCCD of 0x0010)  Data[2]: 0100        (subscribe TX notify)
+  Write Request  handle 0x0013 (RX 0002)         Data[2]: 1601        (CMD_DEVICE_QUERY, app_target_ver=1)
+  Handle Value Notification handle 0x0010 len 84 (82-byte payload):
+    0d0eaf280000000033204465632032303236000048656c7465632056342e33204f4c4544
+    000000000000000000000000000000000000000000000076312e31392e300000000000
+    000000000000000000000100
+    decoded: 0d RESP_CODE_DEVICE_INFO, 0e COMPANION_FIRMWARE_CODE, capacity 175 (350 contacts),
+    channels 40, ble_pin 0, "3 Dec 2026" (12 B padded), "Heltec V4.3 OLED" (40 B padded),
+    "v1.19.0" (20 B padded), repeat_en 1 (saved pref; the earlier USB capture had 0),
+    path_hash_mode 0.
+  Write Request  handle 0x0013 Data[1]: 05                           (CMD_GET_DEVICE_TIME)
+  Handle Value Notification handle 0x0010 len 7 (5-byte payload): 0938000000         (final-binary capture; the earlier 3,099,648 B build captured 092a000000 = 42 s)
+    decoded: 09 RESP_CODE_CURR_TIME, rtc_now 56 s (uptime; RTC not set).
+  Device serial: MB:BLE wr len=2, MB:BLE wr len=1 (Blood check_recv_frame -> handle_cmd_frame;
+  TX frames queued by writeFrame and notified 60 ms apart; gap type=13 NOTIFY_TX seen).
+
+Host tests: tests/unit/serial_ble_tests.blood 7/7 (state/begin caps, write guardians,
+60 ms spacing with unsigned wrap, FIFO tx_due/tx_committed, 4-deep rx ring + FIFO pop,
+connect/disconnect queue clear + 1 s adv restart). Full tests/unit total: see CHANGELOG 0.0.79.
+
+Memory notes: with the previous 128 KiB main stack and full NimBLE config the BLE controller
+init failed (esp_bt_controller_init rc=257 ESP_ERR_NO_MEM; heap 18,056 B / DMA 10,268 B free
+at nimble_port_init). Trimming the main task stack to 64 KiB and the NimBLE roles/config
+above gave 42,384 B free heap / 34,596 B free DMA after init. All other MeshBlood firmware
+projects keep 131072; only this BLE build uses 65536.
+
+Not covered by this evidence: companion display UI on the OLED (not bound in this build);
+dynamic random PIN (needs the display); Wi-Fi join/mDNS for the BLE build's registered
+Wi-Fi endpoint (the Wi-Fi transport itself is evidenced in m5-companion-wifi.log); BLE
+long-write fragments >MTU-3 (frames up to 176 B fit the negotiated 185 MTU in one write);
+multiple bonds/peers; expansion-kit sensors; GPS; RF transmit (refused, RX-only bench
+profile 915 MHz / 250 kHz / SF10).

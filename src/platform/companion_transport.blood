@@ -1,0 +1,86 @@
+namespace meshblood.platform;
+
+// Heterogeneous transport set for a MultiSerialInterface build: the upstream
+// MultiSerialInterface holds BaseSerialInterface pointers, so a companion build with more
+// than one kind of transport (heltec_v4_companion_radio_ble registers BLE and Wi-Fi) needs
+// one concrete endpoint type Blood can hold in its Vec. Each value carries both endpoint
+// states and selects the active one by `kind` (INTERFACE_BLUETOOTH / INTERFACE_WIFI), so
+// trait methods mutate the live endpoint in place without copying queues.
+pub struct AllTransports {
+    pub kind: u8,
+    pub ble: SerialBleInterface,
+    pub wifi: SerialWifiInterface
+}
+
+pub fn AllTransports.ble_endpoint() -> AllTransports {
+    AllTransports { kind: meshblood.core.INTERFACE_BLUETOOTH, ble: SerialBleInterface.new(), wifi: SerialWifiInterface.new() }
+}
+
+pub fn AllTransports.wifi_endpoint() -> AllTransports {
+    AllTransports { kind: meshblood.core.INTERFACE_WIFI, ble: SerialBleInterface.new(), wifi: SerialWifiInterface.new() }
+}
+
+impl meshblood.core.CompanionSerialEndpoint for AllTransports {
+    fn begin(mut p: Self, setup: meshblood.core.CompanionInterfaceSetup) {
+        if p.kind == meshblood.core.INTERFACE_BLUETOOTH {
+            SerialBleInterface.begin(mut p.ble, setup)
+        } else {
+            SerialWifiInterface.begin(mut p.wifi, setup)
+        }
+    }
+}
+
+impl meshblood.core.BaseSerialInterface for AllTransports {
+    fn enable(mut p: Self) {
+        if p.kind == meshblood.core.INTERFACE_BLUETOOTH { SerialBleInterface.enable(mut p.ble) }
+        else { SerialWifiInterface.enable(mut p.wifi) }
+    }
+
+    fn disable(mut p: Self) {
+        if p.kind == meshblood.core.INTERFACE_BLUETOOTH { SerialBleInterface.disable(mut p.ble) }
+        else { SerialWifiInterface.disable(mut p.wifi) }
+    }
+
+    fn is_enabled(p: Self) -> bool {
+        if p.kind == meshblood.core.INTERFACE_BLUETOOTH { SerialBleInterface.is_enabled(p.ble) }
+        else { SerialWifiInterface.is_enabled(p.wifi) }
+    }
+
+    fn is_connected(p: Self) -> bool {
+        if p.kind == meshblood.core.INTERFACE_BLUETOOTH { SerialBleInterface.is_connected(p.ble) }
+        else { SerialWifiInterface.is_connected(p.wifi) }
+    }
+
+    fn r#loop(mut p: Self) {
+        if p.kind == meshblood.core.INTERFACE_BLUETOOTH { SerialBleInterface.r#loop(mut p.ble) }
+        else { SerialWifiInterface.r#loop(mut p.wifi) }
+    }
+
+    fn is_write_busy(p: Self) -> bool {
+        if p.kind == meshblood.core.INTERFACE_BLUETOOTH { SerialBleInterface.is_write_busy(p.ble) }
+        else { SerialWifiInterface.is_write_busy(p.wifi) }
+    }
+
+    fn write_frame(mut p: Self, src: [u8], len: u64) -> u64 {
+        if p.kind == meshblood.core.INTERFACE_BLUETOOTH { SerialBleInterface.write_frame(mut p.ble, src, len) }
+        else { SerialWifiInterface.write_frame(mut p.wifi, src, len) }
+    }
+
+    fn check_recv_frame(mut p: Self, mut dest: [u8]) -> u64 {
+        if p.kind == meshblood.core.INTERFACE_BLUETOOTH { SerialBleInterface.check_recv_frame(mut p.ble, mut dest) }
+        else { SerialWifiInterface.check_recv_frame(mut p.wifi, mut dest) }
+    }
+}
+
+// Drive the per-kind shadow/live services for every endpoint in the manager.
+pub fn all_transports_service(mut m: meshblood.core.MultiSerialInterface<AllTransports>) needs { meshblood.platform.DeviceAbi, BleAbi } {
+    let i: u64 = 0u64
+    while i < m.entries.len() {
+        if m.entries[i].instance.kind == meshblood.core.INTERFACE_BLUETOOTH {
+            serial_ble_service(mut m.entries[i].instance.ble)
+        } else {
+            serial_wifi_service(mut m.entries[i].instance.wifi)
+        }
+        i += 1u64
+    }
+}

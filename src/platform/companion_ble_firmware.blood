@@ -1,0 +1,234 @@
+namespace meshblood.firmware;
+
+// M5 Heltec V4 companion BLE firmware entry (upstream env
+// heltec_v4_companion_radio_ble: BLE_PIN_CODE=123456 dynamic, ENABLE_WIFI_INTERFACE,
+// ENABLE_ESP_MDNS, OFFLINE_QUEUE_SIZE=256, no ENABLE_USB_INTERFACE). Same companion
+// role as the USB shell; the transports are SerialBleInterface + SerialWifiInterface
+// behind one MultiSerialInterface (AllTransports selects by kind), NimBLE and the
+// Wi-Fi station live in the ESP-IDF shim.
+@export("meshblood_ble_firmware_run")
+pub fn firmware_ble_run() -> u8 needs { meshblood.platform.DeviceAbi, meshblood.platform.BleAbi } {
+    let _ = meshblood.platform.DeviceAbi.board_init()
+    pbl_print("MeshBlood Heltec V4 companion ble boot (RX on, TX off)")
+
+    let fs = meshblood.platform.DeviceFileStore.new()
+    meshblood.platform.device_fs_preload(mut fs)
+    let platform = meshblood.platform.HeltecV4Platform.new()
+    let d: u32 = 0u32
+    while d < 16u32 {
+        let seed: [u8; 32] = [0u8; 32]
+        meshblood.platform.DeviceAbi.random(seed, 32u32)
+        platform.seeds[d.to_u64()] = seed
+        d += 1u32
+    }
+    let serial: meshblood.core.MultiSerialInterface<meshblood.platform.AllTransports> = meshblood.core.MultiSerialInterface.new()
+    let listener = meshblood.platform.DeviceListener.new()
+    let store = meshblood.core.CompanionDataStore.new("/identity", 0u64)
+    let app = meshblood.core.CompanionMesh.new(move store, move fs, move serial, move listener, move platform)
+    app.features.wifi_interface = true
+    app.features.esp_mdns = true
+    app.ble_pin_defined = true
+    app.ble_pin_code = 123456u32
+    app.ble_name_prefix = "MeshCore-"
+    // Upstream heltec_v4_companion_radio_ble build flags: -D WIFI_SSID='"myssid"'
+    // -D WIFI_PWD='"mypwd"' (placeholders; saved prefs wifi.ssid/wifi.pwd win).
+    app.build_wifi_ssid = "myssid"
+    app.build_wifi_pwd = "mypwd"
+    let id = meshblood.core.LocalIdentity.new()
+    let seed_n: u64 = meshblood.platform.DeviceAbi.millis().to_u64() ^ 0x9E3779B9u64
+    let role = meshblood.core.CompanionRole.new(move id, meshblood.platform.DeviceRng.new(seed_n), meshblood.platform.DeviceClock.new(),
+        meshblood.core.StaticPoolPacketManager.new(16u64), meshblood.platform.DeviceModemAir.new(), move app, 40u64)
+    let node = meshblood.core.CompanionNode.new(move role, meshblood.routing.SimpleMeshTables.new(), meshblood.platform.DeviceRadio.new())
+
+    let hw = meshblood.platform.Sx1262.new()
+    let radio_ok: bool = meshblood.platform.device_radio_begin(mut hw)
+    let diag: Vec<u8> = []
+    pbl_push_str(mut diag, "MB:RADIO ")
+    if radio_ok { pbl_push_str(mut diag, "OK") } else { pbl_push_str(mut diag, "FAIL stage=")
+        pbl_push_u32(mut diag, hw.stage.to_u32()) }
+    pbl_push_str(mut diag, " fem=")
+    pbl_push_str(mut diag, if hw.fem_kct { "kct8103l" } else { "gc1109" })
+    pbl_push_str(mut diag, " sf=")
+    pbl_push_u32(mut diag, hw.sf.to_u32())
+    pbl_push_str(mut diag, " bw=")
+    pbl_push_u32(mut diag, hw.bw_hz)
+    pbl_push_str(mut diag, " cr=")
+    pbl_push_u32(mut diag, hw.cr.to_u32())
+    pbl_push_str(mut diag, " freq=")
+    pbl_push_u32(mut diag, hw.freq_hz)
+    pbl_push_str(mut diag, " errs=")
+    pbl_push_u32(mut diag, meshblood.platform.sx1262_get_device_errors(mut hw).to_u32())
+    pbl_push_str(mut diag, " ptype=")
+    pbl_push_u32(mut diag, meshblood.platform.sx1262_get_packet_type(mut hw).to_u32())
+    pbl_push_str(mut diag, "\n")
+    let _ = meshblood.platform.DeviceAbi.serial_write(diag.view_of(), diag.len().to_u32())
+    node.host.role.chat.app.platform.fem_kct = hw.fem_kct
+    node.host.role.chat.app.platform.lna_can_control = hw.fem_kct
+
+    // main.cpp: multi-interface registration + startInterface. wifi only here.
+    let links = meshblood.core.CompanionLinkEndpoints {
+        bluetooth: Option.Some(meshblood.platform.AllTransports.ble_endpoint()),
+        wifi: Option.Some(meshblood.platform.AllTransports.wifi_endpoint()),
+        usb: Option.None, ethernet: Option.None, hardware_serial: Option.None
+    }
+    let began: bool = meshblood.core.companion_begin_multi(mut node, "MeshBlood", move links)
+    let bd0: Vec<u8> = []
+    pbl_push_str(mut bd0, "MB:BLE began=")
+    pbl_push_str(mut bd0, if began { "1" } else { "0" })
+    pbl_push_str(mut bd0, " pin=")
+    pbl_push_u32(mut bd0, node.host.role.chat.app.active_ble_pin)
+    pbl_push_str(mut bd0, " prefix=")
+    pbl_push_str(mut bd0, node.host.role.chat.app.ble_name_prefix)
+    pbl_push_str(mut bd0, " name=")
+    pbl_push_bytes(mut bd0, node.host.role.chat.app.prefs.node_name)
+    pbl_push_str(mut bd0, "\n")
+    let _ = meshblood.platform.DeviceAbi.serial_write(bd0.view_of(), bd0.len().to_u32())
+
+    let mut_radio_seen: bool = false
+    let batt_marked: bool = false
+    let next_batt_ms: u32 = 0u32
+    let wifi_was_up: bool = false
+    let tcp_seen: bool = false
+    let ble_seen: bool = false
+    if radio_ok {
+        let _ = meshblood.platform.device_radio_apply(mut hw, node.host.role.chat.app.platform.applied)
+        node.host.role.chat.airtime = meshblood.platform.device_modem_air_from(hw)
+    }
+    let applied_last: meshblood.core.RadioPrefs = node.host.role.chat.app.platform.applied
+    let empty: [u8] = []
+    while true {
+        let now: u32 = meshblood.platform.DeviceAbi.millis()
+        meshblood.platform.device_radio_pump(mut hw, mut node.radio)
+        let applied_now: meshblood.core.RadioPrefs = node.host.role.chat.app.platform.applied
+        if applied_now.freq != applied_last.freq || applied_now.bw != applied_last.bw || applied_now.sf != applied_last.sf || applied_now.cr != applied_last.cr || applied_now.rx_boosted_gain != applied_last.rx_boosted_gain {
+            applied_last = applied_now
+            if meshblood.platform.device_radio_apply(mut hw, applied_now) {
+                node.host.role.chat.airtime = meshblood.platform.device_modem_air_from(hw)
+            }
+        }
+        match node.host.role.chat.app.platform.rx_boost_request {
+            .Some(want) => {
+                node.host.role.chat.app.platform.rx_boost_request = Option.None
+                let _ = meshblood.platform.sx1262_set_rx_boosted_gain(mut hw, want)
+            }
+            .None => {}
+        }
+        match node.host.role.chat.app.platform.lna_request {
+            .Some(want) => {
+                node.host.role.chat.app.platform.lna_request = Option.None
+                if meshblood.platform.sx1262_set_fem_lna(mut hw, want) {
+                    node.host.role.chat.app.platform.lna_enabled = want
+                }
+            }
+            .None => {}
+        }
+        if now >= next_batt_ms {
+            next_batt_ms = now + 1000u32
+            meshblood.platform.DeviceAbi.gpio_write(meshblood.platform.SX1262_PIN_ADC_CTRL, 1u32)
+            meshblood.platform.DeviceAbi.delay_ms(10u32)
+            let rawb: u32 = meshblood.platform.DeviceAbi.adc_battery_raw()
+            meshblood.platform.DeviceAbi.gpio_write(meshblood.platform.SX1262_PIN_ADC_CTRL, 0u32)
+            let mv: u16 = meshblood.platform.heltec_v4_batt_mv(node.host.role.chat.app.platform.adc_effective, rawb)
+            node.host.role.chat.app.platform.battery = mv
+            if !batt_marked {
+                batt_marked = true
+                let bd: Vec<u8> = []
+                pbl_push_str(mut bd, "MB:BATT raw=")
+                pbl_push_u32(mut bd, rawb)
+                pbl_push_str(mut bd, " mv=")
+                pbl_push_u32(mut bd, mv.to_u32())
+                pbl_push_str(mut bd, "\n")
+                let _ = meshblood.platform.DeviceAbi.serial_write(bd.view_of(), bd.len().to_u32())
+            }
+        }
+        if !mut_radio_seen && now >= 1500u32 {
+            mut_radio_seen = true
+            let rd: Vec<u8> = []
+            pbl_push_str(mut rd, "MB:RX-READY in_rx=")
+            pbl_push_str(mut rd, if node.radio.in_rx { "1" } else { "0" })
+            pbl_push_str(mut rd, " noise=")
+            let nf_s: str = ""
+            std.text.push_i64(mut nf_s, node.radio.noise_floor)
+            pbl_push_str(mut rd, nf_s)
+            pbl_push_str(mut rd, "\n")
+            let _ = meshblood.platform.DeviceAbi.serial_write(rd.view_of(), rd.len().to_u32())
+        }
+        // Wi-Fi + TCP shadow/live service (platform WiFi STA state, socket pump).
+        node.host.role.chat.clock.now_ms = now.to_u64()
+        node.host.role.chat.app.platform.now_ms = now
+        node.host.role.chat.app.platform.now = now / 1000u32
+        meshblood.platform.heltec_v4_wifi_service(mut node.host.role.chat.app.platform)
+        let ipb: [u8; 20] = [0u8; 20]
+        let ipr: i32 = meshblood.platform.DeviceAbi.wifi_ip(ipb, 20u32)
+        if ipr > 0i32 {
+            node.host.role.chat.app.platform.wifi_ip_buf = ipb
+        } else {
+            node.host.role.chat.app.platform.wifi_ip_buf = [0u8; 20]
+        }
+        meshblood.platform.all_transports_service(mut node.host.role.chat.app.serial)
+        let link_up: bool = node.host.role.chat.app.platform.wifi_link
+        if link_up && !wifi_was_up {
+            wifi_was_up = true
+            let wd: Vec<u8> = []
+            pbl_push_str(mut wd, "MB:WIFI up ip=")
+            pbl_push_str(mut wd, meshblood.core.CompanionPlatform.wifi_ip(node.host.role.chat.app.platform))
+            pbl_push_str(mut wd, "\n")
+            let _ = meshblood.platform.DeviceAbi.serial_write(wd.view_of(), wd.len().to_u32())
+        } else if !link_up && wifi_was_up {
+            wifi_was_up = false
+            pbl_print("MB:WIFI down")
+        }
+        let tcp_on: bool = node.host.role.chat.app.serial.entries.len() > 0u64 && node.host.role.chat.app.serial.entries[0u64].instance.wifi.connected
+        if tcp_on && !tcp_seen {
+            tcp_seen = true
+            pbl_print("MB:TCP client connected")
+        } else if !tcp_on && tcp_seen {
+            tcp_seen = false
+            pbl_print("MB:TCP client gone")
+        }
+        let ble_on: bool = node.host.role.chat.app.serial.entries.len() > 0u64 && node.host.role.chat.app.serial.entries[0u64].instance.ble.connected
+        if ble_on && !ble_seen {
+            ble_seen = true
+            pbl_print("MB:BLE client connected")
+        } else if !ble_on && ble_seen {
+            ble_seen = false
+            pbl_print("MB:BLE client gone")
+        }
+        let _ = meshblood.core.CompanionNode.app_step(mut node, empty)
+        meshblood.platform.device_fs_flush(mut node.host.role.chat.app.fs)
+        if node.host.role.chat.app.platform.reboot_requested {
+            meshblood.platform.DeviceAbi.reboot()
+        }
+        meshblood.platform.DeviceAbi.delay_ms(5u32)
+    }
+    0u8
+}
+
+priv fn pbl_print(s: str) needs { meshblood.platform.DeviceAbi } {
+    let v: Vec<u8> = []
+    pbl_push_str(mut v, s)
+    pbl_push_str(mut v, "\n")
+    let _ = meshblood.platform.DeviceAbi.serial_write(v.view_of(), v.len().to_u32())
+}
+
+priv fn pbl_push_str(mut v: Vec<u8>, s: str) {
+    let i: u64 = 0u64
+    while i < s.len() {
+        v.push(s.byte(i))
+        i += 1u64
+    }
+}
+
+priv fn pbl_push_bytes(mut v: Vec<u8>, b: [u8]) {
+    let i: u64 = 0u64
+    while i < b.len() && b[i] != 0u8 {
+        v.push(b[i])
+        i += 1u64
+    }
+}
+
+priv fn pbl_push_u32(mut v: Vec<u8>, x: u32) {
+    let t: str = ""
+    std.text.push_u64(mut t, x.to_u64())
+    pbl_push_str(mut v, t)
+}
